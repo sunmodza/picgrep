@@ -63,13 +63,13 @@ Every milestone below has concrete deliverables and automated verification gates
 - [x] End-to-end tests verifying short-circuiting actually skips expensive runners when cheap predicates fail, determinism across repeated runs, and valid JPEG contact sheet creation.
 
 ## Milestone 7: Unix-First CLI (`picgrep-cli`)
-- [ ] Wire all flags and subcommands cleanly with `clap`:
+- [x] Wire all flags and subcommands cleanly with `clap`:
   - Query mode: `-r`, `-l`, `-v`, `-c`, `--json`, `--jsonl`, `--limit N`, `--explain`, `--contact-sheet <PATH>`, `--no-cache`, `--commercial-only`, `-i` (TUI), stdin path piping (FR-5.1, FR-5.2).
   - Package subcommands: `search`, `install`, `remove`, `models`, `vocab`, `registry add`.
   - Cache subcommands: `cache stats`, `cache clear`.
   - MCP subcommand: `mcp`.
-- [ ] Enforce standard grep exit codes: `0` (≥1 match), `1` (0 matches), `2` (syntax/runtime error).
-- [ ] End-to-end CLI binary tests (`assert_cmd` / `std::process::Command`) verifying exit codes, streaming output, stdin piping, JSON/JSONL schema, `-v`, `-c`, `-l`, `--limit`, `--explain`, `--contact-sheet`.
+- [x] Enforce standard grep exit codes: `0` (≥1 match), `1` (0 matches), `2` (syntax/runtime error).
+- [x] End-to-end CLI binary tests (`assert_cmd` / `std::process::Command`) verifying exit codes, streaming output, stdin piping, JSON/JSONL schema, `-v`, `-c`, `-l`, `--limit`, `--explain`, `--contact-sheet`.
 
 ## Milestone 8: Manifest-Driven Interactive TUI (`picgrep-tui`)
 - [ ] Implement context-aware autocomplete engine derived directly from installed manifests:

@@ -1,22 +1,719 @@
-//! `picgrep` CLI entrypoint.
+//! Unix-first CLI binary for `picgrep` (FR-5.1, FR-5.2, FR-5.3, FR-5.4, FR-2.1, FR-4.3).
 
-use picgrep_engine::ExitCode;
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use clap::{Parser, Subcommand};
+use picgrep_cache::CacheStore;
+use picgrep_core::PicgrepPaths;
+use picgrep_engine::{
+    generate_contact_sheet, ContactSheetOptions, ExitCode, MatchRecord, SearchEngine, SearchInput,
+    SearchOptions,
+};
+use picgrep_registry::{InstallOptions, PackageManager};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "picgrep",
+    version,
+    about = "Deterministic, pluggable-model vision grep CLI",
+    subcommand_negates_reqs = true,
+    args_conflicts_with_subcommands = true
+)]
+struct Cli {
+    /// Recursively scan directories
+    #[arg(short = 'r', long = "recursive")]
+    recursive: bool,
+
+    /// Print only matching file paths
+    #[arg(short = 'l', long = "files-with-matches")]
+    files_with_matches: bool,
+
+    /// Invert match (select images that do NOT match the query)
+    #[arg(short = 'v', long = "invert-match")]
+    invert_match: bool,
+
+    /// Print only the count of matching images
+    #[arg(short = 'c', long = "count")]
+    count: bool,
+
+    /// Output matches as a JSON array including boxes, tags, and scores
+    #[arg(long = "json")]
+    json: bool,
+
+    /// Output matches as streaming newline-delimited JSON (JSONL)
+    #[arg(long = "jsonl")]
+    jsonl: bool,
+
+    /// Stop after matching at most N images
+    #[arg(long = "limit")]
+    limit: Option<usize>,
+
+    /// Show Dry-Run execution plan, cache hit ratio, and per-image predicate trace
+    #[arg(long = "explain")]
+    explain: bool,
+
+    /// Render matched images (with bounding boxes & filenames) into a contact sheet image
+    #[arg(long = "contact-sheet")]
+    contact_sheet: Option<PathBuf>,
+
+    /// Bypass local inference cache and force fresh execution
+    #[arg(long = "no-cache")]
+    no_cache: bool,
+
+    /// Restrict model packages to commercial-friendly licenses only
+    #[arg(long = "commercial-only")]
+    commercial_only: bool,
+
+    /// Launch interactive manifest-driven TUI (`picgrep -i`)
+    #[arg(short = 'i', long = "interactive")]
+    interactive: bool,
+
+    /// Scene query DSL expression (e.g. `cat{2} on sofa -dog`, `-blur red`)
+    #[arg(value_name = "QUERY", allow_hyphen_values = true)]
+    query: Option<String>,
+
+    /// Files or directories to scan (reads paths from stdin if piped or `-`)
+    #[arg(value_name = "PATHS")]
+    paths: Vec<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Search available model packages in configured registries
+    Search {
+        /// Optional search keyword
+        #[arg(default_value = "")]
+        query: String,
+        /// Show only commercial-friendly packages
+        #[arg(long = "commercial-only")]
+        commercial_only: bool,
+        /// Output as JSON
+        #[arg(long = "json")]
+        json: bool,
+    },
+    /// Install a model package (e.g. `yolo/coco`) or bundle (`@bundle/starter`)
+    Install {
+        /// Package ID or `@bundle/<name>`
+        package: String,
+        /// Refuse non-commercial licenses
+        #[arg(long = "commercial-only")]
+        commercial_only: bool,
+        /// Install manifest metadata without downloading remote weights
+        #[arg(long = "manifest-only")]
+        manifest_only: bool,
+        /// Re-download weights even if already present in store
+        #[arg(long = "force")]
+        force: bool,
+    },
+    /// Remove an installed model package
+    Remove {
+        /// Package ID to remove
+        package: String,
+    },
+    /// List installed model packages
+    Models {
+        /// Output as JSON
+        #[arg(long = "json")]
+        json: bool,
+    },
+    /// List queryable vocabulary, aliases, and collisions from installed models
+    Vocab {
+        /// Output as JSON
+        #[arg(long = "json")]
+        json: bool,
+    },
+    /// Manage model registries (central & private)
+    Registry {
+        #[command(subcommand)]
+        action: RegistryCommands,
+    },
+    /// Inspect or clear the local version-pinned inference cache
+    Cache {
+        #[command(subcommand)]
+        action: CacheCommands,
+    },
+    /// Explicitly trust a Tier-2 external plugin package version before execution
+    Trust {
+        /// Package ID of the Tier-2 plugin
+        package: String,
+        /// Explicit version to trust (defaults to installed version)
+        #[arg(long = "version")]
+        version: Option<String>,
+    },
+    /// Start the MCP JSON-RPC 2.0 stdio server for AI coding agents
+    Mcp,
+}
+
+#[derive(Debug, Subcommand)]
+enum RegistryCommands {
+    /// Add and sync a private or third-party registry
+    Add {
+        /// Short registry name
+        name: String,
+        /// Local directory path, `file://`, or Git URL
+        url: String,
+    },
+    /// List configured registries
+    List,
+}
+
+#[derive(Debug, Subcommand)]
+enum CacheCommands {
+    /// Show cache entry counts, disk usage, and per-package breakdown
+    Stats {
+        #[arg(long = "json")]
+        json: bool,
+    },
+    /// Clear all cached inference outputs (or only a specific package)
+    Clear {
+        #[arg(long = "package")]
+        package: Option<String>,
+    },
+}
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+    let code = run();
+    std::process::exit(code as i32);
+}
+
+fn run() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(err) => {
+            // `--help` and `--version` exit 0; invalid CLI flags exit 2 (standard grep convention).
+            let exit_zero = matches!(
+                err.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            );
+            let _ = err.print();
+            return if exit_zero {
+                ExitCode::Match
+            } else {
+                ExitCode::Error
+            };
+        }
+    };
+
+    let paths = match PicgrepPaths::resolve_default() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("picgrep: {e}");
+            return ExitCode::Error;
+        }
+    };
+
+    if let Some(cmd) = cli.command {
+        return run_subcommand(cmd, paths);
+    }
+
+    if cli.interactive {
+        match picgrep_tui::run_interactive(paths, cli.query, cli.paths, cli.recursive) {
+            Ok(_) => return ExitCode::Match,
+            Err(e) => {
+                eprintln!("picgrep: {e}");
+                return ExitCode::Error;
+            }
+        }
+    }
+
+    let Some(ref query) = cli.query else {
+        eprintln!("picgrep: missing <QUERY> (try `picgrep --help` or `picgrep -i`)");
+        return ExitCode::Error;
+    };
+
+    run_query(query, &cli, paths)
+}
+
+fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
+    match cmd {
+        Commands::Search {
+            query,
+            commercial_only,
+            json,
+        } => {
+            let pm = match PackageManager::new(paths) {
+                Ok(pm) => pm,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            match pm.search(&query, commercial_only) {
+                Ok(results) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&results).unwrap_or_default()
+                        );
+                    } else if results.is_empty() {
+                        println!("No packages found matching `{query}`.");
+                        return ExitCode::NoMatch;
+                    } else {
+                        for m in &results {
+                            let tier = if m.is_tier2() { "tier-2" } else { "tier-1" };
+                            println!(
+                                "{:<18} v{:<7} [{} · {} · {}]  license: {}  {}",
+                                m.id, m.version, m.role, m.cost, tier, m.license, m.description
+                            );
+                        }
+                    }
+                    ExitCode::Match
+                }
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    ExitCode::Error
+                }
+            }
+        }
+        Commands::Install {
+            package,
+            commercial_only,
+            manifest_only,
+            force,
+        } => {
+            let pm = match PackageManager::new(paths) {
+                Ok(pm) => pm,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            let opts = InstallOptions {
+                commercial_only,
+                manifest_only,
+                force,
+            };
+            match pm.install(&package, &opts) {
+                Ok(reports) => {
+                    for r in reports {
+                        let commercial_tag = if r.commercial_friendly {
+                            "commercial-ok"
+                        } else {
+                            "NON-COMMERCIAL"
+                        };
+                        println!(
+                            "Installed {}@{} [{} · {}] (license: {} [{}], weights verified: {}, reused: {})",
+                            r.package_id,
+                            r.version,
+                            r.role,
+                            r.cost,
+                            r.license,
+                            commercial_tag,
+                            r.weights_verified,
+                            r.weights_reused_from_store
+                        );
+                        if r.is_tier2 {
+                            println!(
+                                "  note: Tier-2 external plugin; run `picgrep trust {}` before first execution",
+                                r.package_id
+                            );
+                        }
+                    }
+                    ExitCode::Match
+                }
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    ExitCode::Error
+                }
+            }
+        }
+        Commands::Remove { package } => {
+            let pm = match PackageManager::new(paths) {
+                Ok(pm) => pm,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            match pm.remove(&package) {
+                Ok(()) => {
+                    println!("Removed package `{package}`.");
+                    ExitCode::Match
+                }
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    ExitCode::Error
+                }
+            }
+        }
+        Commands::Models { json } => {
+            let pm = match PackageManager::new(paths) {
+                Ok(pm) => pm,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            match pm.list_installed() {
+                Ok(models) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&models).unwrap_or_default()
+                        );
+                    } else if models.is_empty() {
+                        println!("No models installed. Run `picgrep install @bundle/starter` or `picgrep install core/quality`.");
+                    } else {
+                        for m in &models {
+                            println!(
+                                "{:<18} v{:<7} [{} · {}]  runner: {:<16}  license: {}",
+                                m.id, m.version, m.role, m.cost, m.runner, m.license
+                            );
+                        }
+                    }
+                    ExitCode::Match
+                }
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    ExitCode::Error
+                }
+            }
+        }
+        Commands::Vocab { json } => {
+            let pm = match PackageManager::new(paths) {
+                Ok(pm) => pm,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            match pm.vocab() {
+                Ok(entries) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&entries).unwrap_or_default()
+                        );
+                    } else if entries.is_empty() {
+                        println!("No vocabulary available (no models installed).");
+                    } else {
+                        for v in &entries {
+                            let provs = v
+                                .providers
+                                .iter()
+                                .map(|p| format!("[{} · {} · {}]", p.package_id, p.role, p.cost))
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            let alias_str = if v.aliases.is_empty() {
+                                String::new()
+                            } else {
+                                format!("  aliases: {}", v.aliases.join(", "))
+                            };
+                            let coll = if v.collision {
+                                "  [COLLISION: use namespace:term]"
+                            } else {
+                                ""
+                            };
+                            println!("{:<18} {}{}{}", v.term, provs, alias_str, coll);
+                        }
+                    }
+                    ExitCode::Match
+                }
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    ExitCode::Error
+                }
+            }
+        }
+        Commands::Registry { action } => {
+            let pm = match PackageManager::new(paths) {
+                Ok(pm) => pm,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            match action {
+                RegistryCommands::Add { name, url } => {
+                    match pm.add_registry(&name, &url) {
+                        Ok(synced) => {
+                            println!("Added registry `{name}` ({url}); synced {synced} package manifests.");
+                            ExitCode::Match
+                        }
+                        Err(e) => {
+                            eprintln!("picgrep: {e}");
+                            ExitCode::Error
+                        }
+                    }
+                }
+                RegistryCommands::List => match pm.load_config() {
+                    Ok(cfg) => {
+                        for r in cfg.registries {
+                            println!("{:<16} {}", r.name, r.url);
+                        }
+                        ExitCode::Match
+                    }
+                    Err(e) => {
+                        eprintln!("picgrep: {e}");
+                        ExitCode::Error
+                    }
+                },
+            }
+        }
+        Commands::Cache { action } => match CacheStore::open(&paths.cache_db()) {
+            Ok(store) => match action {
+                CacheCommands::Stats { json } => match store.stats() {
+                    Ok(stats) => {
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&stats).unwrap_or_default()
+                            );
+                        } else {
+                            println!(
+                                "Cache DB: {} ({} bytes)",
+                                stats
+                                    .db_path
+                                    .as_ref()
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_else(|| "<in-memory>".into()),
+                                stats.db_file_bytes
+                            );
+                            println!(
+                                "Total entries: {} ({} payload bytes)",
+                                stats.total_entries, stats.total_payload_bytes
+                            );
+                            for p in stats.packages {
+                                println!(
+                                    "  {}@{}: {} entries ({} bytes)",
+                                    p.package_id, p.package_version, p.entries, p.payload_bytes
+                                );
+                            }
+                        }
+                        ExitCode::Match
+                    }
+                    Err(e) => {
+                        eprintln!("picgrep: {e}");
+                        ExitCode::Error
+                    }
+                },
+                CacheCommands::Clear { package } => {
+                    let res = match package {
+                        Some(pkg) => store.clear_package(&pkg),
+                        None => store.clear_all(),
+                    };
+                    match res {
+                        Ok(deleted) => {
+                            println!("Cleared {deleted} cached entries.");
+                            ExitCode::Match
+                        }
+                        Err(e) => {
+                            eprintln!("picgrep: {e}");
+                            ExitCode::Error
+                        }
+                    }
+                }
+            },
+            Err(e) => {
+                eprintln!("picgrep: {e}");
+                ExitCode::Error
+            }
+        },
+        Commands::Trust { package, version } => {
+            let pm = match PackageManager::new(paths) {
+                Ok(pm) => pm,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            let ver = match version {
+                Some(v) => v,
+                None => match pm.list_installed() {
+                    Ok(list) => match list.into_iter().find(|m| m.id == package) {
+                        Some(m) => m.version,
+                        None => {
+                            eprintln!("picgrep: package `{package}` is not installed");
+                            return ExitCode::Error;
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("picgrep: {e}");
+                        return ExitCode::Error;
+                    }
+                },
+            };
+            let mut cfg = match pm.load_config() {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            cfg.trust_plugin(&package, &ver);
+            if let Err(e) = pm.save_config(&cfg) {
+                eprintln!("picgrep: {e}");
+                return ExitCode::Error;
+            }
+            println!("Trusted Tier-2 plugin `{package}@{ver}`.");
+            ExitCode::Match
+        }
+        Commands::Mcp => match picgrep_mcp::run_stdio_server(paths) {
+            Ok(()) => ExitCode::Match,
+            Err(e) => {
+                eprintln!("picgrep: {e}");
+                ExitCode::Error
+            }
+        },
+    }
+}
+
+fn run_query(query: &str, cli: &Cli, paths: PicgrepPaths) -> ExitCode {
+    let pm = match PackageManager::new(paths.clone()) {
+        Ok(pm) => pm,
+        Err(e) => {
+            eprintln!("picgrep: {e}");
+            return ExitCode::Error;
+        }
+    };
+
+    // Bootstrap zero-weight built-ins (`core/quality`, `core/color`) if nothing is installed yet.
+    if pm.list_installed().map(|m| m.is_empty()).unwrap_or(false) {
+        let _ = pm.ensure_builtins_installed();
+    }
+
+    let mut manifests = match pm.list_installed() {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("picgrep: {e}");
+            return ExitCode::Error;
+        }
+    };
+    if cli.commercial_only {
+        manifests.retain(|m| m.is_commercial_friendly());
+    }
+
+    let config = match pm.load_config() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("picgrep: {e}");
+            return ExitCode::Error;
+        }
+    };
+
+    let cache = match if cli.no_cache {
+        CacheStore::open_in_memory()
+    } else {
+        CacheStore::open(&paths.cache_db())
+    } {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            eprintln!("picgrep: {e}");
+            return ExitCode::Error;
+        }
+    };
+
+    let engine = match SearchEngine::from_installed(manifests, &paths, &config, cache) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("picgrep: {e}");
+            return ExitCode::Error;
+        }
+    };
+
+    // Pure dry-run `--explain` when no paths and terminal stdin
+    let read_stdin = (cli.paths.len() == 1 && cli.paths[0].as_os_str() == "-")
+        || (cli.paths.is_empty() && !io::stdin().is_terminal());
+
+    if cli.explain && cli.paths.is_empty() && !read_stdin {
+        return match engine.plan_query(query) {
+            Ok((_resolved, plan)) => {
+                print!("{}", plan.format_dry_run());
+                ExitCode::Match
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::Error
+            }
+        };
+    }
+
+    let input = if read_stdin {
+        let stdin = io::stdin();
+        let stdin_paths: Vec<PathBuf> = stdin
+            .lock()
+            .lines()
+            .map_while(Result::ok)
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        SearchInput::StdinPaths(stdin_paths)
+    } else {
+        SearchInput::Paths(cli.paths.clone())
+    };
+
+    let opts = SearchOptions {
+        recursive: cli.recursive,
+        invert_match: cli.invert_match,
+        limit: cli.limit,
+        no_cache: cli.no_cache,
+        explain: cli.explain,
+        ..Default::default()
+    };
+
+    let mut collected_matches: Vec<MatchRecord> = Vec::new();
+    let collect_needed = cli.json || cli.contact_sheet.is_some();
+    let stdout = io::stdout();
+
+    let summary = match engine.execute(query, input, &opts, |rec| {
+        if collect_needed {
+            collected_matches.push(rec.clone());
+        }
+        if !cli.count && !cli.json {
+            let mut out = stdout.lock();
+            if cli.jsonl {
+                if let Ok(line) = serde_json::to_string(rec) {
+                    let _ = writeln!(out, "{line}");
+                }
+            } else {
+                // Both default and `-l` stream matching paths immediately to stdout (FR-5.2)
+                let _ = writeln!(out, "{}", rec.path.display());
+            }
+            let _ = out.flush();
+        }
+    }) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::Error;
+        }
+    };
+
+    if cli.count {
+        println!("{}", summary.total_matched);
+    } else if cli.json {
         println!(
-            "picgrep {} — deterministic, pluggable-model vision grep\n\nUsage:\n  picgrep [OPTIONS] <QUERY> [PATHS...]\n  picgrep <COMMAND>\n\nCommands:\n  search    Search available model packages\n  install   Install a model package or @bundle/<name>\n  remove    Remove an installed model package\n  models    List installed models\n  vocab     List queryable vocabulary from installed models\n  registry  Manage model registries\n  cache     Inspect or clear the local inference cache\n  mcp       Start the MCP stdio server for AI coding agents",
-            env!("CARGO_PKG_VERSION")
+            "{}",
+            serde_json::to_string_pretty(&collected_matches).unwrap_or_default()
         );
-        std::process::exit(ExitCode::Match as i32);
     }
 
-    if args.iter().any(|a| a == "-V" || a == "--version") {
-        println!("picgrep {}", env!("CARGO_PKG_VERSION"));
-        std::process::exit(ExitCode::Match as i32);
+    if let Some(sheet_path) = &cli.contact_sheet {
+        if !collected_matches.is_empty() {
+            if let Err(e) = generate_contact_sheet(
+                &collected_matches,
+                sheet_path,
+                &ContactSheetOptions::default(),
+            ) {
+                eprintln!("picgrep: {e}");
+                return ExitCode::Error;
+            }
+        }
     }
 
-    eprintln!("picgrep: command not yet implemented (see docs/ROADMAP.md)");
-    std::process::exit(ExitCode::Error as i32);
+    if cli.explain {
+        eprint!("{}", summary.format_explain());
+    }
+
+    if summary.total_matched > 0 {
+        ExitCode::Match
+    } else {
+        ExitCode::NoMatch
+    }
 }
