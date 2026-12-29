@@ -438,10 +438,19 @@ impl Runner for OnnxYoloRunner {
         &self,
         batch: &[&DecodedImage],
         conf_floor: f32,
-        _prompts: &[String],
+        prompts: &[String],
     ) -> Result<Vec<InferenceOutput>, RunnerError> {
+        Ok(self.infer_batch_timed(batch, conf_floor, prompts)?.0)
+    }
+
+    fn infer_batch_timed(
+        &self,
+        batch: &[&DecodedImage],
+        conf_floor: f32,
+        _prompts: &[String],
+    ) -> Result<(Vec<InferenceOutput>, f32), RunnerError> {
         if batch.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0.0));
         }
         let mut guard = self
             .session
@@ -455,6 +464,7 @@ impl Runner for OnnxYoloRunner {
             )?);
         }
         let session = guard.as_mut().unwrap();
+        let t_infer = std::time::Instant::now();
         let (tw, th) = self.input_dims();
         let mut all_outputs = Vec::with_capacity(batch.len());
 
@@ -488,7 +498,8 @@ impl Runner for OnnxYoloRunner {
             }
         }
 
-        Ok(all_outputs)
+        let per_img_ms = (t_infer.elapsed().as_secs_f32() * 1000.0) / (batch.len() as f32);
+        Ok((all_outputs, per_img_ms))
     }
 }
 
@@ -815,10 +826,19 @@ impl Runner for OnnxOcrRunner {
         &self,
         batch: &[&DecodedImage],
         conf_floor: f32,
-        _prompts: &[String],
+        prompts: &[String],
     ) -> Result<Vec<InferenceOutput>, RunnerError> {
+        Ok(self.infer_batch_timed(batch, conf_floor, prompts)?.0)
+    }
+
+    fn infer_batch_timed(
+        &self,
+        batch: &[&DecodedImage],
+        conf_floor: f32,
+        _prompts: &[String],
+    ) -> Result<(Vec<InferenceOutput>, f32), RunnerError> {
         if batch.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0.0));
         }
         let rec_path = self
             .weight_paths
@@ -851,6 +871,7 @@ impl Runner for OnnxOcrRunner {
         }
 
         let dict = self.dictionary();
+        let t_infer = std::time::Instant::now();
         let mut results = Vec::with_capacity(batch.len());
         for img in batch {
             let mut ocr_spans = Vec::new();
@@ -919,7 +940,8 @@ impl Runner for OnnxOcrRunner {
                 ..Default::default()
             });
         }
-        Ok(results)
+        let per_img_ms = (t_infer.elapsed().as_secs_f32() * 1000.0) / (batch.len() as f32);
+        Ok((results, per_img_ms))
     }
 }
 
@@ -990,8 +1012,10 @@ pub fn extract_dbnet_boxes_valid(
             if pixels >= 9 {
                 let bw = (max_x - min_x + 1) as f32;
                 let bh = (max_y - min_y + 1) as f32;
-                let pad_x = (bh * 0.25).max(2.0);
-                let pad_y = (bh * 0.25).max(2.0);
+                // Standard DBNet unclip expansion (unclip_ratio = 1.6): d = area * 1.6 / perimeter
+                let unclip_d = (bw * bh * 1.6) / (2.0 * (bw + bh));
+                let pad_x = unclip_d.max(bh * 0.65).max(3.0);
+                let pad_y = unclip_d.max(bh * 0.50).max(3.0);
                 let x1 = ((min_x as f32) - pad_x) / (vw as f32);
                 let y1 = ((min_y as f32) - pad_y) / (vh as f32);
                 let x2 = ((min_x as f32) + bw + pad_x) / (vw as f32);

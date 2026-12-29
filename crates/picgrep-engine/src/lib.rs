@@ -446,12 +446,11 @@ impl SearchEngine {
                 })?;
 
                 let batch_slice = &[img];
-                let t_infer = Instant::now();
-                let mut batch_out =
-                    runner.infer_batch(batch_slice, stage.conf_floor, &stage.open_vocab_prompts)?;
-                // Record strictly per-image inference latency (`batch_elapsed / batch_size`) on cache misses ONLY.
-                let per_image_ms =
-                    (t_infer.elapsed().as_secs_f32() * 1000.0) / (batch_slice.len().max(1) as f32);
+                let (mut batch_out, per_image_ms) = runner.infer_batch_timed(
+                    batch_slice,
+                    stage.conf_floor,
+                    &stage.open_vocab_prompts,
+                )?;
                 if !opts.no_cache {
                     let _ = self.cache.record_timing(
                         &stage.package_id,

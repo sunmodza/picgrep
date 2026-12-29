@@ -36,6 +36,20 @@ pub trait Runner: Send + Sync {
         prompts: &[String],
     ) -> Result<Vec<InferenceOutput>, RunnerError>;
 
+    /// Runs batched inference and returns `(outputs, pure_infer_ms_per_image)` excluding
+    /// one-time session loading and cross-thread mutex wait time.
+    fn infer_batch_timed(
+        &self,
+        batch: &[&DecodedImage],
+        conf_floor: f32,
+        prompts: &[String],
+    ) -> Result<(Vec<InferenceOutput>, f32), RunnerError> {
+        let t0 = std::time::Instant::now();
+        let out = self.infer_batch(batch, conf_floor, prompts)?;
+        let per_img = (t0.elapsed().as_secs_f32() * 1000.0) / (batch.len().max(1) as f32);
+        Ok((out, per_img))
+    }
+
     /// Optional hook for `Role::Enricher` runners to attach attributes directly onto detector bounding boxes.
     fn enrich_detections(
         &self,
