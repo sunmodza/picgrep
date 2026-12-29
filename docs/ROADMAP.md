@@ -56,11 +56,11 @@ Every milestone below has concrete deliverables and automated verification gates
 - [x] Unit & integration tests with synthetic test images (blurry vs sharp, dark vs bright, solid red/blue squares, corrupted image handling, mock Tier 2 stdio plugin process).
 
 ## Milestone 6: Cost-Based Query Planner, Pipeline, Explain & Contact Sheet (`picgrep-engine`)
-- [ ] Implement Cost-Based Query Planner sorting required packages strictly by `CostTier` (`VeryLow -> Low -> Medium -> High`) and respecting `--no-cache` (FR-4.1).
-- [ ] Implement bounded-channel concurrent pipeline (`ignore` parallel walker / stdin reader -> `blake3` + cache lookup -> decode & cheap heuristics -> batched inference -> three-valued short-circuit evaluator -> streaming output emitter) keeping constant memory (FR-4.1, FR-5.2).
-- [ ] Implement `--explain` output: Dry-Run execution plan, cache hit statistics, and per-image per-predicate pass/fail traces (FR-5.3).
-- [ ] Implement `--contact-sheet out.jpg` generator rendering matched images into a grid with optional bounding boxes and filename labels (FR-5.4).
-- [ ] End-to-end tests verifying short-circuiting actually skips expensive runners when cheap predicates fail, determinism across repeated runs, and valid JPEG contact sheet creation.
+- [x] Implement Cost-Based Query Planner sorting required packages strictly by `CostTier` (`VeryLow -> Low -> Medium -> High`) and respecting `--no-cache` (FR-4.1).
+- [x] Implement bounded-channel concurrent pipeline (`ignore` parallel walker / stdin reader -> `blake3` + cache lookup -> decode & cheap heuristics -> batched inference -> three-valued short-circuit evaluator -> streaming output emitter) keeping constant memory (FR-4.1, FR-5.2).
+- [x] Implement `--explain` output: Dry-Run execution plan, cache hit statistics, and per-image per-predicate pass/fail traces (FR-5.3).
+- [x] Implement `--contact-sheet out.jpg` generator rendering matched images into a grid with optional bounding boxes and filename labels (FR-5.4).
+- [x] End-to-end tests verifying short-circuiting actually skips expensive runners when cheap predicates fail, determinism across repeated runs, and valid JPEG contact sheet creation.
 
 ## Milestone 7: Unix-First CLI (`picgrep-cli`)
 - [ ] Wire all flags and subcommands cleanly with `clap`:
