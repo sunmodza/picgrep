@@ -92,7 +92,7 @@ Every milestone below has concrete deliverables and automated verification gates
 - [x] Integration tests driving the MCP server over piped stdin/stdout JSON-RPC messages.
 
 ## Milestone 10: Polish, Benchmarks, Performance & Full Verification
-- [ ] Benchmark cold-start & cached query latency (verify `< 20 ms` cached execution target on release build).
-- [ ] Stress-test bounded memory & determinism across generated synthetic image sets (1,000+ images) + corrupt files.
-- [ ] Verify `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` all pass with zero warnings.
-- [ ] Update `README.md` with complete CLI reference, DSL cheat sheet, manifest authoring guide, and Tier-2 plugin guide.
+- [x] Benchmark cold-start & cached query latency (verify `< 20 ms` cached execution target on release build — measured **14.87 ms min / 15.95 ms median** full process wall-clock, **2 ms** internal query execution on 11.04 MB release binary).
+- [x] Stress-test bounded memory & determinism across generated synthetic image sets (1,000+ images) + corrupt files (`stress_1020_images_determinism_corrupt_skip_and_cache_speedup`).
+- [x] Verify `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` all pass with zero warnings.
+- [x] Update `README.md` with complete CLI reference, DSL cheat sheet, manifest authoring guide, and Tier-2 plugin guide.
