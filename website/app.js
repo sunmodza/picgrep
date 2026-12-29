@@ -237,7 +237,7 @@
             vlmReqs.set(key, {
               term: key,
               needsBoxes: false,
-              reason: `No deterministic enricher for attribute \`${attr}\` on \`${parsed.name}\`.`,
+              reason: `No local enricher pack for attribute \`${attr}\` on \`${parsed.name}\`.`,
               recommendation: `Locate \`${parsed.name}\` with picgrep first, then verify \`${attr}\` via vLLM.`
             });
             clauses.push({ expr: key, coverage: "vlm", packId: null, role: "vlm", note: "Needs vLLM semantic check" });
@@ -307,7 +307,7 @@
         const needsBoxes = Boolean(tk.inSpatial || tk.anchors.length || (parsed.quantifier && parsed.quantifier !== "+"));
         const reason = needsBoxes
           ? `\`${parsed.name}\` is outside COCO-80 and requires bounding boxes (spatial/anchor/count).`
-          : `\`${parsed.name}\` is outside deterministic starter packs.`;
+          : `\`${parsed.name}\` is outside the built-in local ONNX packs.`;
         const recommendation = needsBoxes
           ? "Use a Grounding VLM via vLLM (Qwen2.5-VL / Molmo), Grounding DINO plugin, or custom ONNX."
           : "Use `clip/open` for coarse scenes, or hand off picgrep candidates to vLLM (Qwen2.5-VL / Gemma-3).";
@@ -616,9 +616,9 @@
     }
 
     const bannerMeta = {
-      ready: { cls: "ready", title: "READY — 100% Deterministic with installed packs" },
-      install: { cls: "install", title: "INSTALL REQUIRED — 100% Deterministic after installing packs" },
-      vlm: { cls: "vlm", title: "HYBRID / vLLM ASSISTED — Deterministic pre-filter + vLLM handoff" },
+      ready: { cls: "ready", title: "READY — 100% Local Packs (no vLLM needed)" },
+      install: { cls: "install", title: "INSTALL REQUIRED — Covered by local ONNX packs after install" },
+      vlm: { cls: "vlm", title: "HYBRID / vLLM ASSISTED — Local ONNX pre-filter + vLLM handoff" },
       fix: { cls: "fix", title: "QUERY FIX NEEDED — Resolve collision or spatial role warning" }
     }[report.readiness];
 
@@ -629,7 +629,7 @@
         <div>
           <div style="font-weight:700;font-size:0.95rem">${bannerMeta.title}</div>
           <div style="font-size:0.82rem;color:var(--text-muted);margin-top:2px">
-            Deterministic coverage: <strong style="color:var(--text)">${report.coveragePct}%</strong> ·
+            Local pack coverage: <strong style="color:var(--text)">${report.coveragePct}%</strong> ·
             <code>${esc(cliCmd)}</code>
           </div>
         </div>
@@ -703,7 +703,7 @@
             <span class="pill pill-vlm" style="margin-left:6px">${v.needsBoxes ? "Grounding VLM / Custom ONNX" : "Semantic VLM"}</span>
             <div style="color:var(--text-muted);margin-top:3px">${esc(v.recommendation)}</div>
           </div>`).join("")}
-        <div class="code-box"># 1. Fast deterministic pre-filter
+        <div class="code-box"># 1. Fast local pre-filter
 $ ${esc(prefilterCmd)}
 
 # 2. Verify remaining terms (${esc(vlmTerms)}) via vLLM

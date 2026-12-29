@@ -16,7 +16,7 @@ window.PICGREP_CATALOG = {
                       "runner":  "builtin/quality",
                       "download_mb":  0,
                       "is_ecosystem":  false,
-                      "summary":  "Built-in deterministic image quality, sharpness, exposure, and aspect-ratio heuristics.",
+                      "summary":  "Built-in image quality, sharpness, exposure, and aspect-ratio heuristics.",
                       "tags":  [
                                    "blur",
                                    "sharp",
@@ -1749,7 +1749,7 @@ window.PICGREP_CATALOG = {
                 ],
     "useCases":  [
                      {
-                         "support_label":  "100% Deterministic",
+                         "support_label":  "Local Packs Only",
                          "id":  "qa-playwright",
                          "category":  "deterministic",
                          "query":  "-blur text:\"Error 500\" | text:/50[0-9] Bad Gateway/",
@@ -1765,7 +1765,7 @@ window.PICGREP_CATALOG = {
                                           "ocr",
                                           "text"
                                       ],
-                         "note":  "11 MB bundle. Deterministic English OCR + standard grep exit codes (0/1/2) for CI.",
+                         "note":  "11 MB bundle. Fast local English OCR + standard grep exit codes (0/1/2) for CI.",
                          "title":  "Playwright / CI Screenshot Errors",
                          "install_cmd":  "picgrep install @bundle/qa",
                          "packs":  [
@@ -1774,7 +1774,7 @@ window.PICGREP_CATALOG = {
                                    ]
                      },
                      {
-                         "support_label":  "100% Deterministic",
+                         "support_label":  "Local Packs Only",
                          "id":  "dataset-curation",
                          "category":  "deterministic",
                          "query":  "-blur -dark cat{2} on sofa -dog",
@@ -1799,7 +1799,7 @@ window.PICGREP_CATALOG = {
                                    ]
                      },
                      {
-                         "support_label":  "100% Deterministic",
+                         "support_label":  "Local Packs Only",
                          "id":  "dataset-hygiene",
                          "category":  "deterministic",
                          "query":  "-blur -nsfw real_photo -artificial -deepfake",
@@ -1825,7 +1825,7 @@ window.PICGREP_CATALOG = {
                                    ]
                      },
                      {
-                         "support_label":  "100% Deterministic",
+                         "support_label":  "Local Packs Only",
                          "id":  "cctv-anpr-fire",
                          "category":  "deterministic",
                          "query":  "-dark (fire | smoke) | (car license_plate text:/[A-Z]{2,3}/)",
@@ -1853,7 +1853,7 @@ window.PICGREP_CATALOG = {
                                    ]
                      },
                      {
-                         "support_label":  "100% Deterministic",
+                         "support_label":  "Local Packs Only",
                          "id":  "doc-layout-tables",
                          "category":  "deterministic",
                          "query":  "-blur doc_table text:/Total|Invoice|USD/",
@@ -1879,7 +1879,7 @@ window.PICGREP_CATALOG = {
                                    ]
                      },
                      {
-                         "support_label":  "100% Deterministic",
+                         "support_label":  "Local Packs Only",
                          "id":  "portrait-faces",
                          "category":  "deterministic",
                          "query":  "-blur face{2,4} @center",
@@ -1902,7 +1902,7 @@ window.PICGREP_CATALOG = {
                                    ]
                      },
                      {
-                         "support_label":  "100% Deterministic",
+                         "support_label":  "Local Packs Only",
                          "id":  "ecommerce-color-spatial",
                          "category":  "deterministic",
                          "query":  "-blur red mug~0.8 left-of laptop @center text:/SALE|OFF/",

@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>picgrep — ripgrep for images | Deterministic Vision Grep CLI in Rust</title>
-  <meta name="description" content="picgrep is ripgrep for images: a fast, deterministic Rust CLI to search local images with exact object counts (cat{2}), spatial queries (on, left-of), OCR regex, zero-code ONNX packs, SQLite WAL caching, and hybrid vLLM/MCP pre-filtering." />
+  <title>picgrep — ripgrep for images | Vision Grep CLI in Rust</title>
+  <meta name="description" content="picgrep is ripgrep for images: a fast, pluggable Rust CLI to search local images with exact object counts (cat{2}), spatial queries (on, left-of), OCR regex, zero-code ONNX packs, SQLite WAL caching, and hybrid vLLM/MCP pre-filtering." />
   <meta name="keywords" content="picgrep, vision grep, image search cli, rust cli, ripgrep for images, yolo cli, onnx runtime, rapidocr, ocr grep, rclip alternative, mcp vision tool, vllm pre-filter, dataset curation, playwright screenshot testing" />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="https://sunmodza.github.io/picgrep/" />
@@ -33,7 +33,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "picgrep",
-    "headline": "ripgrep for images — Deterministic Vision Grep CLI in Rust",
+    "headline": "ripgrep for images — Fast Vision Grep CLI in Rust",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Windows, macOS, Linux",
     "softwareVersion": "0.1.0",
@@ -48,7 +48,7 @@
       "priceCurrency": "USD"
     },
     "featureList": [
-      "Deterministic Scene Query DSL with exact quantifiers and strict negation",
+      "Scene Query DSL with exact quantifiers and strict negation",
       "Normalized bounding-box spatial relations (on, left-of, near, above, below) and 9 frame anchors",
       "Zero-code Tier-1 ONNX Runtime model packs (Megvii YOLOX-S, RapidOCR PP-OCRv4)",
       "3-valued cost-based short-circuiting and SQLite WAL version-pinned cache",
@@ -86,7 +86,7 @@
         <div>
           <div class="eyebrow">ripgrep for images · Single Rust Binary · Zero Python</div>
           <h1>
-            <span class="gradient-text">Deterministic</span> Vision Grep<br />
+            Vision <span class="gradient-text">Grep</span><br />
             for Local Images &amp; AI Agents.
           </h1>
           <p class="hero-sub">
@@ -155,7 +155,7 @@
             <tbody>
               <tr>
                 <td><strong>Exact counts (<code>cat{2}</code>)</strong></td>
-                <td><span class="pill pill-ready">Deterministic</span></td>
+                <td><span class="pill pill-ready">Exact counts</span></td>
                 <td style="color:var(--text-dim)">No</td>
                 <td style="color:var(--amber)">Unreliable</td>
                 <td style="color:var(--text-muted)">Python script</td>
@@ -262,7 +262,7 @@
         <div class="section-head">
           <div>
             <h2>Use-Case Finder</h2>
-            <p>Search by workflow to see whether <strong>picgrep</strong> solves it deterministically or pairs with <strong>vLLM</strong>.</p>
+            <p>Search by workflow to see whether <strong>picgrep</strong> solves it locally with ONNX packs or pairs with <strong>vLLM</strong>.</p>
           </div>
         </div>
 
@@ -270,7 +270,7 @@
           <input id="usecase-search" class="input" type="search" placeholder="Filter use cases: playwright, invoice, helmet, defect, ecommerce, custom onnx..." />
           <div class="tabs">
             <button class="tab active" data-uc-filter="all">All</button>
-            <button class="tab" data-uc-filter="deterministic">100% Deterministic</button>
+            <button class="tab" data-uc-filter="deterministic">Local Packs Only</button>
             <button class="tab" data-uc-filter="hybrid">Hybrid + vLLM</button>
             <button class="tab" data-uc-filter="custom">Custom ONNX</button>
           </div>
