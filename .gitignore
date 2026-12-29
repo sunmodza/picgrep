@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+*.pdb
+.DS_Store
+Thumbs.db
+.env
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.picgrep-test/

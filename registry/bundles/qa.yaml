@@ -1,0 +1,6 @@
+name: qa
+description: Lightweight bundle for QA/CI screenshot and UI verification.
+packages:
+  - core/quality
+  - core/color
+  - ocr/rapid

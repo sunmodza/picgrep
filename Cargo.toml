@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/picgrep-core",
+    "crates/picgrep-dsl",
+    "crates/picgrep-cache",
+    "crates/picgrep-registry",
+    "crates/picgrep-runners",
+    "crates/picgrep-engine",
+    "crates/picgrep-tui",
+    "crates/picgrep-mcp",
+    "crates/picgrep-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/picgrep/picgrep"
+description = "Deterministic, pluggable-model vision grep CLI in Rust"
+
+[workspace.dependencies]
+picgrep-core = { path = "crates/picgrep-core" }
+picgrep-dsl = { path = "crates/picgrep-dsl" }
+picgrep-cache = { path = "crates/picgrep-cache" }
+picgrep-registry = { path = "crates/picgrep-registry" }
+picgrep-runners = { path = "crates/picgrep-runners" }
+picgrep-engine = { path = "crates/picgrep-engine" }
+picgrep-tui = { path = "crates/picgrep-tui" }
+picgrep-mcp = { path = "crates/picgrep-mcp" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,29 @@
+id: core/color
+version: 1.0.0
+license: MIT
+commercial_use: true
+description: Built-in HSV dominant color enricher and scene color tagger.
+role: enricher
+cost: very_low
+runner: builtin/color
+default_conf: 0.25
+tags:
+  - red
+  - orange
+  - yellow
+  - green
+  - cyan
+  - blue
+  - purple
+  - pink
+  - white
+  - gray
+  - black
+  - brown
+aliases:
+  grey: gray
+  crimson: red
+  navy: blue
+  emerald: green
+  violet: purple
+weights: []

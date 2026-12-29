@@ -1,0 +1,12 @@
+[package]
+name = "picgrep-runners"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tier-1 built-in heuristic & ONNX runners plus Tier-2 isolated JSON-RPC plugin runner"
+
+[dependencies]
+picgrep-core.workspace = true
+
+[lints]
+workspace = true

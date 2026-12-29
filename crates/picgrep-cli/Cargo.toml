@@ -1,0 +1,23 @@
+[package]
+name = "picgrep-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unix-first CLI binary for picgrep"
+
+[[bin]]
+name = "picgrep"
+path = "src/main.rs"
+
+[dependencies]
+picgrep-core.workspace = true
+picgrep-dsl.workspace = true
+picgrep-cache.workspace = true
+picgrep-registry.workspace = true
+picgrep-runners.workspace = true
+picgrep-engine.workspace = true
+picgrep-tui.workspace = true
+picgrep-mcp.workspace = true
+
+[lints]
+workspace = true

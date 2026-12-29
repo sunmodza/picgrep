@@ -1,0 +1,27 @@
+id: core/quality
+version: 1.0.0
+license: MIT
+commercial_use: true
+description: Built-in deterministic image quality, sharpness, exposure, and aspect-ratio heuristics.
+role: classifier
+cost: very_low
+runner: builtin/quality
+default_conf: 0.5
+tags:
+  - blur
+  - sharp
+  - dark
+  - bright
+  - overexposed
+  - underexposed
+  - portrait
+  - landscape
+  - square
+  - lowres
+  - hd
+aliases:
+  blurry: blur
+  out_of_focus: blur
+  dim: dark
+  highres: hd
+weights: []

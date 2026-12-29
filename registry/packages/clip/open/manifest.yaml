@@ -1,0 +1,27 @@
+id: clip/open
+version: 1.0.0
+license: MIT
+commercial_use: true
+description: Open-vocabulary zero-shot visual matcher via ONNX CLIP embeddings.
+role: open_vocab
+cost: high
+runner: onnx-clip
+default_conf: 0.25
+tags:
+  - indoor
+  - outdoor
+  - night
+  - daytime
+  - screenshot
+  - document
+  - product_photo
+aliases: {}
+weights:
+  - name: clip_vit_b32_visual.onnx
+    url: https://huggingface.co/picgrep/starter-weights/resolve/main/clip_vit_b32_visual.onnx
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size_bytes: 175000000
+  - name: clip_vit_b32_text.onnx
+    url: https://huggingface.co/picgrep/starter-weights/resolve/main/clip_vit_b32_text.onnx
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size_bytes: 128000000

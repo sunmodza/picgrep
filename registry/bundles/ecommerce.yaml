@@ -1,0 +1,6 @@
+name: ecommerce
+description: Product photo quality, color filtering, and object detection bundle.
+packages:
+  - core/quality
+  - core/color
+  - yolo/coco

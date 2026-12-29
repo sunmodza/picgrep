@@ -1,0 +1,21 @@
+id: ocr/rapid
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Lightweight ONNX OCR text detector and recognizer for screenshots, receipts, and signs.
+role: ocr
+cost: medium
+runner: onnx-ocr
+default_conf: 0.5
+classes: []
+tags: []
+aliases: {}
+weights:
+  - name: rapidocr_det.onnx
+    url: https://huggingface.co/picgrep/starter-weights/resolve/main/rapidocr_det.onnx
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size_bytes: 4700000
+  - name: rapidocr_rec.onnx
+    url: https://huggingface.co/picgrep/starter-weights/resolve/main/rapidocr_rec.onnx
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size_bytes: 10800000

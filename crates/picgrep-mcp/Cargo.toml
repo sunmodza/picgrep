@@ -1,0 +1,15 @@
+[package]
+name = "picgrep-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Model Context Protocol (MCP) stdio server for AI coding agents"
+
+[dependencies]
+picgrep-core.workspace = true
+picgrep-dsl.workspace = true
+picgrep-registry.workspace = true
+picgrep-engine.workspace = true
+
+[lints]
+workspace = true

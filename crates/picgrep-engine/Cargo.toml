@@ -1,0 +1,16 @@
+[package]
+name = "picgrep-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cost-based query planner, bounded-memory concurrent pipeline, explainability, and contact sheet renderer"
+
+[dependencies]
+picgrep-core.workspace = true
+picgrep-dsl.workspace = true
+picgrep-cache.workspace = true
+picgrep-registry.workspace = true
+picgrep-runners.workspace = true
+
+[lints]
+workspace = true

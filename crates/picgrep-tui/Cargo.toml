@@ -1,0 +1,15 @@
+[package]
+name = "picgrep-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Manifest-driven interactive TUI with context-aware autocomplete for picgrep"
+
+[dependencies]
+picgrep-core.workspace = true
+picgrep-dsl.workspace = true
+picgrep-registry.workspace = true
+picgrep-engine.workspace = true
+
+[lints]
+workspace = true

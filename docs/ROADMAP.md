@@ -1,0 +1,98 @@
+# picgrep — Implementation Roadmap
+
+Every milestone below has concrete deliverables and automated verification gates. Work through them in order, updating checkboxes (`[ ]` -> `[x]`) only after all tests and lints pass.
+
+---
+
+## Milestone 0: Repository Setup & Workspace Skeleton
+- [x] Initialize Cargo workspace with all 9 crates (`core`, `dsl`, `cache`, `registry`, `runners`, `engine`, `tui`, `mcp`, `cli`).
+- [x] Author `README.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `.gitignore`, `rustfmt.toml`, `clippy.toml`, `.github/workflows/ci.yml`.
+- [x] Add embedded starter manifests (`core/quality`, `core/color`, `yolo/coco`, `ocr/rapid`, `clip/open`) and starter bundle (`@bundle/starter`).
+- [x] Verify `cargo check --workspace` and `cargo test --workspace` pass cleanly.
+
+## Milestone 1: Core Data Contracts & Geometry (`picgrep-core`)
+- [ ] Complete `BoundingBox` normalized geometry (`[0.0, 1.0]`, area, IoU, edge distance, containment, `on`/`in`/`inside`/`near`/`left-of`/`right-of`/`above`/`below`, all 9 `@anchor` regions).
+- [ ] Complete `InferenceOutput`, `Detection`, `SceneTag`, `OcrSpan`, `Manifest`, `Role`, `CostTier`, `WeightSource`, `PicgrepConfig`, `PicgrepPaths`.
+- [ ] Add serde JSON/YAML/TOML round-trip tests and comprehensive geometry unit tests (edge cases, clamping, exact boundaries).
+
+## Milestone 2: Scene Query DSL, Diagnostics, Scope Checker & Evaluator (`picgrep-dsl`)
+- [ ] Implement Lexer with exact byte spans and escape handling for quoted strings (`text:"Error 500"`) and regex literals (`text:/INV-\d+/`).
+- [ ] Implement Recursive-Descent Parser supporting:
+  - Quantifiers: `?`, `+`, `*`, `{n}`, `{m,n}`, `{m,}` (FR-1.1)
+  - Logic & Negation: `|`, AND (space, `,`, ` + `), `-term`, `-(a | b)`, parentheses grouping (FR-1.2)
+  - Spatial relations: `on`, `in`, `inside`, `near`, `left-of`, `right-of`, `above`, `below` (FR-1.3)
+  - Frame anchors: `@top`, `@bottom`, `@left`, `@right`, `@center`, `@top-left`, `@top-right`, `@bottom-left`, `@bottom-right` (FR-1.4)
+  - Attributes (`red mug`, `smiling:person`), scene tags (`-blur`, `indoor`), OCR (`text:"..."`, `text:/.../`) (FR-1.5)
+  - Namespaces (`factory:box`) and confidence overrides (`cat~0.7`) (FR-1.6)
+- [ ] Implement Rust-compiler-style error diagnostics with caret spans and fix suggestions (FR-1.7).
+- [ ] Implement Static Scope Checker against installed manifests: alias resolution (`couch -> sofa`), collision detection & namespace disambiguation, classifier-in-spatial rejection (`blur on sofa`), OCR-missing error, open-vocab fallback tagging (FR-3.3, FR-3.4).
+- [ ] Implement Deterministic Evaluator + Three-Valued Partial Evaluator (for short-circuiting) + `EvalTrace` (for `--explain`).
+- [ ] 50+ unit tests covering every grammar production, precedence rule, diagnostic message, static check, spatial relation, quantifier, and negation edge case.
+
+## Milestone 3: Version-Pinned Local Cache (`picgrep-cache`)
+- [ ] Implement SQLite WAL store (`rusqlite` with bundled SQLite) at `~/.picgrep/cache.sqlite`.
+- [ ] Key by `(blake3_hash, package_id, package_version, conf_floor_bp)` and store compressed `postcard` binary blobs of `InferenceOutput` (FR-4.2).
+- [ ] Implement `get`, `put`, `stats` (entry count, DB size, hit/miss counters, breakdown by package/version), `clear` (all or by package) (FR-4.3).
+- [ ] Add concurrency & version-invalidation tests (upgrading package version or changing `conf_floor` never returns stale cache entries).
+
+## Milestone 4: Model Package Manager & Pointer Registry (`picgrep-registry`)
+- [ ] Implement manifest schema validation (`manifest.yaml` with `id`, `version`, `license`, `role`, `cost`, `default_conf`, `classes`/`tags`, `aliases`, `weights` + `sha256`, `runner`) (FR-2.2).
+- [ ] Embed starter pack manifests (`core/quality`, `core/color`, `yolo/coco`, `ocr/rapid`, `clip/open`) and bundles (`@bundle/starter`, `@bundle/qa`, `@bundle/ecommerce`) (FR-2.5).
+- [ ] Implement `search`, `install [pkg]`, `install @bundle/[name]`, `remove [pkg]`, `models`, `vocab`, `registry add` (FR-2.1).
+- [ ] Implement streaming weight download with strict `sha256` verification and content-addressed storage in `~/.picgrep/weights/<sha256>.onnx`, plus license display and `--commercial-only` enforcement.
+- [ ] Integration tests using temp `~/.picgrep` (`PICGREP_HOME`) and local mock HTTP/file registry & weight fixtures.
+
+## Milestone 5: Tier 1 Built-in & ONNX Runners + Tier 2 Plugin Protocol (`picgrep-runners`)
+- [ ] Implement fast multi-format image decoding (JPEG via `zune-jpeg`, PNG/WebP/BMP/TIFF via `image`) and SIMD resizing (`fast_image_resize`), skipping corrupted files with warnings to `stderr`.
+- [ ] Implement Built-in Heuristic Runners:
+  - `builtin/quality`: deterministic Laplacian variance blur score (`blur`, `sharp`), luminance (`dark`, `bright`, `overexposed`), resolution & aspect ratio (`portrait`, `landscape`, `square`, `lowres`, `hd`).
+  - `builtin/color`: deterministic HSV dominant color classification (`red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `purple`, `pink`, `white`, `gray`, `black`, `brown`) for both whole-image and per-box enricher crops.
+- [ ] Implement Tier 1 ONNX Runtime runners (`ort` with automatic EP fallback: CUDA/CoreML/DirectML -> CPU) and dynamic batching:
+  - `onnx-yolo` (letterbox + NCHW + NMS)
+  - `onnx-classifier` (resize + normalize + softmax/sigmoid)
+  - `onnx-ocr` (text detection/recognition pipeline)
+  - `onnx-clip` (image/text embedding cosine similarity)
+- [ ] Implement Tier 2 Isolated Plugin Runner (JSON-RPC 2.0 over stdio / Unix socket / local HTTP) with explicit user trust confirmation (`config.toml` `[trusted_plugins]`) (FR-2.4).
+- [ ] Unit & integration tests with synthetic test images (blurry vs sharp, dark vs bright, solid red/blue squares, corrupted image handling, mock Tier 2 stdio plugin process).
+
+## Milestone 6: Cost-Based Query Planner, Pipeline, Explain & Contact Sheet (`picgrep-engine`)
+- [ ] Implement Cost-Based Query Planner sorting required packages strictly by `CostTier` (`VeryLow -> Low -> Medium -> High`) and respecting `--no-cache` (FR-4.1).
+- [ ] Implement bounded-channel concurrent pipeline (`ignore` parallel walker / stdin reader -> `blake3` + cache lookup -> decode & cheap heuristics -> batched inference -> three-valued short-circuit evaluator -> streaming output emitter) keeping constant memory (FR-4.1, FR-5.2).
+- [ ] Implement `--explain` output: Dry-Run execution plan, cache hit statistics, and per-image per-predicate pass/fail traces (FR-5.3).
+- [ ] Implement `--contact-sheet out.jpg` generator rendering matched images into a grid with optional bounding boxes and filename labels (FR-5.4).
+- [ ] End-to-end tests verifying short-circuiting actually skips expensive runners when cheap predicates fail, determinism across repeated runs, and valid JPEG contact sheet creation.
+
+## Milestone 7: Unix-First CLI (`picgrep-cli`)
+- [ ] Wire all flags and subcommands cleanly with `clap`:
+  - Query mode: `-r`, `-l`, `-v`, `-c`, `--json`, `--jsonl`, `--limit N`, `--explain`, `--contact-sheet <PATH>`, `--no-cache`, `--commercial-only`, `-i` (TUI), stdin path piping (FR-5.1, FR-5.2).
+  - Package subcommands: `search`, `install`, `remove`, `models`, `vocab`, `registry add`.
+  - Cache subcommands: `cache stats`, `cache clear`.
+  - MCP subcommand: `mcp`.
+- [ ] Enforce standard grep exit codes: `0` (≥1 match), `1` (0 matches), `2` (syntax/runtime error).
+- [ ] End-to-end CLI binary tests (`assert_cmd` / `std::process::Command`) verifying exit codes, streaming output, stdin piping, JSON/JSONL schema, `-v`, `-c`, `-l`, `--limit`, `--explain`, `--contact-sheet`.
+
+## Milestone 8: Manifest-Driven Interactive TUI (`picgrep-tui`)
+- [ ] Implement context-aware autocomplete engine derived directly from installed manifests:
+  - Vocabulary suggestions with `[package · role · cost]` badges (FR-3.2)
+  - `@` region anchor suggestions
+  - Spatial relation suggestions after detector nouns
+  - `[open-vocab · slower]` indicator for out-of-vocab terms when an open-vocab model is installed
+  - Alias hints (`couch -> sofa`) and collision warnings
+- [ ] Build `ratatui` + `crossterm` interactive UI (`picgrep -i`) with query input bar, live autocomplete dropdown, static scope diagnostic banner, and real-time match counter + scrollable matched file list (FR-3.1).
+- [ ] Unit tests for the autocomplete state machine and TUI rendering via `ratatui::backend::TestBackend`.
+
+## Milestone 9: AI Agent MCP Server (`picgrep-mcp`)
+- [ ] Implement MCP JSON-RPC 2.0 stdio server (`picgrep mcp`) supporting `initialize`, `tools/list`, `tools/call` (FR-5.5).
+- [ ] Expose tools:
+  - `picgrep_search`: run query with path, recursive, limit, format (json/contact_sheet).
+  - `picgrep_models`: list installed packages with roles, costs, versions, licenses.
+  - `picgrep_vocab`: list queryable vocabulary, aliases, and collisions.
+  - `picgrep_explain`: dry-run query plan + static diagnostics.
+  - `picgrep_contact_sheet`: generate a labeled contact sheet for matched images.
+- [ ] Integration tests driving the MCP server over piped stdin/stdout JSON-RPC messages.
+
+## Milestone 10: Polish, Benchmarks, Performance & Full Verification
+- [ ] Benchmark cold-start & cached query latency (verify `< 20 ms` cached execution target on release build).
+- [ ] Stress-test bounded memory & determinism across generated synthetic image sets (1,000+ images) + corrupt files.
+- [ ] Verify `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` all pass with zero warnings.
+- [ ] Update `README.md` with complete CLI reference, DSL cheat sheet, manifest authoring guide, and Tier-2 plugin guide.

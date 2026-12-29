@@ -1,0 +1,12 @@
+[package]
+name = "picgrep-dsl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Scene query DSL lexer, parser, compiler-style diagnostics, static scope checker, and deterministic evaluator"
+
+[dependencies]
+picgrep-core.workspace = true
+
+[lints]
+workspace = true
