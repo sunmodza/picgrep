@@ -16,18 +16,18 @@ Every milestone below has concrete deliverables and automated verification gates
 - [x] Add serde JSON/YAML/TOML round-trip tests and comprehensive geometry unit tests (edge cases, clamping, exact boundaries).
 
 ## Milestone 2: Scene Query DSL, Diagnostics, Scope Checker & Evaluator (`picgrep-dsl`)
-- [ ] Implement Lexer with exact byte spans and escape handling for quoted strings (`text:"Error 500"`) and regex literals (`text:/INV-\d+/`).
-- [ ] Implement Recursive-Descent Parser supporting:
+- [x] Implement Lexer with exact byte spans and escape handling for quoted strings (`text:"Error 500"`) and regex literals (`text:/INV-\d+/`).
+- [x] Implement Recursive-Descent Parser supporting:
   - Quantifiers: `?`, `+`, `*`, `{n}`, `{m,n}`, `{m,}` (FR-1.1)
   - Logic & Negation: `|`, AND (space, `,`, ` + `), `-term`, `-(a | b)`, parentheses grouping (FR-1.2)
   - Spatial relations: `on`, `in`, `inside`, `near`, `left-of`, `right-of`, `above`, `below` (FR-1.3)
   - Frame anchors: `@top`, `@bottom`, `@left`, `@right`, `@center`, `@top-left`, `@top-right`, `@bottom-left`, `@bottom-right` (FR-1.4)
   - Attributes (`red mug`, `smiling:person`), scene tags (`-blur`, `indoor`), OCR (`text:"..."`, `text:/.../`) (FR-1.5)
   - Namespaces (`factory:box`) and confidence overrides (`cat~0.7`) (FR-1.6)
-- [ ] Implement Rust-compiler-style error diagnostics with caret spans and fix suggestions (FR-1.7).
-- [ ] Implement Static Scope Checker against installed manifests: alias resolution (`couch -> sofa`), collision detection & namespace disambiguation, classifier-in-spatial rejection (`blur on sofa`), OCR-missing error, open-vocab fallback tagging (FR-3.3, FR-3.4).
-- [ ] Implement Deterministic Evaluator + Three-Valued Partial Evaluator (for short-circuiting) + `EvalTrace` (for `--explain`).
-- [ ] 50+ unit tests covering every grammar production, precedence rule, diagnostic message, static check, spatial relation, quantifier, and negation edge case.
+- [x] Implement Rust-compiler-style error diagnostics with caret spans and fix suggestions (FR-1.7).
+- [x] Implement Static Scope Checker against installed manifests: alias resolution (`couch -> sofa`), collision detection & namespace disambiguation, classifier-in-spatial rejection (`blur on sofa`), OCR-missing error, open-vocab fallback tagging (FR-3.3, FR-3.4).
+- [x] Implement Deterministic Evaluator + Three-Valued Partial Evaluator (for short-circuiting) + `EvalTrace` (for `--explain`).
+- [x] 50+ unit tests covering every grammar production, precedence rule, diagnostic message, static check, spatial relation, quantifier, and negation edge case.
 
 ## Milestone 3: Version-Pinned Local Cache (`picgrep-cache`)
 - [ ] Implement SQLite WAL store (`rusqlite` with bundled SQLite) at `~/.picgrep/cache.sqlite`.
