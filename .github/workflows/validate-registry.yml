@@ -1,0 +1,24 @@
+name: Validate Community Pack Registry
+
+on:
+  pull_request:
+    paths:
+      - "registry/**"
+  push:
+    branches: [main]
+    paths:
+      - "registry/**"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  validate-registry:
+    name: Validate Registry Manifests & Bundles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Validate every manifest.yaml & bundle in registry/
+        run: cargo test -p picgrep-registry all_repo_registry_manifests_and_bundles_validate -- --nocapture

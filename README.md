@@ -157,10 +157,11 @@ picgrep -r --limit 24 --contact-sheet candidates.jpg "-blur person" ./cctv
 
 ---
 
-## Custom Models (Tier-1 ONNX & Tier-2 Plugins)
+## Community Pack Registry
 
 - **Tier 1 (Zero Python)**: Point `manifest.yaml` to any `.onnx` + SHA-256 (`preprocess`: `color_order`, `scale`, `pad_value`, `letterbox_align`, `decode_grid`, `dict_file`).
 - **Tier 2 (Isolated Plugins)**: Wrap PyTorch / Grounding DINO / vLLM over JSON-RPC 2.0 (`picgrep trust <pkg>`).
+- **Contribute a Pack in 30s**: Use the **[Web Pack Manifest Builder](https://sunmodza.github.io/picgrep/#contribute)** (pre-fills a GitHub PR with automatic CI validation) or read [`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md).
 - Docs: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/SKILL.md`](docs/SKILL.md)
 
 ## License

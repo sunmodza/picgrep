@@ -613,6 +613,59 @@ mod tests {
     }
 
     #[test]
+    fn all_repo_registry_manifests_and_bundles_validate() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let packages_root = workspace_root.join("registry").join("packages");
+        let bundles_root = workspace_root.join("registry").join("bundles");
+
+        let manifest_files = find_yaml_files(&packages_root, "manifest.yaml").unwrap();
+        assert!(
+            manifest_files.len() >= 5,
+            "expected at least 5 registry manifests"
+        );
+
+        let mut known_ids = std::collections::BTreeSet::new();
+        for path in manifest_files {
+            let raw = fs::read_to_string(&path).unwrap();
+            let manifest = Manifest::from_yaml(&raw)
+                .unwrap_or_else(|e| panic!("invalid manifest {}: {e}", path.display()));
+
+            // Enforce directory path `<ns>/<name>/manifest.yaml` matches `manifest.id`
+            let rel = path
+                .strip_prefix(&packages_root)
+                .unwrap()
+                .parent()
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            assert_eq!(
+                rel, manifest.id,
+                "registry path `{rel}` must match manifest id `{}`",
+                manifest.id
+            );
+            known_ids.insert(manifest.id);
+        }
+
+        if bundles_root.is_dir() {
+            for entry in fs::read_dir(&bundles_root).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().and_then(|e| e.to_str()) == Some("yaml") {
+                    let raw = fs::read_to_string(&path).unwrap();
+                    let bundle: BundleManifest = serde_yaml::from_str(&raw)
+                        .unwrap_or_else(|e| panic!("invalid bundle {}: {e}", path.display()));
+                    for pkg in &bundle.packages {
+                        assert!(
+                            known_ids.contains(pkg),
+                            "bundle `{}` references unknown package `{pkg}`",
+                            bundle.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn search_install_list_vocab_and_remove_builtins() {
         let (_tmp, pm) = temp_pm();
 

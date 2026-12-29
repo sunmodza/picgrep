@@ -1,0 +1,49 @@
+name: Submit or Request a Model Pack
+description: Propose a new Tier-1 ONNX model pack or Tier-2 plugin for the picgrep registry
+title: "[Pack] <namespace>/<name>: <short description>"
+labels: ["pack-submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Want to open a PR directly in 30 seconds? Use the **[Interactive Pack Builder](https://sunmodza.github.io/picgrep/#contribute)** to generate, validate, and submit your `manifest.yaml` straight to GitHub!
+  - type: input
+    id: pack_id
+    attributes:
+      label: Package ID
+      description: Format `<namespace>/<name>` (lowercase)
+      placeholder: "safety/ppe-yolov8s"
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Model Role
+      options:
+        - detector (bounding boxes + exact counts + spatial relations)
+        - classifier (whole-image tags)
+        - enricher (object attributes on detector crops)
+        - ocr (text boxes + regex)
+        - open_vocab (zero-shot CLIP / open-vocab)
+        - vlm / tier-2 plugin (external JSON-RPC / vLLM)
+    validations:
+      required: true
+  - type: input
+    id: license
+    attributes:
+      label: Model Weights License
+      placeholder: "Apache-2.0 / MIT / BSD-3-Clause"
+    validations:
+      required: true
+  - type: input
+    id: weights_url
+    attributes:
+      label: Weights Download URL (Hugging Face / GitHub Releases)
+      placeholder: "https://huggingface.co/.../resolve/main/model.onnx"
+  - type: textarea
+    id: details
+    attributes:
+      label: Classes / Tags & Notes
+      placeholder: "List classes/tags, preprocessing (RGB/BGR, unit/raw255), and why this pack is useful."
+    validations:
+      required: true

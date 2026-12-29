@@ -12,6 +12,8 @@
     ucFilter: "all",
     packQuery: "",
     packRole: "all",
+    packCommercialOnly: false,
+    packSort: "recommended",
     installed: new Set(["core/quality", "core/color"]),
     planQuery: '-blur dog text:/INV-\\d+/ near forklift'
   };
@@ -448,19 +450,95 @@
       </div>`).join("");
   }
 
+  function renderRegistryStats() {
+    const el = document.getElementById("registry-stats");
+    if (!el) return;
+    const totalPacks = DATA.packs.length;
+    const verifiedPacks = DATA.packs.filter((p) => !p.is_ecosystem).length;
+    const totalVocab = DATA.packs.reduce((acc, p) => {
+      return acc + (p.classes ? p.classes.length : 0) + (p.tags ? p.tags.length : 0) + Object.keys(p.aliases || {}).length;
+    }, 0);
+    el.innerHTML = `
+      <div class="stat-tile"><div class="stat-val">${totalPacks}</div><div class="stat-lbl">Registry Packs + vLLM</div></div>
+      <div class="stat-tile"><div class="stat-val">${DATA.bundles.length}</div><div class="stat-lbl">One-Command Bundles</div></div>
+      <div class="stat-tile"><div class="stat-val">${totalVocab}+</div><div class="stat-lbl">Queryable Classes, Tags &amp; Aliases</div></div>
+      <div class="stat-tile"><div class="stat-val" style="color:var(--emerald)">${verifiedPacks}/${verifiedPacks} SHA-256</div><div class="stat-lbl">Zero-Code Verified Tier-1 Packs</div></div>
+    `;
+  }
+
+  function packToYaml(p) {
+    let lines = [
+      `id: ${p.id}`,
+      `version: ${p.version}`,
+      `license: ${p.license}`,
+      `commercial_use: ${p.commercial ? "true" : "false"}`,
+      `description: ${p.summary}`,
+      `role: ${p.role}`,
+      `cost: ${p.cost}`,
+      `runner: ${p.runner}`,
+      `est_ms: ${p.est_ms}`
+    ];
+    if (p.preprocess) {
+      lines.push("preprocess:");
+      for (const [k, v] of Object.entries(p.preprocess)) lines.push(`  ${k}: ${v}`);
+    }
+    if (p.classes && p.classes.length) {
+      lines.push(`classes: # ${p.classes.length} classes`);
+      p.classes.slice(0, 12).forEach((c) => lines.push(`  - ${c}`));
+      if (p.classes.length > 12) lines.push(`  # ... (${p.classes.length - 12} more)`);
+    }
+    if (p.tags && p.tags.length) {
+      lines.push("tags:");
+      p.tags.forEach((t) => lines.push(`  - ${t}`));
+    }
+    const aliases = Object.entries(p.aliases || {});
+    if (aliases.length) {
+      lines.push("aliases:");
+      aliases.forEach(([k, v]) => lines.push(`  ${k}: ${v}`));
+    }
+    if (p.weights && p.weights.length) {
+      lines.push("weights:");
+      p.weights.forEach((w) => {
+        lines.push(`  - name: ${w.name}`);
+        if (w.url) lines.push(`    url: ${w.url}`);
+        lines.push(`    sha256: ${w.sha256}`);
+      });
+    }
+    if (p.assets && p.assets.length) {
+      lines.push("assets:");
+      p.assets.forEach((a) => {
+        lines.push(`  - name: ${a.name}`);
+        if (a.url) lines.push(`    url: ${a.url}`);
+        lines.push(`    sha256: ${a.sha256}`);
+      });
+    }
+    return lines.join("\n");
+  }
+
   function renderPacks() {
     const el = document.getElementById("pack-grid");
+    const countEl = document.getElementById("pack-count-label");
     const q = state.packQuery.trim().toLowerCase();
-    const list = DATA.packs.filter((p) => {
+    let list = DATA.packs.filter((p) => {
       if (state.packRole !== "all" && p.role !== state.packRole) return false;
+      if (state.packCommercialOnly && !p.commercial) return false;
       if (!q) return true;
-      return [p.id, p.role, p.tier, p.license, p.summary, ...p.tags, ...p.classes, ...Object.keys(p.aliases || {})]
+      return [p.id, p.role, p.tier, p.license, p.summary, ...p.tags, ...p.classes, ...Object.keys(p.aliases || {}), ...Object.values(p.aliases || {})]
         .join(" ").toLowerCase().includes(q);
     });
 
+    if (state.packSort === "fastest") list = [...list].sort((a, b) => a.est_ms - b.est_ms);
+    else if (state.packSort === "smallest") list = [...list].sort((a, b) => a.download_mb - b.download_mb);
+    else if (state.packSort === "vocab") {
+      const vc = (p) => (p.classes ? p.classes.length : 0) + (p.tags ? p.tags.length : 0);
+      list = [...list].sort((a, b) => vc(b) - vc(a));
+    }
+
+    if (countEl) countEl.textContent = `Showing ${list.length} of ${DATA.packs.length} packs`;
+
     if (!list.length) {
       el.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;color:var(--text-muted)">
-        No pack matched "${esc(state.packQuery)}" — use <strong>vLLM</strong> or a custom Tier-1 ONNX manifest.
+        No pack matched "${esc(state.packQuery)}" — <a href="#contribute">submit a community pack</a> or run with <strong>vLLM</strong>.
       </div>`;
       return;
     }
@@ -473,23 +551,30 @@
       const rolePill = p.role === "vlm" ? "pill-vlm" : p.cost === "very_low" ? "pill-ready" : "pill-info";
       const sizeStr = p.download_mb === 0 ? "0 MB" : `${p.download_mb} MB`;
       const installCmd = p.is_ecosystem ? "vllm serve Qwen/Qwen2.5-VL-7B-Instruct" : `picgrep install ${p.id}`;
+      const verifiedBadge = p.is_ecosystem
+        ? `<span class="pill pill-vlm">Tier-2 / vLLM</span>`
+        : (p.download_mb === 0 ? `<span class="pill pill-ready">Built-in</span>` : `<span class="pill pill-ready">SHA-256 ✓</span>`);
       return `
         <article class="card pack-card">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
             <div>
               <h3 style="margin:0;font-family:var(--mono)">${esc(p.id)}</h3>
-              <div style="font-size:0.76rem;color:var(--text-dim);margin-top:2px">${esc(p.tier)} · ${esc(p.license)} · ${sizeStr}</div>
+              <div style="font-size:0.76rem;color:var(--text-dim);margin-top:3px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                <span>${esc(p.license)}</span> · <span>${sizeStr}</span> · <span>~${p.est_ms}ms</span>
+                <span class="cost-meter c-${esc(p.cost)}" title="Compute cost: ${esc(p.cost)}"><span></span><span></span><span></span><span></span></span>
+              </div>
             </div>
             <span class="pill ${rolePill}">${esc(p.role)}</span>
           </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">${verifiedBadge}${p.commercial ? `<span class="pill pill-muted">commercial-ok</span>` : ""}</div>
           <p style="margin:0;font-size:0.85rem;color:var(--text-muted)">${esc(p.summary)}</p>
           ${preview.length ? `<div class="vocab-preview">
-            ${preview.map((v) => `<span class="vocab-tag">${esc(v)}</span>`).join("")}
-            ${extra > 0 ? `<span class="vocab-tag">+${extra}</span>` : ""}
-          </div>` : `<div class="vocab-preview"><span class="vocab-tag">text:"..."</span><span class="vocab-tag">text:/regex/</span><span class="vocab-tag">6,623 chars</span></div>`}
+            ${preview.map((v) => `<button type="button" class="vocab-tag clickable" title="Try '${esc(v)}' in Query Planner" data-plan="${esc(v)}">${esc(v)}</button>`).join("")}
+            ${extra > 0 ? `<button type="button" class="vocab-tag clickable" data-inspect="${esc(p.id)}">+${extra} more</button>` : ""}
+          </div>` : `<div class="vocab-preview"><button type="button" class="vocab-tag clickable" data-plan='text:"Error 500"'>text:"..."</button><button type="button" class="vocab-tag clickable" data-plan='text:/INV-\\d+/'>text:/regex/</button><span class="vocab-tag">6,623 chars</span></div>`}
           <div style="margin-top:auto;display:flex;gap:8px;padding-top:8px;border-top:1px solid rgba(35,45,66,0.7)">
-            <button class="btn btn-sm" style="flex:1;justify-content:center" data-inspect="${esc(p.id)}">Inspect</button>
-            <button class="btn btn-sm btn-primary" data-copy="${esc(installCmd)}">Copy</button>
+            <button class="btn btn-sm" style="flex:1;justify-content:center" data-inspect="${esc(p.id)}">Inspect &amp; YAML</button>
+            <button class="btn btn-sm btn-primary" data-copy="${esc(installCmd)}">Copy Install</button>
           </div>
         </article>`;
     }).join("");
@@ -622,6 +707,9 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     const body = document.getElementById("pack-modal-body");
     const vocab = p.classes.length ? p.classes : p.tags;
     const aliases = Object.entries(p.aliases || {});
+    const yamlText = packToYaml(p);
+    const installCmd = p.is_ecosystem ? "vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000" : `picgrep install ${p.id}`;
+
     body.innerHTML = `
       <div class="modal-head">
         <div>
@@ -632,37 +720,258 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">
         <span class="pill pill-info">role: ${esc(p.role)}</span>
-        <span class="pill pill-muted">cost: ${esc(p.cost)}</span>
+        <span class="pill pill-muted">cost: ${esc(p.cost)} (~${p.est_ms}ms)</span>
         <span class="pill pill-ready">${esc(p.license)}</span>
         <span class="pill pill-muted">${esc(p.runner)}</span>
       </div>
-      ${p.weights.length || p.assets.length ? `
-        <h4 style="margin:12px 0 6px;font-size:0.84rem">SHA-256 Verified Weights &amp; Assets</h4>
-        <div class="code-box">${[...p.weights, ...p.assets].map((w) => `${w.name} (${w.size_mb} MB)\n  sha256: ${w.sha256}`).join("\n")}</div>` : ""}
-      ${p.preprocess ? `
-        <h4 style="margin:12px 0 6px;font-size:0.84rem">Preprocess Config</h4>
-        <div class="code-box">${esc(JSON.stringify(p.preprocess, null, 2))}</div>` : ""}
-      ${aliases.length ? `
-        <h4 style="margin:12px 0 6px;font-size:0.84rem">Aliases (${aliases.length})</h4>
-        <div class="vocab-preview">${aliases.map(([k, v]) => `<span class="vocab-tag">${esc(k)} &rarr; ${esc(v)}</span>`).join("")}</div>` : ""}
-      ${vocab.length ? `
-        <h4 style="margin:12px 0 6px;font-size:0.84rem">Vocabulary (${vocab.length})</h4>
-        <div class="vocab-preview">${vocab.map((v) => `<span class="vocab-tag">${esc(v)}</span>`).join("")}</div>` : ""}
-      <h4 style="margin:12px 0 6px;font-size:0.84rem">Try in Planner</h4>
-      <div style="display:flex;flex-wrap:wrap;gap:8px">
-        ${p.examples.map((ex) => `<button class="preset-chip" data-plan="${esc(ex)}">${esc(ex)}</button>`).join("")}
+      <div class="modal-tabs">
+        <button class="tab active" type="button" data-modal-tab="overview">Overview &amp; Vocab</button>
+        <button class="tab" type="button" data-modal-tab="yaml">manifest.yaml</button>
+        <button class="tab" type="button" data-modal-tab="install">Install &amp; Try</button>
+      </div>
+      <div data-modal-pane="overview">
+        ${p.weights.length || p.assets.length ? `
+          <h4 style="margin:0 0 6px;font-size:0.84rem">SHA-256 Verified Weights &amp; Assets</h4>
+          <div class="code-box">${[...p.weights, ...p.assets].map((w) => `${w.name} (${w.size_mb} MB)\n  sha256: ${w.sha256}`).join("\n")}</div>` : ""}
+        ${aliases.length ? `
+          <h4 style="margin:12px 0 6px;font-size:0.84rem">Aliases (${aliases.length})</h4>
+          <div class="vocab-preview">${aliases.map(([k, v]) => `<button type="button" class="vocab-tag clickable" data-plan="${esc(k)}">${esc(k)} &rarr; ${esc(v)}</button>`).join("")}</div>` : ""}
+        ${vocab.length ? `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 6px;gap:8px">
+            <h4 style="margin:0;font-size:0.84rem">Vocabulary (${vocab.length})</h4>
+            <input id="modal-vocab-filter" class="input" style="min-width:160px;max-width:220px;padding:5px 9px;font-size:0.78rem" type="search" placeholder="Filter vocab..." />
+          </div>
+          <div id="modal-vocab-list" class="vocab-preview">${vocab.map((v) => `<button type="button" class="vocab-tag clickable" data-plan="${esc(v)}">${esc(v)}</button>`).join("")}</div>` : ""}
+      </div>
+      <div data-modal-pane="yaml" style="display:none">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <code style="font-size:0.78rem;color:var(--accent)">registry/packages/${esc(p.id)}/manifest.yaml</code>
+          <button class="btn btn-sm" type="button" data-copy="${esc(yamlText)}">Copy YAML</button>
+        </div>
+        <pre class="code-box" style="margin:0;max-height:360px;overflow:auto">${esc(yamlText)}</pre>
+      </div>
+      <div data-modal-pane="install" style="display:none">
+        <div class="install-bar" style="margin-bottom:12px">
+          <span><span class="prompt">$</span>${esc(installCmd)}</span>
+          <button class="btn btn-sm btn-primary" type="button" data-copy="${esc(installCmd)}">Copy</button>
+        </div>
+        <h4 style="margin:12px 0 6px;font-size:0.84rem">Try Example Queries in Planner</h4>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">
+          ${p.examples.map((ex) => `<button class="preset-chip" type="button" data-plan="${esc(ex)}">${esc(ex)}</button>`).join("")}
+        </div>
       </div>
     `;
     modal.classList.add("open");
     document.getElementById("modal-close-btn").onclick = () => modal.classList.remove("open");
+
+    body.querySelectorAll("[data-modal-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        body.querySelectorAll("[data-modal-tab]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const target = btn.dataset.modalTab;
+        body.querySelectorAll("[data-modal-pane]").forEach((pane) => {
+          pane.style.display = pane.dataset.modalPane === target ? "" : "none";
+        });
+      });
+    });
+
+    const vf = document.getElementById("modal-vocab-filter");
+    const vl = document.getElementById("modal-vocab-list");
+    if (vf && vl) {
+      vf.addEventListener("input", () => {
+        const fq = vf.value.trim().toLowerCase();
+        const filtered = fq ? vocab.filter((v) => v.toLowerCase().includes(fq)) : vocab;
+        vl.innerHTML = filtered.map((v) => `<button type="button" class="vocab-tag clickable" data-plan="${esc(v)}">${esc(v)}</button>`).join("");
+      });
+    }
+  }
+
+  // ---------- Community Pack Builder ----------
+  const BUILDER_PRESETS = {
+    yolo: {
+      id: "safety/ppe-v1", version: "1.0.0", role: "detector", runner: "onnx-yolo",
+      cost: "medium", license: "Apache-2.0",
+      desc: "Hard-hat, safety-vest, and forklift detector via zero-code ONNX Runtime.",
+      vocab: "hard_hat, safety_vest, forklift",
+      aliases: "helmet:hard_hat, vest:safety_vest",
+      url: "https://huggingface.co/your-org/ppe-onnx/resolve/main/ppe_v1.onnx",
+      sha: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      color: "rgb", scale: "unit"
+    },
+    classifier: {
+      id: "content/scene-v1", version: "1.0.0", role: "classifier", runner: "onnx-classifier",
+      cost: "low", license: "MIT",
+      desc: "Lightweight ONNX image classifier for studio, outdoor, and screenshot tags.",
+      vocab: "studio_photo, outdoor_scene, ui_screenshot, whiteboard",
+      aliases: "screenshot:ui_screenshot",
+      url: "https://huggingface.co/your-org/scene-clf/resolve/main/scene_v1.onnx",
+      sha: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      color: "rgb", scale: "imagenet"
+    },
+    ocr: {
+      id: "ocr/custom-ppocr", version: "1.0.0", role: "ocr", runner: "onnx-ocr",
+      cost: "medium", license: "Apache-2.0",
+      desc: "Custom language PP-OCRv4 recognizer + detector via zero-code ONNX Runtime.",
+      vocab: "",
+      aliases: "",
+      url: "https://huggingface.co/your-org/custom-ocr/resolve/main/rec.onnx",
+      sha: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      color: "bgr", scale: "symmetric"
+    },
+    plugin: {
+      id: "community/vllm-qwen25vl", version: "0.1.0", role: "open_vocab", runner: "plugin/http",
+      cost: "high", license: "Apache-2.0",
+      desc: "Tier-2 OpenAI-compatible vLLM bridge for Qwen2.5-VL semantic verification.",
+      vocab: "wearing_helmet, cracked_screen, smiling",
+      aliases: "",
+      url: "http://127.0.0.1:8000/v1",
+      sha: "",
+      color: "rgb", scale: "unit"
+    }
+  };
+
+  function updatePackBuilder() {
+    const id = (document.getElementById("pb-id")?.value || "").trim().toLowerCase();
+    const version = (document.getElementById("pb-version")?.value || "1.0.0").trim();
+    const role = document.getElementById("pb-role")?.value || "detector";
+    const runner = document.getElementById("pb-runner")?.value || "onnx-yolo";
+    const cost = document.getElementById("pb-cost")?.value || "medium";
+    const license = (document.getElementById("pb-license")?.value || "").trim();
+    const desc = (document.getElementById("pb-desc")?.value || "").trim();
+    const vocabRaw = (document.getElementById("pb-vocab")?.value || "").trim();
+    const aliasesRaw = (document.getElementById("pb-aliases")?.value || "").trim();
+    const weightUrl = (document.getElementById("pb-weight-url")?.value || "").trim();
+    const sha = (document.getElementById("pb-sha")?.value || "").trim().toLowerCase();
+    const color = document.getElementById("pb-color")?.value || "rgb";
+    const scale = document.getElementById("pb-scale")?.value || "unit";
+
+    const isTier2 = runner.startsWith("plugin/");
+    const errors = [];
+    if (!/^[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9._-]*$/.test(id)) {
+      errors.push("`id` must match `<namespace>/<name>` (lowercase, e.g. `safety/ppe-v1`).");
+    }
+    if (!version) errors.push("`version` is required.");
+    if (!license) errors.push("`license` is required.");
+    if (!isTier2) {
+      if (!weightUrl.startsWith("https://")) errors.push("Tier-1 weight URL should be an `https://` pointer (Hugging Face / GitHub Releases).");
+      if (!/^[0-9a-f]{64}$/.test(sha)) errors.push("Tier-1 `sha256` must be exactly 64 lowercase hex characters.");
+    } else if (!weightUrl) {
+      errors.push("Tier-2 plugin requires an HTTP endpoint or command.");
+    }
+
+    const commercialOk = !/(agpl|nc|non-commercial|research)/i.test(license);
+    const items = vocabRaw ? vocabRaw.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    const aliasPairs = aliasesRaw
+      ? aliasesRaw.split(",").map((p) => p.split(":").map((x) => x.trim())).filter((p) => p.length === 2 && p[0] && p[1])
+      : [];
+    const weightName = (weightUrl.split("/").pop() || "model.onnx").split("?")[0] || "model.onnx";
+
+    const yaml = [
+      `id: ${id || "namespace/model"}`,
+      `version: ${version || "1.0.0"}`,
+      `license: ${license || "Apache-2.0"}`,
+      `commercial_use: ${commercialOk ? "true" : "false"}`,
+      `description: ${desc || "Community model pack for picgrep."}`,
+      `role: ${role}`,
+      `cost: ${cost}`,
+      `runner: ${runner}`,
+      `default_conf: ${role === "ocr" ? "0.50" : "0.35"}`,
+      `cache_conf_floor: 0.15`,
+      `est_ms: ${cost === "very_low" ? "0.5" : cost === "low" ? "6.0" : cost === "medium" ? "14.0" : "80.0"}`
+    ];
+
+    if (role === "detector") yaml.push("input_size: [640, 640]");
+    if (!isTier2) {
+      yaml.push("preprocess:");
+      yaml.push(`  color_order: ${color}`);
+      yaml.push(`  scale: ${scale}`);
+      if (role === "detector") {
+        yaml.push("  pad_value: 114");
+        yaml.push(`  letterbox_align: ${color === "bgr" && scale === "raw255" ? "top_left" : "center"}`);
+        yaml.push(`  decode_grid: ${color === "bgr" && scale === "raw255" ? "true" : "false"}`);
+      }
+    }
+
+    if (role === "detector") {
+      if (items.length) { yaml.push("classes:"); items.forEach((c) => yaml.push(`  - ${c}`)); }
+      else yaml.push("classes: []");
+    } else if (items.length) {
+      yaml.push("tags:");
+      items.forEach((t) => yaml.push(`  - ${t}`));
+    }
+
+    if (aliasPairs.length) {
+      yaml.push("aliases:");
+      aliasPairs.forEach(([k, v]) => yaml.push(`  ${k}: ${v}`));
+    } else {
+      yaml.push("aliases: {}");
+    }
+
+    if (!isTier2) {
+      yaml.push("weights:");
+      yaml.push(`  - name: ${weightName}`);
+      yaml.push(`    url: ${weightUrl}`);
+      yaml.push(`    sha256: ${sha}`);
+    } else {
+      yaml.push("weights: []");
+      yaml.push("plugin:");
+      if (runner === "plugin/http") {
+        yaml.push("  transport: http");
+        yaml.push(`  endpoint: ${weightUrl}`);
+      } else {
+        yaml.push("  transport: stdio");
+        yaml.push("  env_type: uv_venv");
+        yaml.push(`  command: ["uv", "run", "python", "server.py"]`);
+      }
+    }
+
+    const yamlText = yaml.join("\n") + "\n";
+    const targetPath = `registry/packages/${id || "namespace/model"}/manifest.yaml`;
+
+    const pathEl = document.getElementById("pb-target-path");
+    const prevEl = document.getElementById("pb-yaml-preview");
+    const pillEl = document.getElementById("pb-status-pill");
+    const errEl = document.getElementById("pb-errors");
+    const prBtn = document.getElementById("pb-github-pr");
+    const copyBtn = document.getElementById("pb-copy-yaml");
+    const dlBtn = document.getElementById("pb-download-yaml");
+
+    if (pathEl) pathEl.textContent = targetPath;
+    if (prevEl) prevEl.textContent = yamlText;
+    if (copyBtn) copyBtn.dataset.copy = yamlText;
+    if (dlBtn) {
+      dlBtn.onclick = () => {
+        const blob = new Blob([yamlText], { type: "text/yaml" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "manifest.yaml";
+        a.click();
+        URL.revokeObjectURL(a.href);
+      };
+    }
+
+    if (errors.length) {
+      if (pillEl) { pillEl.className = "pill pill-fix"; pillEl.textContent = `${errors.length} ISSUE(S)`; }
+      if (errEl) { errEl.style.display = "block"; errEl.innerHTML = errors.map((e) => `<div>! ${esc(e)}</div>`).join(""); }
+    } else {
+      if (pillEl) { pillEl.className = "pill pill-ready"; pillEl.textContent = "VALID · READY FOR PR"; }
+      if (errEl) errEl.style.display = "none";
+    }
+
+    if (prBtn) {
+      const ghUrl = `https://github.com/sunmodza/picgrep/new/main?filename=${encodeURIComponent(targetPath)}&value=${encodeURIComponent(yamlText)}&message=${encodeURIComponent("feat(registry): add " + (id || "community/pack") + " pack")}`;
+      prBtn.href = ghUrl;
+    }
   }
 
   function init() {
     renderUseCases();
+    renderRegistryStats();
     renderBundles();
     renderPacks();
     renderInstalledToggles();
     renderPlan();
+    updatePackBuilder();
 
     const installCmdsByOs = {
       unix: "curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh",
@@ -693,12 +1002,43 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     });
 
     document.getElementById("pack-search").addEventListener("input", (e) => { state.packQuery = e.target.value; renderPacks(); });
+    document.getElementById("pack-commercial-only")?.addEventListener("change", (e) => {
+      state.packCommercialOnly = e.target.checked;
+      renderPacks();
+    });
+    document.getElementById("pack-sort")?.addEventListener("change", (e) => {
+      state.packSort = e.target.value;
+      renderPacks();
+    });
     document.querySelectorAll("[data-pack-role]").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll("[data-pack-role]").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         state.packRole = btn.dataset.packRole;
         renderPacks();
+      });
+    });
+
+    document.getElementById("pack-builder-form")?.addEventListener("input", updatePackBuilder);
+    document.getElementById("pack-builder-form")?.addEventListener("change", updatePackBuilder);
+    document.querySelectorAll("[data-builder-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pr = BUILDER_PRESETS[btn.dataset.builderPreset];
+        if (!pr) return;
+        document.getElementById("pb-id").value = pr.id;
+        document.getElementById("pb-version").value = pr.version;
+        document.getElementById("pb-role").value = pr.role;
+        document.getElementById("pb-runner").value = pr.runner;
+        document.getElementById("pb-cost").value = pr.cost;
+        document.getElementById("pb-license").value = pr.license;
+        document.getElementById("pb-desc").value = pr.desc;
+        document.getElementById("pb-vocab").value = pr.vocab;
+        document.getElementById("pb-aliases").value = pr.aliases;
+        document.getElementById("pb-weight-url").value = pr.url;
+        document.getElementById("pb-sha").value = pr.sha;
+        document.getElementById("pb-color").value = pr.color;
+        document.getElementById("pb-scale").value = pr.scale;
+        updatePackBuilder();
       });
     });
 
