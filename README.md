@@ -45,6 +45,21 @@ picgrep install @bundle/starter
 picgrep doctor
 ```
 
+### ONNX Runtime
+
+Object, text and other model queries need [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases) 1.17 or newer. The macOS / Linux installer adds version 1.23.2 to `~/.picgrep/runtime/` for you. On macOS that version needs 13.4 or newer.
+
+`picgrep doctor` should print `ONNX Runtime init: OK`. If it doesn't, or if you installed with Cargo, add the library yourself:
+
+| System | Download from the 1.23.2 release | Save the library as |
+|--------|----------------------------------|---------------------|
+| Linux x86_64 | `onnxruntime-linux-x64-1.23.2.tgz` | `~/.picgrep/runtime/libonnxruntime.so` |
+| macOS (Apple silicon) | `onnxruntime-osx-arm64-1.23.2.tgz` | `~/.picgrep/runtime/libonnxruntime.dylib` |
+| macOS (Intel) | `onnxruntime-osx-x86_64-1.23.2.tgz` | `~/.picgrep/runtime/libonnxruntime.dylib` |
+| Windows x64 | `onnxruntime-win-x64-1.23.2.zip` | `%USERPROFILE%\.picgrep\runtime\onnxruntime.dll` |
+
+The library is in the archive's `lib` folder. You can also set `ORT_DYLIB_PATH` to a copy you already have.
+
 ---
 
 ## Why `picgrep`?
