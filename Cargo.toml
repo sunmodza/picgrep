@@ -57,7 +57,7 @@ ureq = { version = "2", features = ["json"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff"] }
 zune-jpeg = "0.4"
 fast_image_resize = { version = "5", features = ["image"] }
-ndarray = "0.16"
+ndarray = "0.17"
 ort = { version = "2.0.0-rc.9", default-features = false, features = ["load-dynamic", "ndarray"] }
 
 # Concurrency & directory walking

@@ -43,17 +43,17 @@ Every milestone below has concrete deliverables and automated verification gates
 - [x] Integration tests using temp `~/.picgrep` (`PICGREP_HOME`) and local mock HTTP/file registry & weight fixtures.
 
 ## Milestone 5: Tier 1 Built-in & ONNX Runners + Tier 2 Plugin Protocol (`picgrep-runners`)
-- [ ] Implement fast multi-format image decoding (JPEG via `zune-jpeg`, PNG/WebP/BMP/TIFF via `image`) and SIMD resizing (`fast_image_resize`), skipping corrupted files with warnings to `stderr`.
-- [ ] Implement Built-in Heuristic Runners:
+- [x] Implement fast multi-format image decoding (JPEG via `zune-jpeg`, PNG/WebP/BMP/TIFF via `image`) and SIMD resizing (`fast_image_resize`), skipping corrupted files with warnings to `stderr`.
+- [x] Implement Built-in Heuristic Runners:
   - `builtin/quality`: deterministic Laplacian variance blur score (`blur`, `sharp`), luminance (`dark`, `bright`, `overexposed`), resolution & aspect ratio (`portrait`, `landscape`, `square`, `lowres`, `hd`).
   - `builtin/color`: deterministic HSV dominant color classification (`red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `purple`, `pink`, `white`, `gray`, `black`, `brown`) for both whole-image and per-box enricher crops.
-- [ ] Implement Tier 1 ONNX Runtime runners (`ort` with automatic EP fallback: CUDA/CoreML/DirectML -> CPU) and dynamic batching:
+- [x] Implement Tier 1 ONNX Runtime runners (`ort` with automatic EP fallback: CUDA/CoreML/DirectML -> CPU) and dynamic batching:
   - `onnx-yolo` (letterbox + NCHW + NMS)
   - `onnx-classifier` (resize + normalize + softmax/sigmoid)
   - `onnx-ocr` (text detection/recognition pipeline)
   - `onnx-clip` (image/text embedding cosine similarity)
-- [ ] Implement Tier 2 Isolated Plugin Runner (JSON-RPC 2.0 over stdio / Unix socket / local HTTP) with explicit user trust confirmation (`config.toml` `[trusted_plugins]`) (FR-2.4).
-- [ ] Unit & integration tests with synthetic test images (blurry vs sharp, dark vs bright, solid red/blue squares, corrupted image handling, mock Tier 2 stdio plugin process).
+- [x] Implement Tier 2 Isolated Plugin Runner (JSON-RPC 2.0 over stdio / Unix socket / local HTTP) with explicit user trust confirmation (`config.toml` `[trusted_plugins]`) (FR-2.4).
+- [x] Unit & integration tests with synthetic test images (blurry vs sharp, dark vs bright, solid red/blue squares, corrupted image handling, mock Tier 2 stdio plugin process).
 
 ## Milestone 6: Cost-Based Query Planner, Pipeline, Explain & Contact Sheet (`picgrep-engine`)
 - [ ] Implement Cost-Based Query Planner sorting required packages strictly by `CostTier` (`VeryLow -> Low -> Medium -> High`) and respecting `--no-cache` (FR-4.1).
