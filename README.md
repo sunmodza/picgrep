@@ -214,6 +214,8 @@ Exposed MCP tools: `picgrep_search`, `picgrep_models`, `picgrep_vocab`, `picgrep
 
 ## Website (Showcase, Pack Hub & Live Query Planner)
 
+Live site: **https://sunmodza.github.io/picgrep/**
+
 A standalone static web app lives in [`website/`](website/index.html) and deploys automatically to **GitHub Pages** via [`.github/workflows/pages.yml`](.github/workflows/pages.yml), featuring:
 - **Product Showcase & Live Contact Sheet Preview**
 - **Use-Case & Pack Finder** (search by goal in English or Thai to see whether `picgrep` handles it natively or needs VLM/vLLM)

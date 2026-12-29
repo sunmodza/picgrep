@@ -17,7 +17,8 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT"
-repository = "https://github.com/picgrep/picgrep"
+repository = "https://github.com/sunmodza/picgrep"
+homepage = "https://sunmodza.github.io/picgrep/"
 description = "Deterministic, pluggable-model vision grep CLI in Rust"
 
 [workspace.dependencies]
