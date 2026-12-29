@@ -6,10 +6,16 @@ license.workspace = true
 description = "Manifest-driven interactive TUI with context-aware autocomplete for picgrep"
 
 [dependencies]
+crossterm.workspace = true
 picgrep-core.workspace = true
 picgrep-dsl.workspace = true
-picgrep-registry.workspace = true
 picgrep-engine.workspace = true
+picgrep-registry.workspace = true
+ratatui.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

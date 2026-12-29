@@ -6,7 +6,17 @@ license.workspace = true
 description = "Model package manager, pointer registry, manifest validation, and SHA-256 weight storage"
 
 [dependencies]
+hex.workspace = true
 picgrep-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

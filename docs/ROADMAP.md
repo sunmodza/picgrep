@@ -11,9 +11,9 @@ Every milestone below has concrete deliverables and automated verification gates
 - [x] Verify `cargo check --workspace` and `cargo test --workspace` pass cleanly.
 
 ## Milestone 1: Core Data Contracts & Geometry (`picgrep-core`)
-- [ ] Complete `BoundingBox` normalized geometry (`[0.0, 1.0]`, area, IoU, edge distance, containment, `on`/`in`/`inside`/`near`/`left-of`/`right-of`/`above`/`below`, all 9 `@anchor` regions).
-- [ ] Complete `InferenceOutput`, `Detection`, `SceneTag`, `OcrSpan`, `Manifest`, `Role`, `CostTier`, `WeightSource`, `PicgrepConfig`, `PicgrepPaths`.
-- [ ] Add serde JSON/YAML/TOML round-trip tests and comprehensive geometry unit tests (edge cases, clamping, exact boundaries).
+- [x] Complete `BoundingBox` normalized geometry (`[0.0, 1.0]`, area, IoU, edge distance, containment, `on`/`in`/`inside`/`near`/`left-of`/`right-of`/`above`/`below`, all 9 `@anchor` regions).
+- [x] Complete `InferenceOutput`, `Detection`, `SceneTag`, `OcrSpan`, `Manifest`, `Role`, `CostTier`, `WeightSource`, `PicgrepConfig`, `PicgrepPaths`.
+- [x] Add serde JSON/YAML/TOML round-trip tests and comprehensive geometry unit tests (edge cases, clamping, exact boundaries).
 
 ## Milestone 2: Scene Query DSL, Diagnostics, Scope Checker & Evaluator (`picgrep-dsl`)
 - [ ] Implement Lexer with exact byte spans and escape handling for quoted strings (`text:"Error 500"`) and regex literals (`text:/INV-\d+/`).

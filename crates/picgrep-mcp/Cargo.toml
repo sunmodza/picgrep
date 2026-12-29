@@ -8,8 +8,14 @@ description = "Model Context Protocol (MCP) stdio server for AI coding agents"
 [dependencies]
 picgrep-core.workspace = true
 picgrep-dsl.workspace = true
-picgrep-registry.workspace = true
 picgrep-engine.workspace = true
+picgrep-registry.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
