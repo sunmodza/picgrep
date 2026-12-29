@@ -77,6 +77,15 @@ code, pre { font-family: var(--mono); }
   letter-spacing: -0.02em;
 }
 .brand:hover { text-decoration: none; }
+.brand-logo {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: #0f141a;
+  display: block;
+}
 .brand-badge {
   display: inline-flex;
   align-items: center;

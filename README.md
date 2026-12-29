@@ -1,6 +1,6 @@
 <div align="center">
 
-# picgrep
+<img src="docs/assets/logo.png" alt="picgrep logo" width="210" />
 
 **`ripgrep` for images — fast, pluggable Vision Grep CLI in Rust.**
 
