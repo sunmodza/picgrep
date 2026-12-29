@@ -1,0 +1,7 @@
+name: docs
+description: "Document & PDF intelligence bundle: layout (tables/figures/titles) + RapidOCR ZH/EN & English OCR."
+packages:
+  - core/quality
+  - doc/layout
+  - ocr/rapid
+  - ocr/english

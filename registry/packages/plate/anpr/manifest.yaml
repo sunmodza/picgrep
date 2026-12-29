@@ -1,0 +1,29 @@
+id: plate/anpr
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Vehicle license plate detector (YOLOv11 ONNX) for traffic, parking, and CCTV ANPR workflows.
+role: detector
+cost: medium
+runner: onnx-yolo
+default_conf: 0.40
+cache_conf_floor: 0.15
+est_ms: 14.0
+input_size: [640, 640]
+preprocess:
+  color_order: rgb
+  scale: unit
+  pad_value: 114
+  letterbox_align: center
+  decode_grid: false
+classes:
+  - license_plate
+aliases:
+  plate: license_plate
+  number_plate: license_plate
+  car_plate: license_plate
+weights:
+  - name: license_plate_yolov11.onnx
+    url: https://huggingface.co/wesleyerick/brazilian-license-plate-detector-yolov11-onnx/resolve/main/best.onnx
+    sha256: db04699e99517db252e0fa4a992c330b3d8ab365f9045fe9fc00d7489b265a07
+    size_bytes: 37890208

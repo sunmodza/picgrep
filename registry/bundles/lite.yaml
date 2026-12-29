@@ -1,0 +1,6 @@
+name: lite
+description: Ultra-fast 3.5 MB bundle for laptops and edge/CCTV (quality + color + YOLOX-Nano).
+packages:
+  - core/quality
+  - core/color
+  - yolo/coco-nano

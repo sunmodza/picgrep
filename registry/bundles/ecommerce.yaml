@@ -1,6 +1,7 @@
 name: ecommerce
-description: Product photo quality, color filtering, and object detection bundle.
+description: "Product photo QA: sharpness, crop colors, COCO detection, and English promo banner OCR."
 packages:
   - core/quality
   - core/color
   - yolo/coco
+  - ocr/english

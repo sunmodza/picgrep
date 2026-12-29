@@ -1,0 +1,28 @@
+id: forensics/ai-detect
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Detect AI-generated images and deepfakes vs real photos (ViT INT8) for dataset hygiene and media verification.
+role: classifier
+cost: medium
+runner: onnx-classifier
+default_conf: 0.55
+cache_conf_floor: 0.15
+est_ms: 18.0
+input_size: [224, 224]
+preprocess:
+  color_order: rgb
+  scale: imagenet
+tags:
+  - artificial
+  - deepfake
+  - real_photo
+aliases:
+  ai_generated: artificial
+  synthetic: artificial
+  authentic: real_photo
+weights:
+  - name: ai_vs_deepfake_int8.onnx
+    url: https://huggingface.co/prithivMLmods/AI-vs-Deepfake-vs-Real-ONNX/resolve/main/onnx/model_int8.onnx
+    sha256: 89efecdef6620470864559508b3016a1387eee0192f74a82b1f512fe067f0d6c
+    size_bytes: 87346871

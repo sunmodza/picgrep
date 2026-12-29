@@ -1,0 +1,26 @@
+id: safety/nsfw
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Content moderation classifier (ViT INT8) to filter NSFW images from UGC, e-commerce, and ML datasets.
+role: classifier
+cost: medium
+runner: onnx-classifier
+default_conf: 0.60
+cache_conf_floor: 0.15
+est_ms: 18.0
+input_size: [224, 224]
+preprocess:
+  color_order: rgb
+  scale: imagenet
+tags:
+  - safe_content
+  - nsfw
+aliases:
+  sfw: safe_content
+  explicit: nsfw
+weights:
+  - name: nsfw_vit_int8.onnx
+    url: https://huggingface.co/onnx-community/nsfw_image_detection-ONNX/resolve/main/onnx/model_int8.onnx
+    sha256: bdc941491cd09ae57a5f40b038a5cd64482fa4e2b5297747323c5cda31303920
+    size_bytes: 87333629

@@ -1,0 +1,18 @@
+id: ollama/vision
+version: 0.1.0
+license: MIT
+commercial_use: true
+description: Tier-2 HTTP bridge for local Ollama vision models (qwen2.5vl / llama3.2-vision) on port 11434.
+role: open_vocab
+cost: high
+runner: plugin/http
+default_conf: 0.50
+est_ms: 500.0
+tags:
+  - ollama_vlm
+aliases: {}
+weights: []
+plugin:
+  transport: http
+  endpoint: http://127.0.0.1:11434/api/picgrep
+  env_type: local_http

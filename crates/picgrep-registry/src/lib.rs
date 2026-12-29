@@ -607,9 +607,9 @@ mod tests {
     fn starter_pack_contains_five_packages_and_validates() {
         assert_eq!(STARTER_PACKAGES.len(), 5);
         let manifests = starter::load_embedded_manifests();
-        assert_eq!(manifests.len(), 5);
+        assert_eq!(manifests.len(), 22);
         let bundles = starter::load_embedded_bundles();
-        assert_eq!(bundles.len(), 3);
+        assert_eq!(bundles.len(), 8);
     }
 
     #[test]

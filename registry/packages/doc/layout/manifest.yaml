@@ -1,0 +1,40 @@
+id: doc/layout
+version: 1.0.0
+license: MIT
+commercial_use: true
+description: Document layout detector (DocLayout-YOLO) finding titles, tables, figures, formulas, and captions in PDFs/scans.
+role: detector
+cost: high
+runner: onnx-yolo
+default_conf: 0.35
+cache_conf_floor: 0.15
+est_ms: 42.0
+input_size: [1024, 1024]
+preprocess:
+  color_order: rgb
+  scale: unit
+  pad_value: 114
+  letterbox_align: center
+  decode_grid: false
+classes:
+  - doc_title
+  - plain_text
+  - abandon
+  - figure
+  - figure_caption
+  - doc_table
+  - table_caption
+  - table_footnote
+  - isolate_formula
+  - formula_caption
+aliases:
+  heading: doc_title
+  chart: figure
+  diagram: figure
+  equation: isolate_formula
+  formula: isolate_formula
+weights:
+  - name: doclayout_yolo_docstructbench_imgsz1024.onnx
+    url: https://huggingface.co/wybxc/DocLayout-YOLO-DocStructBench-onnx/resolve/main/doclayout_yolo_docstructbench_imgsz1024.onnx
+    sha256: fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21
+    size_bytes: 75324598

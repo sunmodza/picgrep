@@ -1,0 +1,33 @@
+id: ocr/server
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: High-accuracy RapidOCR PP-OCRv4 Server (194 MB) for dense scanned documents, receipts, and tiny text.
+role: ocr
+cost: high
+runner: onnx-ocr
+default_conf: 0.50
+cache_conf_floor: 0.15
+est_ms: 85.0
+preprocess:
+  color_order: bgr
+  scale: symmetric
+  dict_file: ppocr_keys_v1.txt
+  use_space_char: true
+classes: []
+tags: []
+aliases: {}
+weights:
+  - name: ch_PP-OCRv4_det_server_infer.onnx
+    url: https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_server_infer.onnx
+    sha256: cfa39a3f298f6d3fc71789834d15da36d11a6c59b489fc16ea4733728012f786
+    size_bytes: 113352104
+  - name: ch_PP-OCRv4_rec_server_infer.onnx
+    url: https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_server_infer.onnx
+    sha256: 6a2676219be9907c7fc9cf61ebaa843bf2898777def567925b78886fcd90c07a
+    size_bytes: 90530732
+assets:
+  - name: ppocr_keys_v1.txt
+    url: https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/ppocr_keys_v1.txt
+    sha256: a1c84d9bdb9ab29043c58896224d32941783eb821629618416dcb08f12886492
+    size_bytes: 26249

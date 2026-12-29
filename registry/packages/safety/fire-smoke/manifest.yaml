@@ -1,0 +1,29 @@
+id: safety/fire-smoke
+version: 1.0.0
+license: MIT
+commercial_use: true
+description: CCTV fire and smoke hazard detector (YOLOv8n ONNX) for warehouse, industrial, and drone monitoring.
+role: detector
+cost: low
+runner: onnx-yolo
+default_conf: 0.40
+cache_conf_floor: 0.15
+est_ms: 8.5
+input_size: [640, 640]
+preprocess:
+  color_order: rgb
+  scale: unit
+  pad_value: 114
+  letterbox_align: center
+  decode_grid: false
+classes:
+  - fire
+  - smoke
+aliases:
+  flame: fire
+  wildfire: fire
+weights:
+  - name: fire_smoke_yolov8n.onnx
+    url: https://huggingface.co/tanzfisch/fire-smoke-yolov8n-onnx/resolve/main/fire-smoke-yolov8n.onnx
+    sha256: e0f424ebecedd80ba9be95e06d22a68015098762ceecade0eebfd3029a35f48c
+    size_bytes: 12239248

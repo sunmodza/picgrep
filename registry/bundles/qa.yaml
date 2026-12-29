@@ -1,6 +1,6 @@
 name: qa
-description: Lightweight bundle for QA/CI screenshot and UI verification.
+description: Lightweight 11 MB bundle for Playwright/CI English screenshots and UI error verification.
 packages:
   - core/quality
   - core/color
-  - ocr/rapid
+  - ocr/english

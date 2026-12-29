@@ -1,0 +1,33 @@
+id: ocr/english
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Fast English-optimized RapidOCR (10.9 MB) for Playwright UI screenshots, logs, invoices, and signs.
+role: ocr
+cost: low
+runner: onnx-ocr
+default_conf: 0.50
+cache_conf_floor: 0.15
+est_ms: 22.0
+preprocess:
+  color_order: bgr
+  scale: symmetric
+  dict_file: en_dict.txt
+  use_space_char: true
+classes: []
+tags: []
+aliases: {}
+weights:
+  - name: en_PP-OCRv3_det_infer.onnx
+    url: https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/en_PP-OCRv3_det_infer.onnx
+    sha256: f139598bc2af4e4b6fe98dec11574e30edfdd91fc94ac1425c18ace3bd5a866b
+    size_bytes: 2423224
+  - name: en_PP-OCRv3_rec_infer.onnx
+    url: https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv3/en_PP-OCRv3_rec_infer.onnx
+    sha256: ef7abd8bd3629ae57ea2c28b425c1bd258a871b93fd2fe7c433946ade9b5d9ea
+    size_bytes: 8967018
+assets:
+  - name: en_dict.txt
+    url: https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/dict/en_dict.txt
+    sha256: e1f9b09d757e60b89b6c5c701b40e4da62e44f9ff556b73959c50edda12cd530
+    size_bytes: 126

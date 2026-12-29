@@ -2,13 +2,17 @@ id: clip/open
 version: 1.0.0
 license: MIT
 commercial_use: true
-description: Open-vocabulary zero-shot visual matcher via ONNX CLIP embeddings.
+description: Open-vocabulary zero-shot visual matcher via ONNX CLIP ViT-B/32 (INT8 quantized, SHA-256 verified).
 role: open_vocab
 cost: high
 runner: onnx-clip
 default_conf: 0.25
 cache_conf_floor: 0.15
 est_ms: 80.0
+input_size: [224, 224]
+preprocess:
+  color_order: rgb
+  scale: imagenet
 tags:
   - indoor
   - outdoor
@@ -19,11 +23,11 @@ tags:
   - product_photo
 aliases: {}
 weights:
-  - name: clip_vit_b32_visual.onnx
-    url: https://huggingface.co/picgrep/starter-weights/resolve/main/clip_vit_b32_visual.onnx
-    sha256: 0000000000000000000000000000000000000000000000000000000000000000
-    size_bytes: 175000000
-  - name: clip_vit_b32_text.onnx
-    url: https://huggingface.co/picgrep/starter-weights/resolve/main/clip_vit_b32_text.onnx
-    sha256: 0000000000000000000000000000000000000000000000000000000000000000
-    size_bytes: 128000000
+  - name: clip_vit_b32_vision_int8.onnx
+    url: https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_int8.onnx
+    sha256: 0ab0c1b3ace708e539633af1744d5a95247fe4e14d3e08ff197ef82a6cb9bd93
+    size_bytes: 88648877
+  - name: clip_vit_b32_text_int8.onnx
+    url: https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/text_model_int8.onnx
+    sha256: 18845f2ccc35223bb7fec403383a131154b11ac0918df25cf51986df5efd3a21
+    size_bytes: 64070791

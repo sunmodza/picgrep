@@ -1,0 +1,9 @@
+name: cctv
+description: "Surveillance & safety bundle: fast YOLOX-Nano, face detection, license plates (ANPR), and fire/smoke."
+packages:
+  - core/quality
+  - core/color
+  - yolo/coco-nano
+  - face/yolo
+  - plate/anpr
+  - safety/fire-smoke

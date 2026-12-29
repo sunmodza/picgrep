@@ -266,6 +266,19 @@
         }
 
         if (matches.length > 1 && !parsed.namespace) {
+          // Deduplicate model size variants within the same namespace (e.g. yolo/coco vs yolo/coco-nano)
+          const byNs = new Map();
+          for (const m of matches) {
+            const ns = m.pack.namespace.toLowerCase();
+            const cur = byNs.get(ns);
+            if (!cur || m.pack.id === "yolo/coco" || (cur.pack.id !== "yolo/coco" && m.pack.id.length < cur.pack.id.length)) {
+              byNs.set(ns, m);
+            }
+          }
+          matches = Array.from(byNs.values());
+        }
+
+        if (matches.length > 1 && !parsed.namespace) {
           hasFix = true;
           const opts = matches.map((m) => `\`${m.pack.namespace}:${parsed.name}\``).join(" or ");
           const msg = `\`${parsed.name}\` collides across packs — disambiguate with ${opts}.`;
@@ -582,7 +595,8 @@
 
   function renderInstalledToggles() {
     const wrap = document.getElementById("installed-toggles");
-    const toggleable = DATA.packs.filter((p) => !p.is_ecosystem);
+    const coreToggleIds = ["core/quality", "core/color", "yolo/coco", "ocr/rapid", "face/yolo", "plate/anpr", "doc/layout", "safety/nsfw", "clip/open"];
+    const toggleable = DATA.packs.filter((p) => coreToggleIds.includes(p.id));
     wrap.innerHTML = `<span style="color:var(--text-muted);font-weight:600">Simulated installed packs:</span>` +
       toggleable.map((p) => `
         <label class="toggle-label">

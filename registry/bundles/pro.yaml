@@ -1,0 +1,9 @@
+name: pro
+description: "Flagship high-accuracy bundle: YOLOX-M, PP-OCRv4 Server, face detection, and CLIP ViT-B/32 INT8."
+packages:
+  - core/quality
+  - core/color
+  - yolo/coco-m
+  - ocr/server
+  - face/yolo
+  - clip/open

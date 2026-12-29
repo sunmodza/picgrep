@@ -1,0 +1,26 @@
+id: forensics/deepfake
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Binary deepfake vs real-face classifier (ViT INT8) for media authenticity screening.
+role: classifier
+cost: medium
+runner: onnx-classifier
+default_conf: 0.55
+cache_conf_floor: 0.15
+est_ms: 18.0
+input_size: [224, 224]
+preprocess:
+  color_order: rgb
+  scale: imagenet
+tags:
+  - realism
+  - forged_face
+aliases:
+  real_face: realism
+  manipulated: forged_face
+weights:
+  - name: deepfake_v2_int8.onnx
+    url: https://huggingface.co/onnx-community/Deep-Fake-Detector-v2-Model-ONNX/resolve/main/onnx/model_int8.onnx
+    sha256: d8238e449fc640c2f0959e36e8aa778bd006065c0a8af4c7f6f54c8be9c9d9e4
+    size_bytes: 87333629

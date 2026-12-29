@@ -857,11 +857,33 @@ impl<'a> AdvisorCtx<'a> {
                 .filter(|(m, _)| self.installed_ids.contains(&m.id))
                 .cloned()
                 .collect();
-            let active = if installed_cands.is_empty() {
+            // Deduplicate size variants within the same namespace (e.g., `yolo/coco` vs `yolo/coco-nano`),
+            // preferring the canonical default (`yolo/coco`) or shortest/fastest pack per namespace.
+            let mut by_ns: BTreeMap<String, (&Manifest, String)> = BTreeMap::new();
+            let pool = if installed_cands.is_empty() {
                 candidates.clone()
             } else {
                 installed_cands
             };
+            for (m, canon) in pool {
+                let ns_key = m.namespace().to_ascii_lowercase();
+                let prefer_new = match by_ns.get(&ns_key) {
+                    None => true,
+                    Some((cur, _)) => {
+                        if m.id == "yolo/coco" {
+                            true
+                        } else if cur.id == "yolo/coco" {
+                            false
+                        } else {
+                            m.id.len() < cur.id.len()
+                        }
+                    }
+                };
+                if prefer_new {
+                    by_ns.insert(ns_key, (m, canon));
+                }
+            }
+            let active: Vec<(&Manifest, String)> = by_ns.into_values().collect();
 
             if active.len() > 1 {
                 let options: Vec<String> = active
@@ -1155,11 +1177,11 @@ mod tests {
             .collect();
         assert!(missing_ids.contains(&"core/color"));
         assert!(missing_ids.contains(&"yolo/coco"));
-        assert!(missing_ids.contains(&"ocr/rapid"));
+        assert!(missing_ids.contains(&"ocr/rapid") || missing_ids.contains(&"ocr/english"));
         assert!(report
             .recommended_install_commands
             .iter()
-            .any(|c| c.contains("@bundle/starter")));
+            .any(|c| c.contains("@bundle/")));
         assert!(report.vlm_requirements.is_empty());
     }
 

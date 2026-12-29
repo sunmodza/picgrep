@@ -1,0 +1,19 @@
+id: vllm/gemma3-vision
+version: 0.1.0
+license: Apache-2.0
+commercial_use: true
+description: Tier-2 HTTP bridge for local vLLM serving Gemma-3 Vision for fast semantic verification after picgrep pre-filtering.
+role: open_vocab
+cost: high
+runner: plugin/http
+default_conf: 0.50
+est_ms: 350.0
+tags:
+  - gemma_vlm
+  - visual_qa
+aliases: {}
+weights: []
+plugin:
+  transport: http
+  endpoint: http://127.0.0.1:8000/v1/picgrep/infer
+  env_type: local_http

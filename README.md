@@ -117,22 +117,19 @@ Measured by `crates/picgrep-engine/tests/real_onnx_e2e.rs` using lightweight syn
 
 ---
 
-## Built-In Packs & Interactive Planner
+## Built-In Pack Registry (22 Packs · 8 Bundles)
 
-Try any query in the **[Interactive Query Planner & Pack Hub](https://sunmodza.github.io/picgrep/)** or directly in your terminal:
+Browse all **22 verified packs & 8 bundles** in the **[Interactive Pack Hub & Query Planner](https://sunmodza.github.io/picgrep/#packs)** or search in your terminal (`picgrep search`):
 
-```bash
-picgrep plan "-blur dog text:/INV-\d+/ near forklift"
-```
-
-| Pack / Bundle | Role | Cost | Download | License |
-|---------------|------|------|----------|---------|
-| `core/quality` | `classifier` (`blur`, `sharp`, `dark`, `hd`, ...) | `very_low` (`~0.3ms`) | 0 MB | MIT |
-| `core/color` | `enricher` (`red`, `blue`, ... whole image + box crops) | `very_low` (`~0.4ms`) | 0 MB | MIT |
-| `yolo/coco` | `detector` (80 COCO classes · Megvii YOLOX-S) | `medium` | 34.2 MB | Apache-2.0 |
-| `ocr/rapid` | `ocr` (RapidOCR PP-OCRv4 det+rec + 6,623-char dict) | `medium` | 14.9 MB | Apache-2.0 |
-| `clip/open` | `open_vocab` (coarse scene matching) | `high` | Pointer | MIT |
-| **`@bundle/starter`** | `core/quality` + `core/color` + `yolo/coco` + `ocr/rapid` | — | ~49 MB | MIT / Apache-2.0 |
+| Category | Packs | Highlights |
+|----------|-------|------------|
+| **Built-In (0 MB)** | `core/quality`, `core/color` | Blur/dark/aspect (~0.3ms), whole-image + per-box HSV colors (~0.4ms) |
+| **COCO Detectors** | `yolo/coco-nano` (3.5 MB), `yolo/coco-tiny`, `yolo/coco` (S), `yolo/coco-m`, `yolo/coco-l` | Official Megvii YOLOX family (Apache-2.0, 80 COCO classes, SHA-256 verified) |
+| **Domain Detectors** | `face/yolo`, `plate/anpr`, `doc/layout`, `safety/fire-smoke` | Human faces, vehicle license plates, PDF tables/figures/formulas, fire & smoke |
+| **OCR Engines** | `ocr/english` (10.9 MB), `ocr/rapid` (PP-OCRv4), `ocr/server` (194 MB) | Fast English UI/Playwright OCR, multilingual ZH/EN, high-accuracy server OCR |
+| **Safety & Forensics** | `safety/nsfw`, `forensics/ai-detect`, `forensics/deepfake` | NSFW moderation, AI-generated vs Real, deepfake detection (ViT INT8) |
+| **Open-Vocab & VLM** | `clip/open` (INT8), `vllm/qwen25-vl`, `vllm/gemma3-vision`, `ollama/vision`, `grounding/dino` | Zero-shot CLIP ViT-B/32 + Tier-2 vLLM / Ollama / Grounding DINO bridges |
+| **Curated Bundles** | `@bundle/starter`, `@bundle/lite`, `@bundle/qa`, `@bundle/ecommerce`, `@bundle/cctv`, `@bundle/moderation`, `@bundle/docs`, `@bundle/pro` | One-command setup: `picgrep install @bundle/cctv` |
 
 ---
 

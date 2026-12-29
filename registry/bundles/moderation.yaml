@@ -1,0 +1,7 @@
+name: moderation
+description: "Dataset hygiene & UGC trust bundle: blur filter, NSFW guard, AI/deepfake detector, and face detection."
+packages:
+  - core/quality
+  - safety/nsfw
+  - forensics/ai-detect
+  - face/yolo

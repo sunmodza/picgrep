@@ -1,0 +1,28 @@
+id: face/yolo
+version: 1.0.0
+license: MIT
+commercial_use: true
+description: Fast human face detector (YOLOv8n-Face) for portrait counting, group photos, and privacy filtering.
+role: detector
+cost: low
+runner: onnx-yolo
+default_conf: 0.40
+cache_conf_floor: 0.15
+est_ms: 8.0
+input_size: [640, 640]
+preprocess:
+  color_order: rgb
+  scale: unit
+  pad_value: 114
+  letterbox_align: center
+  decode_grid: false
+classes:
+  - face
+aliases:
+  headshot: face
+  faces: face
+weights:
+  - name: yolov8n_face.onnx
+    url: https://huggingface.co/deepghs/yolo-face/resolve/main/yolov8n-face/model.onnx
+    sha256: fd27189bfe5750a017648445700473459a6d02e7c3b0a3bfd8a54af77dd3b046
+    size_bytes: 12139175

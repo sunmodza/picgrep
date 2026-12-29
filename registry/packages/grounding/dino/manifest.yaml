@@ -1,0 +1,18 @@
+id: grounding/dino
+version: 0.1.0
+license: Apache-2.0
+commercial_use: true
+description: Tier-2 isolated uv plugin for Grounding DINO open-vocabulary bounding-box detection of arbitrary objects.
+role: open_vocab
+cost: high
+runner: plugin/stdio
+default_conf: 0.35
+est_ms: 280.0
+tags:
+  - open_grounding
+aliases: {}
+weights: []
+plugin:
+  transport: stdio
+  env_type: uv_venv
+  command: ["uv", "run", "--with", "transformers", "python", "-m", "picgrep_grounding_dino"]

@@ -1,0 +1,116 @@
+id: yolo/coco-l
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Flagship high-precision 80-class COCO detector (Megvii YOLOX-L, 206.7 MB) for dataset auditing.
+role: detector
+cost: high
+runner: onnx-yolo
+default_conf: 0.35
+cache_conf_floor: 0.15
+est_ms: 55.0
+input_size: [640, 640]
+preprocess:
+  color_order: bgr
+  scale: raw255
+  pad_value: 114
+  letterbox_align: top_left
+  decode_grid: true
+classes:
+  - person
+  - bicycle
+  - car
+  - motorcycle
+  - airplane
+  - bus
+  - train
+  - truck
+  - boat
+  - traffic_light
+  - fire_hydrant
+  - stop_sign
+  - parking_meter
+  - bench
+  - bird
+  - cat
+  - dog
+  - horse
+  - sheep
+  - cow
+  - elephant
+  - bear
+  - zebra
+  - giraffe
+  - backpack
+  - umbrella
+  - handbag
+  - tie
+  - suitcase
+  - frisbee
+  - skis
+  - snowboard
+  - sports_ball
+  - kite
+  - baseball_bat
+  - baseball_glove
+  - skateboard
+  - surfboard
+  - tennis_racket
+  - bottle
+  - wine_glass
+  - cup
+  - fork
+  - coco_class_43
+  - spoon
+  - bowl
+  - banana
+  - apple
+  - sandwich
+  - orange
+  - broccoli
+  - carrot
+  - hot_dog
+  - pizza
+  - donut
+  - cake
+  - chair
+  - sofa
+  - potted_plant
+  - bed
+  - dining_table
+  - toilet
+  - tv
+  - laptop
+  - mouse
+  - remote
+  - keyboard
+  - cell_phone
+  - microwave
+  - oven
+  - toaster
+  - sink
+  - refrigerator
+  - book
+  - clock
+  - vase
+  - coco_class_76
+  - teddy_bear
+  - hair_drier
+  - toothbrush
+aliases:
+  couch: sofa
+  mug: cup
+  phone: cell_phone
+  smartphone: cell_phone
+  monitor: tv
+  screen: tv
+  table: dining_table
+  plant: potted_plant
+  bike: bicycle
+  motorbike: motorcycle
+  human: person
+weights:
+  - name: yolox_l.onnx
+    url: https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_l.onnx
+    sha256: 7860ae79de6c89a3c1eb72ae9a2756c0ccfbe04b7791bb5880afabd97855a411
+    size_bytes: 216746733
