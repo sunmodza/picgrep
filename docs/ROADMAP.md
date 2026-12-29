@@ -36,11 +36,11 @@ Every milestone below has concrete deliverables and automated verification gates
 - [x] Add concurrency & version-invalidation tests (upgrading package version or changing `conf_floor` never returns stale cache entries).
 
 ## Milestone 4: Model Package Manager & Pointer Registry (`picgrep-registry`)
-- [ ] Implement manifest schema validation (`manifest.yaml` with `id`, `version`, `license`, `role`, `cost`, `default_conf`, `classes`/`tags`, `aliases`, `weights` + `sha256`, `runner`) (FR-2.2).
-- [ ] Embed starter pack manifests (`core/quality`, `core/color`, `yolo/coco`, `ocr/rapid`, `clip/open`) and bundles (`@bundle/starter`, `@bundle/qa`, `@bundle/ecommerce`) (FR-2.5).
-- [ ] Implement `search`, `install [pkg]`, `install @bundle/[name]`, `remove [pkg]`, `models`, `vocab`, `registry add` (FR-2.1).
-- [ ] Implement streaming weight download with strict `sha256` verification and content-addressed storage in `~/.picgrep/weights/<sha256>.onnx`, plus license display and `--commercial-only` enforcement.
-- [ ] Integration tests using temp `~/.picgrep` (`PICGREP_HOME`) and local mock HTTP/file registry & weight fixtures.
+- [x] Implement manifest schema validation (`manifest.yaml` with `id`, `version`, `license`, `role`, `cost`, `default_conf`, `classes`/`tags`, `aliases`, `weights` + `sha256`, `runner`) (FR-2.2).
+- [x] Embed starter pack manifests (`core/quality`, `core/color`, `yolo/coco`, `ocr/rapid`, `clip/open`) and bundles (`@bundle/starter`, `@bundle/qa`, `@bundle/ecommerce`) (FR-2.5).
+- [x] Implement `search`, `install [pkg]`, `install @bundle/[name]`, `remove [pkg]`, `models`, `vocab`, `registry add` (FR-2.1).
+- [x] Implement streaming weight download with strict `sha256` verification and content-addressed storage in `~/.picgrep/weights/<sha256>.onnx`, plus license display and `--commercial-only` enforcement.
+- [x] Integration tests using temp `~/.picgrep` (`PICGREP_HOME`) and local mock HTTP/file registry & weight fixtures.
 
 ## Milestone 5: Tier 1 Built-in & ONNX Runners + Tier 2 Plugin Protocol (`picgrep-runners`)
 - [ ] Implement fast multi-format image decoding (JPEG via `zune-jpeg`, PNG/WebP/BMP/TIFF via `image`) and SIMD resizing (`fast_image_resize`), skipping corrupted files with warnings to `stderr`.
