@@ -6,10 +6,6 @@ Exact object counts, spatial relations, OCR regex, zero-code ONNX packs, SQLite 
 **[Live Website & Interactive Query Planner](https://sunmodza.github.io/picgrep/)** · **[CI Status](https://github.com/sunmodza/picgrep/actions)** · **MIT License**
 
 <p align="center">
-  <img src="docs/assets/demo_terminal.gif" alt="picgrep CLI demo: picgrep plan, real YOLOX-S + RapidOCR short-circuit run, and 35ms warm cache" width="880" />
-</p>
-
-<p align="center">
   <img src="docs/assets/demo_contact_sheet.jpg" alt="Real picgrep output for cat{2} on sofa -dog showing 3 matched scenes and 3 filtered-out scenes (dog detected, only 1 cat, no sofa)" width="880" />
   <br />
   <sub>Real <code>picgrep -r "cat{2} on sofa -dog"</code> results using Megvii YOLOX-S: 3 exact matches kept (top), 3 excluded by <code>-dog</code>, <code>cat{2}</code>, and <code>on sofa</code> (bottom).</sub>
