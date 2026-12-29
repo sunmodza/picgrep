@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" role="img" aria-label="picgrep Real Pretrained ONNX and SQLite WAL Cache Benchmarks">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#0d1424"/>
+    </linearGradient>
+    <linearGradient id="barNaive" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#64748b"/>
+    </linearGradient>
+    <linearGradient id="barFunnel" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="barNano" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="barWarm" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="barWarn" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#fb923c"/>
+    </linearGradient>
+  </defs>
+
+  <style>
+    .title { font: 700 20px system-ui, -apple-system, Segoe UI, Roboto, sans-serif; fill: #f1f5f9; }
+    .sub { font: 400 12px system-ui, -apple-system, Segoe UI, Roboto, sans-serif; fill: #94a3b8; }
+    .panel-title { font: 700 14px system-ui, -apple-system, Segoe UI, Roboto, sans-serif; fill: #e2e8f0; }
+    .label { font: 600 12px system-ui, -apple-system, Segoe UI, Roboto, sans-serif; fill: #cbd5e1; }
+    .mono { font: 600 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #94a3b8; }
+    .val { font: 700 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #f8fafc; }
+    .val-green { font: 700 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #34d399; }
+    .val-cyan { font: 700 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #38bdf8; }
+    .chip-text { font: 700 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #34d399; }
+  </style>
+
+  <!-- Outer card -->
+  <rect x="0" y="0" width="1120" height="560" rx="16" fill="url(#bgGrad)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="38" class="title">picgrep v0.1.0 — Real Pretrained ONNX &amp; Cache Benchmarks</text>
+  <text x="28" y="58" class="sub">Intel Core Ultra 7 270K Plus (CPU-only ONNX Runtime v1.17) · Real photos &amp; 720p UI PNGs · Real Megvii YOLOX + RapidOCR PP-OCRv4 weights</text>
+
+  <!-- Legend top-right -->
+  <g transform="translate(650, 26)">
+    <rect x="0" y="0" width="10" height="10" rx="2" fill="url(#barNaive)"/>
+    <text x="16" y="9" class="sub">Naive (no short-circuit)</text>
+    <rect x="162" y="0" width="10" height="10" rx="2" fill="url(#barFunnel)"/>
+    <text x="178" y="9" class="sub">Funnel (cold)</text>
+    <rect x="268" y="0" width="10" height="10" rx="2" fill="url(#barNano)"/>
+    <text x="284" y="9" class="sub">YOLOX-Nano</text>
+    <rect x="372" y="0" width="10" height="10" rx="2" fill="url(#barWarm)"/>
+    <text x="388" y="9" class="sub">Warm Cache</text>
+  </g>
+
+  <!-- LEFT PANEL: End-to-End Scenarios -->
+  <rect x="24" y="76" width="556" height="460" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="42" y="104" class="panel-title">1. End-to-End Real ONNX Scenarios (Lower is Better)</text>
+  <text x="42" y="122" class="sub">120 real images per scenario · Exact skipped model calls verified via --explain</text>
+
+  <!-- Scenario 1: QA / Invoice -->
+  <g transform="translate(42, 142)">
+    <text x="0" y="12" class="label">QA / Invoice Triage</text>
+    <text x="148" y="12" class="mono">-blur dog text:/INV-\d+/</text>
+    <rect x="404" y="0" width="114" height="18" rx="9" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+    <text x="415" y="13" class="chip-text">-50% YOLO · -75% OCR</text>
+
+    <text x="0" y="34" class="mono">Naive (S+OCR)</text>
+    <rect x="112" y="23" width="320" height="14" rx="4" fill="url(#barNaive)"/>
+    <text x="440" y="34" class="val">26.10 s</text>
+
+    <text x="0" y="53" class="mono">Funnel (S+OCR)</text>
+    <rect x="112" y="42" width="172" height="14" rx="4" fill="url(#barFunnel)"/>
+    <text x="292" y="53" class="val-cyan">14.07 s (1.86x)</text>
+
+    <text x="0" y="72" class="mono">Funnel (Nano)</text>
+    <rect x="112" y="61" width="73" height="14" rx="4" fill="url(#barNano)"/>
+    <text x="193" y="72" class="val">5.97 s (4.37x)</text>
+
+    <text x="0" y="91" class="mono">Warm Cache</text>
+    <rect x="112" y="80" width="6" height="14" rx="3" fill="url(#barWarm)"/>
+    <text x="126" y="91" class="val-green">14 ms engine / 58.7 ms wall (445x)</text>
+  </g>
+
+  <line x1="42" y1="252" x2="562" y2="252" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Scenario 2: E-Commerce Dual -->
+  <g transform="translate(42, 266)">
+    <text x="0" y="12" class="label">E-Commerce Dual</text>
+    <text x="132" y="12" class="mono">blur | (-dark cat text:/SALE-2026/)</text>
+    <rect x="404" y="0" width="114" height="18" rx="9" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+    <text x="415" y="13" class="chip-text">-63% YOLO · -72% OCR</text>
+
+    <text x="0" y="34" class="mono">Naive (S+OCR)</text>
+    <rect x="112" y="23" width="319" height="14" rx="4" fill="url(#barNaive)"/>
+    <text x="439" y="34" class="val">26.00 s</text>
+
+    <text x="0" y="53" class="mono">Funnel (OR+AND)</text>
+    <rect x="112" y="42" width="162" height="14" rx="4" fill="url(#barFunnel)"/>
+    <text x="282" y="53" class="val-cyan">13.24 s (1.96x)</text>
+
+    <text x="0" y="72" class="mono">Warm Cache</text>
+    <rect x="112" y="61" width="6" height="14" rx="3" fill="url(#barWarm)"/>
+    <text x="126" y="72" class="val-green">58.6 ms wall (444x)</text>
+  </g>
+
+  <line x1="42" y1="356" x2="562" y2="356" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Scenario 3: Playwright UI -->
+  <g transform="translate(42, 370)">
+    <text x="0" y="12" class="label">Playwright 720p</text>
+    <text x="132" y="12" class="mono">-dark text:/Error 500/ @top</text>
+    <rect x="424" y="0" width="94" height="18" rx="9" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+    <text x="438" y="13" class="chip-text">-40% OCR</text>
+
+    <text x="0" y="34" class="mono">Naive (120 OCR)</text>
+    <rect x="112" y="23" width="340" height="14" rx="4" fill="url(#barNaive)"/>
+    <text x="460" y="34" class="val">27.81 s</text>
+
+    <text x="0" y="53" class="mono">Funnel (72 OCR)</text>
+    <rect x="112" y="42" width="218" height="14" rx="4" fill="url(#barFunnel)"/>
+    <text x="338" y="53" class="val-cyan">17.86 s (1.56x)</text>
+
+    <text x="0" y="72" class="mono">Warm Cache</text>
+    <rect x="112" y="61" width="6" height="14" rx="3" fill="url(#barWarm)"/>
+    <text x="126" y="72" class="val-green">58.2 ms wall (478x)</text>
+  </g>
+
+  <line x1="42" y1="458" x2="562" y2="458" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Scenario 4: Spatial Scene -->
+  <g transform="translate(42, 470)">
+    <text x="0" y="12" class="label">Spatial Scene (111 CC photos)</text>
+    <text x="206" y="12" class="mono">cat{2} on sofa -dog</text>
+
+    <text x="0" y="34" class="mono">Cold YOLOX-S</text>
+    <rect x="112" y="23" width="99" height="14" rx="4" fill="url(#barFunnel)"/>
+    <text x="219" y="34" class="val">8.06 s (16 dupes deduped)</text>
+
+    <text x="0" y="53" class="mono">Retune ~0.8→~0.25</text>
+    <rect x="112" y="42" width="6" height="14" rx="3" fill="url(#barWarm)"/>
+    <text x="126" y="53" class="val-green">7–10 ms engine · 100% cache hit (0 ONNX calls)</text>
+  </g>
+
+  <!-- RIGHT TOP PANEL: 6 Pack Speed Tiers -->
+  <rect x="596" y="76" width="500" height="236" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="614" y="104" class="panel-title">2. Per-Pack Latency (60 Real 640×480 Photos, Cold CPU)</text>
+  <text x="614" y="122" class="sub">Why picgrep runs cheap tiers first — 230× gap from heuristics to OCR</text>
+
+  <g transform="translate(614, 138)">
+    <!-- core/quality -->
+    <text x="0" y="12" class="mono">core/quality (0 MB)</text>
+    <rect x="155" y="1" width="5" height="13" rx="3" fill="url(#barWarm)"/>
+    <text x="168" y="12" class="val-green">0.68 ms/img (1,463 img/s)</text>
+
+    <!-- core/color -->
+    <text x="0" y="37" class="mono">core/color   (0 MB)</text>
+    <rect x="155" y="26" width="7" height="13" rx="3" fill="url(#barWarm)"/>
+    <text x="170" y="37" class="val-green">0.98 ms/img (1,026 img/s)</text>
+
+    <!-- yolo/coco-nano -->
+    <text x="0" y="62" class="mono">YOLOX-Nano  (3.5 MB)</text>
+    <rect x="155" y="51" width="28" height="13" rx="3" fill="url(#barNano)"/>
+    <text x="191" y="62" class="val">16.85 ms/img (59.3 img/s)</text>
+
+    <!-- yolo/coco-tiny -->
+    <text x="0" y="87" class="mono">YOLOX-Tiny (19.3 MB)</text>
+    <rect x="155" y="76" width="46" height="13" rx="3" fill="url(#barNano)"/>
+    <text x="209" y="87" class="val">27.66 ms/img (36.1 img/s)</text>
+
+    <!-- yolo/coco -->
+    <text x="0" y="112" class="mono">YOLOX-S    (35.4 MB)</text>
+    <rect x="155" y="101" width="126" height="13" rx="3" fill="url(#barFunnel)"/>
+    <text x="289" y="112" class="val-cyan">76.67 ms/img (13.0 img/s)</text>
+
+    <!-- ocr/rapid -->
+    <text x="0" y="137" class="mono">RapidOCR   (15.1 MB)</text>
+    <rect x="155" y="126" width="258" height="13" rx="3" fill="url(#barWarn)"/>
+    <text x="421" y="137" class="val">158.2 ms</text>
+  </g>
+
+  <!-- RIGHT BOTTOM PANEL: Cache Scaling & Bounded RAM -->
+  <rect x="596" y="328" width="500" height="208" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="614" y="356" class="panel-title">3. SQLite WAL Cache Scaling &amp; Peak Memory (Unique BLAKE3)</text>
+  <text x="614" y="374" class="sub">Bounded channels keep RAM flat (&lt;19 MB warm) even at 5,000 images</text>
+
+  <g transform="translate(614, 392)">
+    <!-- Table header -->
+    <text x="0" y="12" class="mono">Dataset</text>
+    <text x="92" y="12" class="mono">Cold Rust</text>
+    <text x="190" y="12" class="mono">Warm Engine</text>
+    <text x="294" y="12" class="mono">Warm Throughput</text>
+    <text x="418" y="12" class="mono">Peak RAM</text>
+    <line x1="0" y1="20" x2="464" y2="20" stroke="#1e293b" stroke-width="1"/>
+
+    <!-- Row 100 -->
+    <text x="0" y="40" class="val">100 imgs</text>
+    <text x="92" y="40" class="mono">84.0 ms</text>
+    <text x="190" y="40" class="val-green">10 ms</text>
+    <text x="294" y="40" class="val-cyan">10,000 img/s</text>
+    <text x="418" y="40" class="val">14.2 MB</text>
+
+    <!-- Row 500 -->
+    <text x="0" y="66" class="val">500 imgs</text>
+    <text x="92" y="66" class="mono">282.8 ms</text>
+    <text x="190" y="66" class="val-green">29 ms</text>
+    <text x="294" y="66" class="val-cyan">17,241 img/s</text>
+    <text x="418" y="66" class="val">14.9 MB</text>
+
+    <!-- Row 1,000 -->
+    <text x="0" y="92" class="val">1,000 imgs</text>
+    <text x="92" y="92" class="mono">376.3 ms</text>
+    <text x="190" y="92" class="val-green">51 ms</text>
+    <text x="294" y="92" class="val-cyan">19,608 img/s</text>
+    <text x="418" y="92" class="val">15.4 MB</text>
+
+    <!-- Row 5,000 -->
+    <rect x="-6" y="102" width="476" height="26" rx="6" fill="#064e3b" opacity="0.45"/>
+    <text x="0" y="120" class="val">5,000 imgs</text>
+    <text x="92" y="120" class="val">1.28 s</text>
+    <text x="190" y="120" class="val-green">174 ms</text>
+    <text x="294" y="120" class="val-green">28,736 img/s</text>
+    <text x="418" y="120" class="val-green">18.1 MB</text>
+  </g>
+</svg>

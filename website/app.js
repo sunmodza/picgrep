@@ -1111,6 +1111,18 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       });
     }
 
+    // 5. Benchmarks page (`benchmarks.html`) tab switcher
+    document.querySelectorAll("[data-bench-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-bench-tab]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const target = btn.dataset.benchTab;
+        document.querySelectorAll("[data-bench-pane]").forEach((pane) => {
+          pane.style.display = pane.dataset.benchPane === target ? "" : "none";
+        });
+      });
+    });
+
     // Global delegated clicks (copy, deep-link to planner, inspect modal, toggles)
     document.addEventListener("click", (e) => {
       const copyBtn = e.target.closest("[data-copy]");

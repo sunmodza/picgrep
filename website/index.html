@@ -55,6 +55,7 @@
         <a href="index.html" class="active">Overview</a>
         <a href="packs.html">Packs (22)</a>
         <a href="planner.html">Query Planner</a>
+        <a href="benchmarks.html">Benchmarks</a>
         <a href="submit.html">Submit Pack</a>
         <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener">GitHub ★</a>
       </nav>
@@ -92,7 +93,7 @@
           <div class="hero-links">
             <a href="packs.html">Browse 22 Packs &rarr;</a>
             <a href="planner.html" style="color:var(--text-muted)">Try Query Planner &rarr;</a>
-            <a href="https://github.com/sunmodza/picgrep/releases" target="_blank" rel="noopener" style="color:var(--text-dim)">Releases</a>
+            <a href="benchmarks.html" style="color:var(--text-muted)">Benchmarks &rarr;</a>
           </div>
         </div>
 
@@ -142,6 +143,7 @@
           <div class="tabs">
             <button class="tab active" type="button" data-diagram-tab="funnel">Short-Circuit Funnel</button>
             <button class="tab" type="button" data-diagram-tab="arch">Architecture</button>
+            <button class="tab" type="button" data-diagram-tab="bench">Benchmark Chart</button>
           </div>
         </div>
 
@@ -153,6 +155,9 @@
             <div class="sheet-preview" data-diagram-pane="arch" style="display:none">
               <img src="assets/architecture.svg" alt="picgrep pipeline and hybrid vLLM architecture diagram" loading="lazy" />
             </div>
+            <div class="sheet-preview" data-diagram-pane="bench" style="display:none">
+              <img src="assets/benchmarks.svg" alt="picgrep real pretrained ONNX and 5,000-image cache scaling benchmarks" loading="lazy" />
+            </div>
           </div>
 
           <div style="display:flex;flex-direction:column;gap:14px">
@@ -160,33 +165,42 @@
               <table>
                 <thead>
                   <tr>
-                    <th>Mode (<code>-blur dog text:/INV-\d+/</code>)</th>
-                    <th>Wall Time</th>
-                    <th>Skipped</th>
+                    <th>Benchmark (Real CPU ONNX)</th>
+                    <th>Time</th>
+                    <th>Highlight</th>
                     <th>Speedup</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
-                    <td>Naive (all models)</td>
-                    <td><code>25.69 s</code></td>
-                    <td>0%</td>
+                    <td>Naive (YOLOX-S + OCR, 120 imgs)</td>
+                    <td><code>26.10 s</code></td>
+                    <td>0% skipped</td>
                     <td>1.0&times;</td>
                   </tr>
                   <tr>
-                    <td><strong>Funnel Short-Circuit (Cold)</strong></td>
-                    <td><strong><code>12.32 s</code></strong></td>
+                    <td><strong>Funnel + YOLOX-Nano (Cold)</strong></td>
+                    <td><strong><code>5.97 s</code></strong></td>
                     <td><span class="pill pill-ready">-50% YOLO / -75% OCR</span></td>
-                    <td><strong>2.1&times;</strong></td>
+                    <td><strong>4.37&times;</strong></td>
                   </tr>
                   <tr>
-                    <td><strong>Warm SQLite WAL Cache</strong></td>
-                    <td><strong><code>35 ms</code></strong></td>
+                    <td><strong>Warm SQLite Cache (120 imgs)</strong></td>
+                    <td><strong><code>14 ms</code></strong></td>
                     <td><span class="pill pill-ready">100% cache hit</span></td>
-                    <td><strong>734&times;</strong></td>
+                    <td><strong>445&times;</strong></td>
+                  </tr>
+                  <tr>
+                    <td><strong>5,000 Unique JPEGs (Warm)</strong></td>
+                    <td><strong><code>174 ms</code></strong></td>
+                    <td><span class="pill pill-info">28,736 img/s · 18.1 MB</span></td>
+                    <td>Flat RAM</td>
                   </tr>
                 </tbody>
               </table>
+            </div>
+            <div style="display:flex;justify-content:flex-end">
+              <a href="benchmarks.html" style="font-size:0.86rem;font-weight:600">Explore Full Benchmarks (6 Real Suites) &rarr;</a>
             </div>
 
             <div class="card" style="padding:14px 16px">
@@ -228,6 +242,7 @@
       <div style="display:flex;gap:16px">
         <a href="packs.html">Packs</a>
         <a href="planner.html">Planner</a>
+        <a href="benchmarks.html">Benchmarks</a>
         <a href="submit.html">Submit Pack</a>
         <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener">GitHub</a>
       </div>

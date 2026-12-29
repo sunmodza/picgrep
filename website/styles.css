@@ -623,6 +623,29 @@ tr:last-child td { border-bottom: none; }
 .modal-close { background: transparent; border: 1px solid var(--border); color: var(--text-muted); border-radius: 8px; padding: 4px 10px; cursor: pointer; font-size: 1rem; }
 .modal-tabs { display: flex; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
 
+/* Benchmark Bars */
+.bench-card { display: flex; flex-direction: column; gap: 14px; }
+.bench-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.bench-head h3 { margin: 0 0 3px; font-size: 1rem; }
+.bench-sub { font-size: 0.8rem; color: var(--text-muted); }
+.bench-foot { margin-top: auto; padding-top: 10px; border-top: 1px solid rgba(35, 45, 66, 0.7); font-size: 0.79rem; color: var(--text-dim); }
+.bar-group { display: flex; flex-direction: column; gap: 10px; }
+.bar-row { display: grid; grid-template-columns: 165px 1fr 145px; align-items: center; gap: 10px; }
+.bar-lbl { font-family: var(--mono); font-size: 0.77rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar-track { height: 11px; border-radius: 6px; background: rgba(255, 255, 255, 0.05); overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 6px; transition: width 0.3s ease; }
+.fill-naive { background: linear-gradient(90deg, #475569, #64748b); }
+.fill-funnel { background: linear-gradient(90deg, #38bdf8, #6366f1); }
+.fill-nano { background: linear-gradient(90deg, #a78bfa, #38bdf8); }
+.fill-warm { background: linear-gradient(90deg, #10b981, #34d399); }
+.fill-warn { background: linear-gradient(90deg, #f59e0b, #fb923c); }
+.bar-val { font-family: var(--mono); font-size: 0.78rem; font-weight: 700; text-align: right; color: var(--text); white-space: nowrap; }
+.bar-val.cyan { color: var(--accent); }
+.bar-val.green { color: var(--emerald); }
+.bar-val.purple { color: var(--violet); }
+.pill-warn { background: var(--amber-bg); color: var(--amber); border-color: rgba(251, 191, 36, 0.35); }
+:root { --green: var(--emerald); --purple: var(--violet); }
+
 footer {
   padding: 28px 0 36px;
   border-top: 1px solid var(--border);
@@ -636,5 +659,7 @@ footer {
 }
 @media (max-width: 640px) {
   .grid-3, .grid-4, .form-grid { grid-template-columns: 1fr; }
+  .bar-row { grid-template-columns: 1fr; gap: 4px; }
+  .bar-val { text-align: left; }
   .nav a { padding: 6px 8px; font-size: 0.8rem; }
 }
