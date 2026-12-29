@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Benchmarks — picgrep Real ONNX, Short-Circuit Funnel &amp; Cache Scaling</title>
-  <meta name="description" content="Real pretrained ONNX benchmarks for picgrep: YOLOX-Nano vs Tiny vs S vs RapidOCR PP-OCRv4, 3-valued short-circuit speedups, 5,000-image SQLite WAL cache scaling (28,736 img/s, 18.1 MB RAM), and zero-cost threshold retuning." />
+  <meta name="description" content="Real pretrained ONNX benchmarks for picgrep on official COCO128 & 720p UI screenshots: 11.36x CCTV speedup, 4.51x invoice QA speedup, 28,736 img/s warm SQLite cache, 18.1 MB RAM at 5,000 images." />
   <link rel="canonical" href="https://sunmodza.github.io/picgrep/benchmarks.html" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <meta property="og:title" content="picgrep Benchmarks — Real Pretrained ONNX & 5,000-Image Cache Scaling" />
-  <meta property="og:description" content="4.37x cold funnel speedup with YOLOX-Nano, 28,736 img/s warm SQLite cache, 18.1 MB peak RAM at 5,000 images, and 7-10 ms zero-inference threshold retuning." />
+  <meta property="og:description" content="11.36x cold CCTV speedup, 4.51x invoice QA speedup, 28,736 img/s warm SQLite cache, 18.1 MB peak RAM at 5,000 images, and 9-11 ms zero-inference COCO128 retuning." />
   <meta property="og:image" content="https://sunmodza.github.io/picgrep/assets/og-card.jpg" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -36,7 +36,7 @@
       <div class="container page-head-inner">
         <div>
           <h1>Real Pretrained Benchmarks</h1>
-          <p>Measured with <code>picgrep v0.1.0 --release</code> and real ONNX weights (Megvii YOLOX + RapidOCR PP-OCRv4) on <strong>Intel Core Ultra 7 270K Plus</strong> (CPU-only ORT v1.17).</p>
+          <p>Measured with <code>picgrep v0.1.0 --release</code> and real ONNX weights (Megvii YOLOX + RapidOCR PP-OCRv4) on official <strong>COCO128</strong> &amp; 720p UI PNGs — <strong>Intel Core Ultra 7 270K Plus</strong> (CPU-only ORT v1.17).</p>
         </div>
         <a href="https://github.com/sunmodza/picgrep/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener" class="btn btn-sm">Full Report (Markdown) &rarr;</a>
       </div>
@@ -47,8 +47,8 @@
       <div class="container">
         <div class="grid-4" style="margin-bottom:24px">
           <div class="stat-card">
-            <div class="stat-val" style="color:var(--accent)">4.37&times;</div>
-            <div class="stat-label">Cold Speedup (Funnel + Nano)</div>
+            <div class="stat-val" style="color:var(--accent)">11.36&times;</div>
+            <div class="stat-label">Cold CCTV Speedup (Funnel + Nano)</div>
           </div>
           <div class="stat-card">
             <div class="stat-val" style="color:var(--green)">28,736/s</div>
@@ -59,8 +59,8 @@
             <div class="stat-label">Peak RAM at 5,000 Images</div>
           </div>
           <div class="stat-card">
-            <div class="stat-val" style="color:var(--purple)">7–10 ms</div>
-            <div class="stat-label">Retune ~0.8→~0.25 (0 ONNX)</div>
+            <div class="stat-val" style="color:var(--purple)">9–11 ms</div>
+            <div class="stat-label">COCO128 Retune (0 ONNX Calls)</div>
           </div>
         </div>
 
@@ -80,8 +80,8 @@
             <div class="card bench-card">
               <div class="bench-head">
                 <div>
-                  <h3>QA / Invoice Triage (3-Stage Funnel)</h3>
-                  <div class="bench-sub">120 real 640&times;480 photos &middot; <code>-blur dog text:/INV-\d+/</code></div>
+                  <h3>Receipt / Invoice QA (3-Stage Funnel)</h3>
+                  <div class="bench-sub">120 COCO128 photos &middot; <code>-blur person text:/INV-\d+/</code></div>
                 </div>
                 <span class="pill pill-ready">-50% YOLO &middot; -75% OCR</span>
               </div>
@@ -89,117 +89,122 @@
                 <div class="bar-row">
                   <span class="bar-lbl">Naive (YOLOX-S + OCR)</span>
                   <div class="bar-track"><div class="bar-fill fill-naive" style="width:100%"></div></div>
-                  <span class="bar-val">26.10 s</span>
+                  <span class="bar-val">23.35 s</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Funnel (YOLOX-S)</span>
-                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:53.9%"></div></div>
-                  <span class="bar-val cyan">14.07 s (1.86&times;)</span>
+                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:57.9%"></div></div>
+                  <span class="bar-val cyan">13.51 s (1.73&times;)</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Funnel (YOLOX-Nano)</span>
-                  <div class="bar-track"><div class="bar-fill fill-nano" style="width:22.9%"></div></div>
-                  <span class="bar-val purple">5.97 s (4.37&times;)</span>
+                  <div class="bar-track"><div class="bar-fill fill-nano" style="width:22.2%"></div></div>
+                  <span class="bar-val purple">5.18 s (4.51&times;)</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Warm SQLite Cache</span>
                   <div class="bar-track"><div class="bar-fill fill-warm" style="width:2%"></div></div>
-                  <span class="bar-val green">14 ms eng / 58.7 ms wall</span>
+                  <span class="bar-val green">13 ms eng / 57.3 ms wall</span>
                 </div>
               </div>
-              <div class="bench-foot">90/120 images short-circuited &middot; exact 12/120 matches on both S &amp; Nano</div>
+              <div class="bench-foot">90/120 images short-circuited &middot; exact 12/120 receipt matches</div>
             </div>
 
             <!-- Scenario 2 -->
             <div class="card bench-card">
               <div class="bench-head">
                 <div>
-                  <h3>E-Commerce Audit (Dual OR + AND)</h3>
-                  <div class="bench-sub">120 real 640&times;480 photos &middot; <code>blur | (-dark cat text:/SALE-2026/)</code></div>
+                  <h3>E-Commerce Catalog Audit (Dual OR + AND)</h3>
+                  <div class="bench-sub">120 COCO128 product photos &middot; <code>blur | (-dark (bottle | cup) text:/SALE-2026/)</code></div>
                 </div>
-                <span class="pill pill-ready">-63% YOLO &middot; -72% OCR</span>
+                <span class="pill pill-ready">-80% YOLO &middot; -62% OCR</span>
               </div>
               <div class="bar-group">
                 <div class="bar-row">
                   <span class="bar-lbl">Naive (YOLOX-S + OCR)</span>
                   <div class="bar-track"><div class="bar-fill fill-naive" style="width:100%"></div></div>
-                  <span class="bar-val">26.00 s</span>
+                  <span class="bar-val">23.17 s</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Funnel (OR + AND)</span>
-                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:50.9%"></div></div>
-                  <span class="bar-val cyan">13.24 s (1.96&times;)</span>
+                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:47.7%"></div></div>
+                  <span class="bar-val cyan">11.05 s (2.10&times;)</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Warm SQLite Cache</span>
                   <div class="bar-track"><div class="bar-fill fill-warm" style="width:2%"></div></div>
-                  <span class="bar-val green">58.6 ms wall (444&times;)</span>
+                  <span class="bar-val green">11 ms eng / 58.4 ms wall</span>
                 </div>
               </div>
-              <div class="bench-foot">Blurry frames short-circuit <code>TRUE</code> (0 ONNX); dark frames short-circuit <code>FALSE</code> (0 ONNX)</div>
+              <div class="bench-foot">Blurry shots short-circuit <code>TRUE</code> (0 ONNX); dark shots short-circuit <code>FALSE</code> (0 ONNX)</div>
             </div>
 
             <!-- Scenario 3 -->
             <div class="card bench-card">
               <div class="bench-head">
                 <div>
-                  <h3>Playwright 720p UI Regression</h3>
-                  <div class="bench-sub">120 1280&times;720 PNGs &middot; <code>-dark text:/Error 500/ @top</code></div>
+                  <h3>CCTV / Street Traffic Audit (Spatial)</h3>
+                  <div class="bench-sub">120 street frames &middot; <code>-blur -dark (person near car | person near bus | person near truck)</code></div>
                 </div>
-                <span class="pill pill-ready">-40% OCR Calls</span>
+                <span class="pill pill-ready">-63% YOLO Calls</span>
               </div>
               <div class="bar-group">
                 <div class="bar-row">
-                  <span class="bar-lbl">Naive (120 OCR calls)</span>
+                  <span class="bar-lbl">Naive (YOLOX-S)</span>
                   <div class="bar-track"><div class="bar-fill fill-naive" style="width:100%"></div></div>
-                  <span class="bar-val">27.81 s</span>
+                  <span class="bar-val">9.10 s</span>
                 </div>
                 <div class="bar-row">
-                  <span class="bar-lbl">Funnel (72 OCR calls)</span>
-                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:64.2%"></div></div>
-                  <span class="bar-val cyan">17.86 s (1.56&times;)</span>
+                  <span class="bar-lbl">Funnel (YOLOX-S)</span>
+                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:35.6%"></div></div>
+                  <span class="bar-val cyan">3.24 s (2.81&times;)</span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-lbl">Funnel (YOLOX-Nano)</span>
+                  <div class="bar-track"><div class="bar-fill fill-nano" style="width:8.8%"></div></div>
+                  <span class="bar-val purple">0.80 s (11.36&times;)</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Warm SQLite Cache</span>
                   <div class="bar-track"><div class="bar-fill fill-warm" style="width:2%"></div></div>
-                  <span class="bar-val green">58.2 ms wall (478&times;)</span>
+                  <span class="bar-val green">10 ms eng / 32.1 ms wall</span>
                 </div>
               </div>
-              <div class="bench-foot">48 dark-mode screenshots rejected before OCR; 12 footer alerts excluded by <code>@top</code></div>
+              <div class="bench-foot">72 blurry &amp; dark night frames skipped before YOLO; only 44 daylight frames inferred</div>
             </div>
 
             <!-- Scenario 4 & 5 -->
             <div class="card bench-card">
               <div class="bench-head">
                 <div>
-                  <h3>Spatial Scene &amp; Pure Rust Heuristics</h3>
-                  <div class="bench-sub">111 real CC photos &amp; 1,000 unique-BLAKE3 JPEGs</div>
+                  <h3>Playwright 720p UI &amp; Zero-ONNX Heuristics</h3>
+                  <div class="bench-sub">120 1280&times;720 PNGs &amp; 1,000 unique-BLAKE3 JPEGs</div>
                 </div>
-                <span class="pill pill-info">2,298 img/s Cold</span>
+                <span class="pill pill-info">-40% OCR · 2,298 img/s</span>
               </div>
               <div class="bar-group">
                 <div class="bar-row">
-                  <span class="bar-lbl"><code>cat{2} on sofa -dog</code> (Cold)</span>
-                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:70%"></div></div>
-                  <span class="bar-val">8.06 s (111 CC)</span>
+                  <span class="bar-lbl">UI Naive (120 OCR)</span>
+                  <div class="bar-track"><div class="bar-fill fill-naive" style="width:100%"></div></div>
+                  <span class="bar-val">27.66 s</span>
                 </div>
                 <div class="bar-row">
-                  <span class="bar-lbl"><code>cat{2} on sofa -dog</code> (Warm)</span>
+                  <span class="bar-lbl">UI Funnel (<code>@top</code>)</span>
+                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:64.7%"></div></div>
+                  <span class="bar-val cyan">17.90 s (1.54&times;)</span>
+                </div>
+                <div class="bar-row">
+                  <span class="bar-lbl">UI Warm Cache</span>
                   <div class="bar-track"><div class="bar-fill fill-warm" style="width:2%"></div></div>
-                  <span class="bar-val green">8 ms eng (139&times;)</span>
+                  <span class="bar-val green">10 ms eng (480&times;)</span>
                 </div>
                 <div class="bar-row">
-                  <span class="bar-lbl"><code>-blur -dark red</code> (1K Cold)</span>
-                  <div class="bar-track"><div class="bar-fill fill-nano" style="width:18%"></div></div>
-                  <span class="bar-val cyan">435 ms (2,298/s)</span>
-                </div>
-                <div class="bar-row">
-                  <span class="bar-lbl"><code>-blur -dark red</code> (1K Warm)</span>
-                  <div class="bar-track"><div class="bar-fill fill-warm" style="width:3%"></div></div>
-                  <span class="bar-val green">58.0 ms wall</span>
+                  <span class="bar-lbl">1K JPEGs (<code>-blur -dark red</code>)</span>
+                  <div class="bar-track"><div class="bar-fill fill-nano" style="width:14%"></div></div>
+                  <span class="bar-val purple">435 ms cold (2,298/s)</span>
                 </div>
               </div>
-              <div class="bench-foot">16 exact duplicate CC photos automatically deduplicated via BLAKE3 inside the cold run</div>
+              <div class="bench-foot">48 dark-mode dashboards skipped before OCR; 12 footer alerts excluded by <code>@top</code></div>
             </div>
           </div>
         </div>
@@ -207,38 +212,38 @@
         <!-- PANE 2: Pack Speed Tiers -->
         <div data-bench-pane="tiers" style="display:none">
           <div class="card" style="margin-bottom:18px">
-            <h3 style="margin-bottom:4px">Per-Pack Latency &amp; Throughput (Same 60 Real 640&times;480 Photos, Cold CPU)</h3>
-            <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:18px">Measured with <code>--no-cache</code> on identical images. The 232&times; speed gap from built-in heuristics to OCR is why short-circuiting works so well.</p>
+            <h3 style="margin-bottom:4px">Per-Pack Latency &amp; Throughput (60 Official COCO128 Photos, Cold CPU)</h3>
+            <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:18px">Measured with <code>--no-cache</code> on identical 640&times;480 COCO128 images. The 177&times; speed gap from built-in heuristics to OCR powers short-circuiting.</p>
             <div class="bar-group" style="gap:14px">
               <div class="bar-row">
                 <span class="bar-lbl"><code>core/quality</code> (0 MB)</span>
                 <div class="bar-track"><div class="bar-fill fill-warm" style="width:2%"></div></div>
-                <span class="bar-val green">0.68 ms/img &middot; 1,463 img/s</span>
+                <span class="bar-val green">0.67 ms/img &middot; 1,496 img/s</span>
               </div>
               <div class="bar-row">
                 <span class="bar-lbl"><code>core/color</code> (0 MB)</span>
                 <div class="bar-track"><div class="bar-fill fill-warm" style="width:2.5%"></div></div>
-                <span class="bar-val green">0.98 ms/img &middot; 1,026 img/s</span>
+                <span class="bar-val green">1.03 ms/img &middot; 966 img/s</span>
               </div>
               <div class="bar-row">
                 <span class="bar-lbl"><code>yolo/coco-nano</code> (3.5 MB)</span>
-                <div class="bar-track"><div class="bar-fill fill-nano" style="width:10.7%"></div></div>
-                <span class="bar-val purple">16.85 ms/img &middot; 59.3 img/s</span>
+                <div class="bar-track"><div class="bar-fill fill-nano" style="width:14.7%"></div></div>
+                <span class="bar-val purple">17.46 ms/img &middot; 57.3 img/s</span>
               </div>
               <div class="bar-row">
                 <span class="bar-lbl"><code>yolo/coco-tiny</code> (19.3 MB)</span>
-                <div class="bar-track"><div class="bar-fill fill-nano" style="width:17.5%"></div></div>
-                <span class="bar-val">27.66 ms/img &middot; 36.1 img/s</span>
+                <div class="bar-track"><div class="bar-fill fill-nano" style="width:21.6%"></div></div>
+                <span class="bar-val">25.60 ms/img &middot; 39.1 img/s</span>
               </div>
               <div class="bar-row">
                 <span class="bar-lbl"><code>yolo/coco</code> YOLOX-S (35.4 MB)</span>
-                <div class="bar-track"><div class="bar-fill fill-funnel" style="width:48.5%"></div></div>
-                <span class="bar-val cyan">76.67 ms/img &middot; 13.0 img/s</span>
+                <div class="bar-track"><div class="bar-fill fill-funnel" style="width:67.7%"></div></div>
+                <span class="bar-val cyan">80.14 ms/img &middot; 12.5 img/s</span>
               </div>
               <div class="bar-row">
                 <span class="bar-lbl"><code>ocr/rapid</code> PP-OCRv4 (15.1 MB)</span>
                 <div class="bar-track"><div class="bar-fill fill-warn" style="width:100%"></div></div>
-                <span class="bar-val">158.17 ms/img &middot; 6.3 img/s</span>
+                <span class="bar-val">118.40 ms/img &middot; 8.4 img/s</span>
               </div>
             </div>
           </div>
@@ -251,19 +256,19 @@
                   <th>Role</th>
                   <th>Cost Tier</th>
                   <th>Weight Size</th>
-                  <th>60 Photos (Cold)</th>
+                  <th>60 COCO128 (Cold)</th>
                   <th>ms / Image</th>
                   <th>Throughput</th>
                   <th>Peak RAM</th>
                 </tr>
               </thead>
               <tbody>
-                <tr><td><code>core/quality</code></td><td>classifier</td><td><span class="pill pill-ready">very_low</span></td><td>0 MB</td><td>41.0 ms</td><td><strong>0.68 ms</strong></td><td>1,463.4 img/s</td><td>2.5 MB</td></tr>
-                <tr><td><code>core/color</code></td><td>enricher</td><td><span class="pill pill-ready">very_low</span></td><td>0 MB</td><td>58.5 ms</td><td><strong>0.98 ms</strong></td><td>1,025.6 img/s</td><td>36.5 MB</td></tr>
-                <tr><td><code>yolo/coco-nano</code></td><td>detector</td><td><span class="pill pill-info">low</span></td><td>3.5 MB</td><td>1.01 s</td><td><strong>16.85 ms</strong></td><td>59.3 img/s</td><td>71.8 MB</td></tr>
-                <tr><td><code>yolo/coco-tiny</code></td><td>detector</td><td><span class="pill pill-info">low</span></td><td>19.3 MB</td><td>1.66 s</td><td><strong>27.66 ms</strong></td><td>36.1 img/s</td><td>92.4 MB</td></tr>
-                <tr><td><code>yolo/coco</code></td><td>detector</td><td><span class="pill pill-warn">medium</span></td><td>35.4 MB</td><td>4.60 s</td><td><strong>76.67 ms</strong></td><td>13.0 img/s</td><td>132.4 MB</td></tr>
-                <tr><td><code>ocr/rapid</code></td><td>ocr</td><td><span class="pill pill-warn">medium</span></td><td>15.1 MB</td><td>9.49 s</td><td><strong>158.17 ms</strong></td><td>6.3 img/s</td><td>134.7 MB</td></tr>
+                <tr><td><code>core/quality</code></td><td>classifier</td><td><span class="pill pill-ready">very_low</span></td><td>0 MB</td><td>40.1 ms</td><td><strong>0.67 ms</strong></td><td>1,496.3 img/s</td><td>2.5 MB</td></tr>
+                <tr><td><code>core/color</code></td><td>enricher</td><td><span class="pill pill-ready">very_low</span></td><td>0 MB</td><td>62.1 ms</td><td><strong>1.03 ms</strong></td><td>966.2 img/s</td><td>2.5 MB</td></tr>
+                <tr><td><code>yolo/coco-nano</code></td><td>detector</td><td><span class="pill pill-info">low</span></td><td>3.5 MB</td><td>1.05 s</td><td><strong>17.46 ms</strong></td><td>57.3 img/s</td><td>72.1 MB</td></tr>
+                <tr><td><code>yolo/coco-tiny</code></td><td>detector</td><td><span class="pill pill-info">low</span></td><td>19.3 MB</td><td>1.54 s</td><td><strong>25.60 ms</strong></td><td>39.1 img/s</td><td>93.2 MB</td></tr>
+                <tr><td><code>yolo/coco</code></td><td>detector</td><td><span class="pill pill-warn">medium</span></td><td>35.4 MB</td><td>4.81 s</td><td><strong>80.14 ms</strong></td><td>12.5 img/s</td><td>133.5 MB</td></tr>
+                <tr><td><code>ocr/rapid</code></td><td>ocr</td><td><span class="pill pill-warn">medium</span></td><td>15.1 MB</td><td>7.10 s</td><td><strong>118.40 ms</strong></td><td>8.4 img/s</td><td>135.7 MB</td></tr>
               </tbody>
             </table>
           </div>
@@ -313,17 +318,17 @@
           <div class="grid-2">
             <div class="card">
               <span class="pill pill-ready" style="margin-bottom:10px">cache_conf_floor = 0.15</span>
-              <h3>Interactive Threshold Retuning (0 ONNX Calls)</h3>
-              <p style="margin-bottom:14px">111 real CC photos cached once with YOLOX-S. Changing confidence thresholds, quantifiers, or boolean logic hits <strong>100.0% cache</strong>.</p>
+              <h3>COCO128 Retuning &amp; Exploration (0 ONNX Calls)</h3>
+              <p style="margin-bottom:14px">128 unedited official COCO128 photos cached once with YOLOX-S (10.43 s cold). Changing thresholds, counts, or boolean queries hits <strong>100.0% cache</strong>.</p>
               <div class="table-wrap">
                 <table>
                   <thead><tr><th>Query</th><th>Matched</th><th>Cache Hit</th><th>Engine</th></tr></thead>
                   <tbody>
-                    <tr><td><code>cat~0.8</code></td><td>56 / 111</td><td><span class="pill pill-ready">100%</span></td><td><strong>7 ms</strong></td></tr>
-                    <tr><td><code>cat~0.5</code></td><td>83 / 111</td><td><span class="pill pill-ready">100%</span></td><td><strong>9 ms</strong></td></tr>
-                    <tr><td><code>cat~0.25</code></td><td>89 / 111</td><td><span class="pill pill-ready">100%</span></td><td><strong>10 ms</strong></td></tr>
-                    <tr><td><code>cat{2} on sofa -dog</code></td><td>5 / 111</td><td><span class="pill pill-ready">100%</span></td><td><strong>8 ms</strong></td></tr>
-                    <tr><td><code>dog | cat{2}</code></td><td>35 / 111</td><td><span class="pill pill-ready">100%</span></td><td><strong>8 ms</strong></td></tr>
+                    <tr><td><code>person~0.8</code></td><td>46 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>9 ms</strong></td></tr>
+                    <tr><td><code>person~0.5</code></td><td>58 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>11 ms</strong></td></tr>
+                    <tr><td><code>person~0.25</code></td><td>60 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>10 ms</strong></td></tr>
+                    <tr><td><code>person{2} -car</code></td><td>8 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>9 ms</strong></td></tr>
+                    <tr><td><code>car | bus | truck</code></td><td>13 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>11 ms</strong></td></tr>
                   </tbody>
                 </table>
               </div>
@@ -365,12 +370,12 @@
               <h3>Reproduce on Your Hardware</h3>
               <p style="font-size:0.85rem;color:var(--text-muted)">Run the exact same commands on your own image folder and compare CPU vs DirectML / CUDA / CoreML.</p>
             </div>
-            <button class="btn btn-sm" type="button" data-copy="picgrep install @bundle/starter && picgrep doctor && picgrep -r -c --explain &quot;-blur dog text:/INV-\d+/&quot; ./photos">Copy Commands</button>
+            <button class="btn btn-sm" type="button" data-copy="picgrep install @bundle/starter && picgrep doctor && picgrep -r -c --explain &quot;-blur person text:/INV-\d+/&quot; ./photos">Copy Commands</button>
           </div>
           <div class="code-box">picgrep install @bundle/starter &amp;&amp; picgrep doctor
 picgrep cache clear
-picgrep -r -c --explain "-blur dog text:/INV-\d+/" ./photos   # Cold Funnel
-picgrep -r -c --explain "-blur dog text:/INV-\d+/" ./photos   # Warm SQLite WAL Cache</div>
+picgrep -r -c --explain "-blur person text:/INV-\d+/" ./photos   # Cold Funnel
+picgrep -r -c --explain "-blur person text:/INV-\d+/" ./photos   # Warm SQLite WAL Cache</div>
         </div>
       </div>
     </section>

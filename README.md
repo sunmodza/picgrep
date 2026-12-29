@@ -75,29 +75,29 @@ picgrep doctor
 
 ## Real Benchmarks
 
-Measured on **Intel Core Ultra 7 270K Plus** (Windows `onnxruntime.dll` v1.17 **CPU-only EP**, `picgrep v0.1.0 --release`) using **real pretrained weights** (`Megvii YOLOX-Nano / Tiny / S`, `RapidOCR PP-OCRv4`). Explore all 6 interactive suites on **[sunmodza.github.io/picgrep/benchmarks.html](https://sunmodza.github.io/picgrep/benchmarks.html)** or read the full methodology in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
+Measured on **Intel Core Ultra 7 270K Plus** (Windows `onnxruntime.dll` v1.17 **CPU-only EP**, `picgrep v0.1.0 --release`) using **real pretrained weights** (`Megvii YOLOX-Nano / Tiny / S`, `RapidOCR PP-OCRv4`) on official **COCO128** photos & 720p UI screenshots. Explore all 6 interactive suites on **[sunmodza.github.io/picgrep/benchmarks.html](https://sunmodza.github.io/picgrep/benchmarks.html)** or read **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
 
 <p align="center">
-  <img src="docs/assets/benchmarks.svg" alt="picgrep Real Pretrained ONNX and 5,000-Image SQLite WAL Cache Benchmarks" width="920" />
+  <img src="docs/assets/benchmarks.svg" alt="picgrep Real Pretrained ONNX and 5,000-Image SQLite WAL Cache Benchmarks on COCO128" width="920" />
 </p>
 
 ### 1. End-to-End Real Pretrained Scenarios
 
-| Scenario & Query | Naive (No Short-Circuit) | Funnel Cold (YOLOX-S) | Funnel Cold (YOLOX-Nano) | Warm Cache (2nd Run) | Skipped Model Calls |
-|------------------|--------------------------|-----------------------|--------------------------|----------------------|---------------------|
-| **QA / Invoice** (120 photos)<br>`-blur dog text:/INV-\d+/` | `26.10 s` | **`14.07 s`** (`1.86×`) | **`5.97 s`** (**`4.37×`**) | **`14 ms`** eng (`445×` wall) | **-50% YOLO · -75% OCR** |
-| **E-Commerce Dual `OR+AND`** (120 photos)<br>`blur \| (-dark cat text:/SALE-2026/)` | `26.00 s` | **`13.24 s`** (`1.96×`) | — | **`58.6 ms`** wall (`444×`) | **-62.5% YOLO · -71.7% OCR** |
-| **Playwright 720p UI** (120 PNGs)<br>`-dark text:/Error 500/ @top` | `27.81 s` | **`17.86 s`** (`1.56×`) | — | **`58.2 ms`** wall (`478×`) | **-40.0% OCR** |
-| **Spatial Scene** (111 real CC photos)<br>`cat{2} on sofa -dog` | `8.06 s` | **`8.06 s`** (16 dupes deduped) | — | **`8 ms`** eng (`139×` wall) | **0 ONNX calls** on retune (`~0.8→~0.25`) |
+| Domain & Query | Naive (No Short-Circuit) | Funnel Cold (YOLOX-S) | Funnel Cold (YOLOX-Nano) | Warm Cache (2nd Run) | Skipped Model Calls |
+|----------------|--------------------------|-----------------------|--------------------------|----------------------|---------------------|
+| **Receipt / Invoice QA** (120 photos)<br>`-blur person text:/INV-\d+/` | `23.35 s` | **`13.51 s`** (`1.73×`) | **`5.18 s`** (**`4.51×`**) | **`13 ms`** eng (`407×` wall) | **-50% YOLO · -75% OCR** |
+| **E-Commerce Catalog `OR+AND`** (120 photos)<br>`blur \| (-dark (bottle \| cup) text:/SALE-2026/)` | `23.17 s` | **`11.05 s`** (**`2.10×`**) | — | **`11 ms`** eng (`397×` wall) | **-80% YOLO · -62% OCR** |
+| **CCTV / Street Traffic** (120 frames)<br>`-blur -dark (person near car \| person near bus \| person near truck)` | `9.10 s` | **`3.24 s`** (**`2.81×`**) | **`0.80 s`** (**`11.36×`**) | **`10 ms`** eng (`283×` wall) | **-63% YOLO** (72 blur/night skipped) |
+| **Playwright 720p UI** (120 PNGs)<br>`-dark text:/Error 500/ @top` | `27.66 s` | **`17.90 s`** (`1.54×`) | — | **`10 ms`** eng (`480×` wall) | **-40% OCR** |
 | **Pure Rust Heuristics** (1,000 JPEGs)<br>`-blur -dark red` | `435 ms` (`2,298 img/s`) | **`435 ms`** (`42.1 MB` RAM) | — | **`58.0 ms`** wall (`7.5×`) | Zero ONNX (SIMD decode + HSV) |
 
 ### 2. Per-Pack Speed Tiers & 5,000-Image Cache Scaling
 
 | Metric | Measured Result |
 |--------|-----------------|
-| **Pack Latency (60 real 640×480 photos, cold CPU)** | `core/quality` **`0.68 ms`** (`1,463 img/s`) · `core/color` **`0.98 ms`** · `YOLOX-Nano` **`16.85 ms`** (`59 img/s`) · `YOLOX-Tiny` **`27.66 ms`** · `YOLOX-S` **`76.67 ms`** · `RapidOCR` **`158.2 ms`** |
+| **Pack Latency (60 official COCO128 photos, cold CPU)** | `core/quality` **`0.67 ms`** (`1,496 img/s`) · `core/color` **`1.03 ms`** · `YOLOX-Nano` **`17.46 ms`** (`57 img/s`) · `YOLOX-Tiny` **`25.60 ms`** · `YOLOX-S` **`80.14 ms`** · `RapidOCR` **`118.4 ms`** |
 | **SQLite WAL Cache Scaling (5,000 unique-BLAKE3 JPEGs)** | Cold Rust **`1.28 s`** (`3,912 img/s`, `53.3 MB` RAM) → Warm **`174 ms`** engine / **`213.5 ms`** wall (**`28,736 img/s`**, flat **`18.1 MB`** peak RAM) |
-| **Interactive Threshold Retuning (`~0.8 → ~0.5 → ~0.25`)** | **`7–10 ms`** engine (`100.0%` cache hit rate, **0 ONNX calls** via `cache_conf_floor = 0.15`) |
+| **COCO128 Retuning (`person~0.8 → ~0.25`, `car \| bus \| truck`)** | **`9–11 ms`** engine (`100.0%` cache hit rate, **0 ONNX calls** via `cache_conf_floor = 0.15`) |
 | **CLI Output Modes (1,000 cached JPEGs)** | `--limit 5` **`27.3 ms`** · `-c` **`89.0 ms`** · `--jsonl` **`89.1 ms`** (+0.1 ms) · `--contact-sheet` (12 tiles) **`89.7 ms`** |
 | **Corrupt-File Resilience (1,000 valid + 20 corrupt JPEGs)** | **`387 ms`** cold · `20 corrupt skipped` · **0 crashes** · exit code `0` |
 

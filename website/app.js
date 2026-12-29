@@ -15,7 +15,7 @@
     packCommercialOnly: false,
     packSort: "recommended",
     installed: new Set(["core/quality", "core/color"]),
-    planQuery: '-blur dog text:/INV-\\d+/ near forklift'
+    planQuery: '-blur person text:/INV-\\d+/ near forklift'
   };
 
   function esc(str) {

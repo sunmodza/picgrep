@@ -173,25 +173,25 @@
                 </thead>
                 <tbody>
                   <tr>
-                    <td>Naive (YOLOX-S + OCR, 120 imgs)</td>
-                    <td><code>26.10 s</code></td>
+                    <td>Receipt QA Naive (YOLOX-S + OCR)</td>
+                    <td><code>23.35 s</code></td>
                     <td>0% skipped</td>
                     <td>1.0&times;</td>
                   </tr>
                   <tr>
-                    <td><strong>Funnel + YOLOX-Nano (Cold)</strong></td>
-                    <td><strong><code>5.97 s</code></strong></td>
+                    <td><strong>Receipt QA Funnel + YOLOX-Nano</strong></td>
+                    <td><strong><code>5.18 s</code></strong></td>
                     <td><span class="pill pill-ready">-50% YOLO / -75% OCR</span></td>
-                    <td><strong>4.37&times;</strong></td>
+                    <td><strong>4.51&times;</strong></td>
                   </tr>
                   <tr>
-                    <td><strong>Warm SQLite Cache (120 imgs)</strong></td>
-                    <td><strong><code>14 ms</code></strong></td>
-                    <td><span class="pill pill-ready">100% cache hit</span></td>
-                    <td><strong>445&times;</strong></td>
+                    <td><strong>CCTV Traffic Funnel + YOLOX-Nano</strong></td>
+                    <td><strong><code>0.80 s</code></strong></td>
+                    <td><span class="pill pill-ready">-63% YOLO (120 frames)</span></td>
+                    <td><strong>11.36&times;</strong></td>
                   </tr>
                   <tr>
-                    <td><strong>5,000 Unique JPEGs (Warm)</strong></td>
+                    <td><strong>5,000 Unique JPEGs (Warm Cache)</strong></td>
                     <td><strong><code>174 ms</code></strong></td>
                     <td><span class="pill pill-info">28,736 img/s · 18.1 MB</span></td>
                     <td>Flat RAM</td>
