@@ -72,14 +72,14 @@ Every milestone below has concrete deliverables and automated verification gates
 - [x] End-to-end CLI binary tests (`assert_cmd` / `std::process::Command`) verifying exit codes, streaming output, stdin piping, JSON/JSONL schema, `-v`, `-c`, `-l`, `--limit`, `--explain`, `--contact-sheet`.
 
 ## Milestone 8: Manifest-Driven Interactive TUI (`picgrep-tui`)
-- [ ] Implement context-aware autocomplete engine derived directly from installed manifests:
+- [x] Implement context-aware autocomplete engine derived directly from installed manifests:
   - Vocabulary suggestions with `[package · role · cost]` badges (FR-3.2)
   - `@` region anchor suggestions
   - Spatial relation suggestions after detector nouns
   - `[open-vocab · slower]` indicator for out-of-vocab terms when an open-vocab model is installed
   - Alias hints (`couch -> sofa`) and collision warnings
-- [ ] Build `ratatui` + `crossterm` interactive UI (`picgrep -i`) with query input bar, live autocomplete dropdown, static scope diagnostic banner, and real-time match counter + scrollable matched file list (FR-3.1).
-- [ ] Unit tests for the autocomplete state machine and TUI rendering via `ratatui::backend::TestBackend`.
+- [x] Build `ratatui` + `crossterm` interactive UI (`picgrep -i`) with query input bar, live autocomplete dropdown, static scope diagnostic banner, and real-time match counter + scrollable matched file list (FR-3.1).
+- [x] Unit tests for the autocomplete state machine and TUI rendering via `ratatui::backend::TestBackend`.
 
 ## Milestone 9: AI Agent MCP Server (`picgrep-mcp`)
 - [ ] Implement MCP JSON-RPC 2.0 stdio server (`picgrep mcp`) supporting `initialize`, `tools/list`, `tools/call` (FR-5.5).

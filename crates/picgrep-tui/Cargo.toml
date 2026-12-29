@@ -7,6 +7,7 @@ description = "Manifest-driven interactive TUI with context-aware autocomplete f
 
 [dependencies]
 crossterm.workspace = true
+picgrep-cache.workspace = true
 picgrep-core.workspace = true
 picgrep-dsl.workspace = true
 picgrep-engine.workspace = true

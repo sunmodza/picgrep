@@ -6,6 +6,7 @@ license.workspace = true
 description = "Model Context Protocol (MCP) stdio server for AI coding agents"
 
 [dependencies]
+picgrep-cache.workspace = true
 picgrep-core.workspace = true
 picgrep-dsl.workspace = true
 picgrep-engine.workspace = true

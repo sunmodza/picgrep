@@ -1286,6 +1286,7 @@ dependencies = [
 name = "picgrep-mcp"
 version = "0.1.0"
 dependencies = [
+ "picgrep-cache",
  "picgrep-core",
  "picgrep-dsl",
  "picgrep-engine",
@@ -1333,6 +1334,7 @@ name = "picgrep-tui"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "picgrep-cache",
  "picgrep-core",
  "picgrep-dsl",
  "picgrep-engine",
