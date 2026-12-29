@@ -4,36 +4,32 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>picgrep — ripgrep for images | Vision Grep CLI in Rust</title>
-  <meta name="description" content="picgrep is ripgrep for images: a fast, pluggable Rust CLI to search local images with exact object counts (cat{2}), spatial queries (on, left-of), OCR regex, zero-code ONNX packs, SQLite WAL caching, and hybrid vLLM/MCP pre-filtering." />
-  <meta name="keywords" content="picgrep, vision grep, image search cli, rust cli, ripgrep for images, yolo cli, onnx runtime, rapidocr, ocr grep, rclip alternative, mcp vision tool, vllm pre-filter, dataset curation, playwright screenshot testing" />
+  <meta name="description" content="picgrep is ripgrep for images: a fast, pluggable Rust CLI to search local images with exact counts (cat{2}), spatial queries (on, left-of), OCR regex, 22 zero-code ONNX packs, SQLite WAL caching, and hybrid vLLM/MCP pre-filtering." />
+  <meta name="keywords" content="picgrep, vision grep, image search cli, rust cli, ripgrep for images, yolo cli, onnx runtime, rapidocr, ocr grep, rclip alternative, mcp vision tool, vllm pre-filter, dataset curation" />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="https://sunmodza.github.io/picgrep/" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
 
-  <!-- OpenGraph / Facebook / Discord / LinkedIn -->
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://sunmodza.github.io/picgrep/" />
   <meta property="og:site_name" content="picgrep" />
   <meta property="og:title" content="picgrep — ripgrep for images (Rust Vision Grep CLI)" />
-  <meta property="og:description" content="Exact object counts (cat{2} on sofa -dog), spatial relations, OCR regex, zero-code ONNX packs, 35ms warm SQLite cache, and hybrid vLLM/MCP pre-filtering." />
+  <meta property="og:description" content="Exact object counts (cat{2} on sofa -dog), spatial relations, OCR regex, 22 zero-code ONNX packs, 35ms warm cache & hybrid vLLM/MCP pre-filtering." />
   <meta property="og:image" content="https://sunmodza.github.io/picgrep/assets/og-card.jpg" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
 
-  <!-- Twitter / X -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:url" content="https://sunmodza.github.io/picgrep/" />
   <meta name="twitter:title" content="picgrep — ripgrep for images (Rust Vision Grep CLI)" />
-  <meta name="twitter:description" content="Exact counts, spatial relations, OCR regex, zero-code ONNX packs & hybrid vLLM pre-filtering in a single Rust binary." />
+  <meta name="twitter:description" content="Exact counts, spatial relations, OCR regex, 22 ONNX packs & vLLM pre-filtering in a single Rust binary." />
   <meta name="twitter:image" content="https://sunmodza.github.io/picgrep/assets/og-card.jpg" />
 
-  <!-- Structured Data (JSON-LD) for Google Rich Results -->
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "picgrep",
-    "headline": "ripgrep for images — Fast Vision Grep CLI in Rust",
+    "headline": "ripgrep for images — Vision Grep CLI in Rust",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Windows, macOS, Linux",
     "softwareVersion": "0.1.0",
@@ -42,528 +38,185 @@
     "codeRepository": "https://github.com/sunmodza/picgrep",
     "downloadUrl": "https://github.com/sunmodza/picgrep/releases",
     "image": "https://sunmodza.github.io/picgrep/assets/og-card.jpg",
-    "offers": {
-      "@type": "Offer",
-      "price": "0",
-      "priceCurrency": "USD"
-    },
-    "featureList": [
-      "Scene Query DSL with exact quantifiers and strict negation",
-      "Normalized bounding-box spatial relations (on, left-of, near, above, below) and 9 frame anchors",
-      "Zero-code Tier-1 ONNX Runtime model packs (Megvii YOLOX-S, RapidOCR PP-OCRv4)",
-      "3-valued cost-based short-circuiting and SQLite WAL version-pinned cache",
-      "picgrep plan advisor for pack discovery and hybrid vLLM handoff",
-      "Native MCP JSON-RPC 2.0 stdio server for Claude Code, Gemini CLI, and Codex"
-    ]
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
   }
   </script>
-
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="container topbar-inner">
-      <a href="#top" class="brand">
+      <a href="index.html" class="brand">
         <span class="brand-badge">pg</span>
         <span>picgrep</span>
-        <span class="brand-ver">v0.1.0 · Rust · MIT</span>
+        <span class="brand-ver">v0.1.0 · MIT</span>
       </a>
       <nav class="nav">
-        <a href="#packs" class="nav-cta">Pack Hub</a>
-        <a href="#contribute">Submit a Pack</a>
-        <a href="#planner">Query Planner</a>
-        <a href="#why">Why picgrep</a>
-        <a href="#benchmarks">Benchmarks</a>
+        <a href="index.html" class="active">Overview</a>
+        <a href="packs.html">Packs (22)</a>
+        <a href="planner.html">Query Planner</a>
+        <a href="submit.html">Submit Pack</a>
         <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener">GitHub ★</a>
       </nav>
     </div>
   </header>
 
-  <main id="top">
-    <!-- Hero -->
+  <main>
+    <!-- Clean, Focused Hero -->
     <section class="hero">
       <div class="container hero-grid">
         <div>
-          <div class="eyebrow">ripgrep for images · Single Rust Binary · Zero Python</div>
+          <div class="eyebrow">ripgrep for images · Single Rust Binary</div>
           <h1>
             Vision <span class="gradient-text">Grep</span><br />
             for Local Images &amp; AI Agents.
           </h1>
           <p class="hero-sub">
-            Exact counts (<code>cat{2}</code>), spatial relations (<code>on</code>, <code>left-of</code>), OCR regex,
-            zero-code ONNX packs, and <code>picgrep plan</code> to know exactly when you need <strong>vLLM</strong>.
+            Search image folders with exact counts (<code>cat{2}</code>), spatial queries (<code>on</code>, <code>left-of</code>),
+            OCR regex, and 22 zero-code ONNX packs.
           </p>
 
-          <!-- 1-Line OS Install Tabs -->
-          <div style="margin-bottom:18px">
-            <div class="tabs" style="margin-bottom:8px">
-              <button class="tab active" data-install-os="unix">macOS / Linux</button>
-              <button class="tab" data-install-os="windows">Windows</button>
-              <button class="tab" data-install-os="cargo">Cargo</button>
-              <button class="tab" data-install-os="packs">+ Models</button>
+          <div class="install-box">
+            <div class="install-tabs">
+              <button class="install-tab active" type="button" data-install-os="unix">macOS / Linux</button>
+              <button class="install-tab" type="button" data-install-os="windows">Windows</button>
+              <button class="install-tab" type="button" data-install-os="cargo">Cargo</button>
+              <button class="install-tab" type="button" data-install-os="packs">+ Models</button>
             </div>
-            <div class="install-bar">
+            <div class="install-cmd-row">
               <span style="overflow-x:auto"><span class="prompt">$</span><span id="hero-install-cmd">curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh</span></span>
-              <button class="btn btn-sm btn-primary" id="hero-install-copy" data-copy="curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh">Copy</button>
+              <button class="btn btn-sm btn-primary" type="button" id="hero-install-copy" data-copy="curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh">Copy</button>
             </div>
           </div>
 
-          <div class="hero-actions" style="margin-bottom:0">
-            <a href="#planner" class="btn btn-primary">Try Query Planner</a>
-            <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener" class="btn">Star on GitHub</a>
-            <a href="https://github.com/sunmodza/picgrep/releases" target="_blank" rel="noopener" class="btn">Releases</a>
+          <div class="hero-links">
+            <a href="packs.html">Browse 22 Packs &rarr;</a>
+            <a href="planner.html" style="color:var(--text-muted)">Try Query Planner &rarr;</a>
+            <a href="https://github.com/sunmodza/picgrep/releases" target="_blank" rel="noopener" style="color:var(--text-dim)">Releases</a>
           </div>
         </div>
 
         <div class="showcase-card">
-          <div class="term-head">
-            <div class="dots"><span></span><span></span><span></span></div>
-            <span>Real Output · Megvii YOLOX-S</span>
-          </div>
           <div class="sheet-preview">
-            <img src="assets/demo_contact_sheet.jpg" alt="Real picgrep results for cat{2} on sofa -dog showing 3 matches and 3 filtered-out photos" />
+            <img src="assets/demo_contact_sheet.jpg" alt="Real picgrep output for cat{2} on sofa -dog showing 3 matches and 3 filtered-out photos" />
             <div class="sheet-caption">
-              <span><strong>Real <code>cat{2} on sofa -dog</code></strong> · 3 matched, 3 filtered out</span>
-              <span>Megvii YOLOX-S boxes</span>
+              <span><strong>Real <code>cat{2} on sofa -dog</code></strong> · Megvii YOLOX-S</span>
+              <span>3 matched · 3 filtered out</span>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Why picgrep Comparison -->
-    <section class="block" id="why">
+    <!-- 3 Crisp Pillars (Zero Bloat) -->
+    <section class="block">
       <div class="container">
-        <div class="section-head">
-          <div>
-            <h2>Why <code>picgrep</code>?</h2>
-            <p>Built for ML engineers, QA/CI pipelines, and AI coding agents who need exact, repeatable image filtering without paying VLM tokens on every frame.</p>
+        <div class="grid-3">
+          <div class="card">
+            <span class="pill pill-ready" style="margin-bottom:10px">Scene Query DSL</span>
+            <h3>Exact Counts, Spatial &amp; OCR</h3>
+            <p>Count <code>cat{2}</code>, enforce strict negation <code>-dog</code>, join spatial boxes (<code>left-of</code>, <code>on</code>, <code>@top-right</code>), and match <code>text:/INV-\d+/</code>.</p>
           </div>
-        </div>
-
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Capability</th>
-                <th><code>picgrep</code></th>
-                <th>CLIP Tools (<code>rclip</code>)</th>
-                <th>Raw VLM / <code>vLLM</code></th>
-                <th>Dataset UIs (<code>FiftyOne</code>)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Exact counts (<code>cat{2}</code>)</strong></td>
-                <td><span class="pill pill-ready">Exact counts</span></td>
-                <td style="color:var(--text-dim)">No</td>
-                <td style="color:var(--amber)">Unreliable</td>
-                <td style="color:var(--text-muted)">Python script</td>
-              </tr>
-              <tr>
-                <td><strong>Spatial queries (<code>on</code>, <code>left-of</code>, <code>@top</code>)</strong></td>
-                <td><span class="pill pill-ready">Normalized boxes</span></td>
-                <td style="color:var(--text-dim)">No</td>
-                <td style="color:var(--amber)">Slow / costly</td>
-                <td style="color:var(--text-muted)">Python script</td>
-              </tr>
-              <tr>
-                <td><strong>Strict negation (<code>-dog</code>)</strong></td>
-                <td><span class="pill pill-ready">Guaranteed 0</span></td>
-                <td style="color:var(--text-dim)">Weak</td>
-                <td style="color:var(--amber)">Costly</td>
-                <td style="color:var(--text-muted)">Python script</td>
-              </tr>
-              <tr>
-                <td><strong>OCR regex (<code>text:/INV-\d+/</code>)</strong></td>
-                <td><span class="pill pill-ready">RapidOCR PP-OCRv4</span></td>
-                <td style="color:var(--text-dim)">No</td>
-                <td style="color:var(--amber)">Slow / costly</td>
-                <td style="color:var(--text-muted)">Plugin</td>
-              </tr>
-              <tr>
-                <td><strong>Custom <code>.onnx</code> models (Zero Python)</strong></td>
-                <td><span class="pill pill-ready">manifest.yaml</span></td>
-                <td style="color:var(--text-dim)">No</td>
-                <td style="color:var(--text-dim)">No</td>
-                <td style="color:var(--text-muted)">Python SDK</td>
-              </tr>
-              <tr>
-                <td><strong>Unix pipes, CI exit codes (<code>0/1/2</code>), MCP</strong></td>
-                <td><span class="pill pill-info">Single Binary · 35ms Warm</span></td>
-                <td style="color:var(--text-muted)">Partial</td>
-                <td style="color:var(--text-muted)">API glue</td>
-                <td style="color:var(--text-dim)">Web server</td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="card">
+            <span class="pill pill-info" style="margin-bottom:10px">22 Packs · 8 Bundles</span>
+            <h3>Zero-Code ONNX Registry</h3>
+            <p>Install SHA-256 verified models in one command (<code>YOLOX</code>, <code>RapidOCR</code>, <code>Face</code>, <code>ANPR</code>, <code>DocLayout</code>, <code>NSFW</code>, <code>AI-Detect</code>) or drop your own <code>.onnx</code>.</p>
+          </div>
+          <div class="card">
+            <span class="pill pill-vlm" style="margin-bottom:10px">MCP &amp; vLLM Ready</span>
+            <h3>10x–50x Fewer VLM Tokens</h3>
+            <p>Run <code>picgrep plan</code> to see which terms run locally vs need <strong>vLLM</strong>, then pipe surviving frames as one labeled Contact Sheet.</p>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- Visual Architecture & Short-Circuit Funnel -->
-    <section class="block" id="architecture">
+    <!-- Compact Visual Pipeline + Real Benchmarks -->
+    <section class="block">
       <div class="container">
         <div class="section-head">
           <div>
-            <h2>3-Valued Short-Circuit Funnel</h2>
-            <p>Cheapest models run first. Unmatched images drop out immediately before ONNX or vLLM ever execute.</p>
+            <h2>Short-Circuit Funnel &amp; Real Benchmarks</h2>
+            <p>Measured on 120 real photos with Megvii YOLOX-S + RapidOCR PP-OCRv4 (Intel Core Ultra 7 270K Plus, CPU).</p>
+          </div>
+          <div class="tabs">
+            <button class="tab active" type="button" data-diagram-tab="funnel">Short-Circuit Funnel</button>
+            <button class="tab" type="button" data-diagram-tab="arch">Architecture</button>
           </div>
         </div>
-        <div class="plan-grid">
+
+        <div class="grid-2" style="align-items:center">
           <div class="showcase-card">
-            <div class="sheet-preview">
+            <div class="sheet-preview" data-diagram-pane="funnel">
               <img src="assets/funnel_shortcircuit.gif" alt="Animated short-circuit funnel skipping 50% YOLO and 75% OCR calls" loading="lazy" />
             </div>
-          </div>
-          <div class="showcase-card">
-            <div class="sheet-preview">
+            <div class="sheet-preview" data-diagram-pane="arch" style="display:none">
               <img src="assets/architecture.svg" alt="picgrep pipeline and hybrid vLLM architecture diagram" loading="lazy" />
             </div>
           </div>
-        </div>
-      </div>
-    </section>
 
-    <!-- Interactive `picgrep plan` Studio -->
-    <section class="block" id="planner">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <h2>Interactive <code>picgrep plan</code> Studio</h2>
-            <p>Check which packs are required, copy the exact install command, and see which terms need <strong>vLLM</strong>.</p>
-          </div>
-        </div>
-
-        <div class="planner-shell">
-          <div class="presets">
-            <span style="font-size:0.78rem;color:var(--text-dim);align-self:center;margin-right:4px">Presets:</span>
-            <button class="preset-chip" data-plan='-blur dog text:/INV-\d+/ near forklift'>Hybrid vLLM: dog + INV + forklift</button>
-            <button class="preset-chip" data-plan="-blur red mug~0.8 left-of laptop @center">Spatial + Color: red mug left-of laptop</button>
-            <button class="preset-chip" data-plan='cat{2} on sofa -dog text:/INV-\d+/ @top-right'>Exact Count + OCR</button>
-            <button class="preset-chip" data-plan="-blur smiling:person near mug">Hybrid vLLM: smiling:person</button>
-            <button class="preset-chip" data-plan="orange">Collision: orange</button>
-            <button class="preset-chip" data-plan="blur on sofa">Role check: blur on sofa</button>
-          </div>
-
-          <div class="controls-row" style="margin-bottom:0">
-            <input id="planner-input" class="input input-mono" type="text" placeholder='Type any query, e.g. -blur dog text:/INV-\d+/ near forklift' />
-          </div>
-
-          <div id="installed-toggles" class="installed-toggles"></div>
-          <div id="planner-output"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Use-Case Finder -->
-    <section class="block" id="usecases">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <h2>Use-Case Finder</h2>
-            <p>Search by workflow to see whether <strong>picgrep</strong> solves it locally with ONNX packs or pairs with <strong>vLLM</strong>.</p>
-          </div>
-        </div>
-
-        <div class="controls-row">
-          <input id="usecase-search" class="input" type="search" placeholder="Filter use cases: playwright, invoice, helmet, defect, ecommerce, custom onnx..." />
-          <div class="tabs">
-            <button class="tab active" data-uc-filter="all">All</button>
-            <button class="tab" data-uc-filter="deterministic">Local Packs Only</button>
-            <button class="tab" data-uc-filter="hybrid">Hybrid + vLLM</button>
-            <button class="tab" data-uc-filter="custom">Custom ONNX</button>
-          </div>
-        </div>
-
-        <div id="usecase-grid" class="usecase-grid"></div>
-      </div>
-    </section>
-
-    <!-- Pack Hub (Flagship Registry Experience) -->
-    <section class="block" id="packs">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <h2>Pack Hub &amp; Model Registry</h2>
-            <p>Browse SHA-256 verified ONNX packs, 80+ COCO classes, and aliases. Click any class chip to test it in the planner, or inspect its full <code>manifest.yaml</code>.</p>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <a href="#contribute" class="btn btn-primary btn-sm">+ Submit a Pack (30s)</a>
-            <a href="https://github.com/sunmodza/picgrep/issues/new?template=pack-submission.yml" target="_blank" rel="noopener" class="btn btn-sm">Request a Pack</a>
-          </div>
-        </div>
-
-        <div id="registry-stats" class="registry-stats"></div>
-
-        <h3 style="margin:0 0 10px;font-size:0.9rem;color:var(--text-muted);font-family:var(--mono)">OFFICIAL BUNDLES</h3>
-        <div id="bundle-grid" class="bundle-grid"></div>
-
-        <div class="controls-row">
-          <input id="pack-search" class="input" type="search" placeholder="Search packs, classes, tags, aliases, licenses (e.g. dog, laptop, mug, blur, ocr, apache, vllm)..." />
-          <div class="tabs">
-            <button class="tab active" data-pack-role="all">All</button>
-            <button class="tab" data-pack-role="detector">detector</button>
-            <button class="tab" data-pack-role="ocr">ocr</button>
-            <button class="tab" data-pack-role="classifier">classifier</button>
-            <button class="tab" data-pack-role="enricher">enricher</button>
-            <button class="tab" data-pack-role="open_vocab">open_vocab</button>
-            <button class="tab" data-pack-role="vlm">vLLM</button>
-          </div>
-        </div>
-
-        <div class="filter-extras">
-          <label class="toggle-label">
-            <input type="checkbox" id="pack-commercial-only" />
-            <span>--commercial-only</span>
-          </label>
-          <select id="pack-sort" class="select" aria-label="Sort packs">
-            <option value="recommended">Sort: Recommended</option>
-            <option value="fastest">Sort: Fastest (ms/img)</option>
-            <option value="smallest">Sort: Smallest download</option>
-            <option value="vocab">Sort: Most classes/tags</option>
-          </select>
-          <span id="pack-count-label" style="font-family:var(--mono);font-size:0.78rem;color:var(--text-dim);margin-left:auto"></span>
-        </div>
-
-        <div id="pack-grid" class="pack-grid"></div>
-      </div>
-    </section>
-
-    <!-- Community Pack Builder (Zero-Friction PR Submission) -->
-    <section class="block" id="contribute">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <h2>Submit a Pack in 30 Seconds</h2>
-            <p>Zero Rust or Python code needed for Tier-1 ONNX packs. Fill the manifest below, validate live, and open a pre-filled GitHub PR — CI validates every submission automatically.</p>
-          </div>
-          <a href="https://github.com/sunmodza/picgrep/blob/main/registry/CONTRIBUTING.md" target="_blank" rel="noopener" class="btn btn-sm">Registry Guide &rarr;</a>
-        </div>
-
-        <div class="planner-shell">
-          <div class="presets">
-            <span style="font-size:0.78rem;color:var(--text-dim);align-self:center;margin-right:4px">Templates:</span>
-            <button class="preset-chip" type="button" data-builder-preset="yolo">Custom YOLO Detector (.onnx)</button>
-            <button class="preset-chip" type="button" data-builder-preset="classifier">ONNX Classifier (.onnx)</button>
-            <button class="preset-chip" type="button" data-builder-preset="ocr">Custom OCR (det + rec)</button>
-            <button class="preset-chip" type="button" data-builder-preset="plugin">Tier-2 vLLM / Python Plugin</button>
-          </div>
-
-          <div class="builder-grid">
-            <div class="form-grid" id="pack-builder-form">
-              <div class="field">
-                <label for="pb-id">id (&lt;namespace&gt;/&lt;name&gt;)</label>
-                <input id="pb-id" type="text" value="safety/ppe-v1" />
-              </div>
-              <div class="field">
-                <label for="pb-version">version</label>
-                <input id="pb-version" type="text" value="1.0.0" />
-              </div>
-              <div class="field">
-                <label for="pb-role">role</label>
-                <select id="pb-role">
-                  <option value="detector">detector</option>
-                  <option value="classifier">classifier</option>
-                  <option value="enricher">enricher</option>
-                  <option value="ocr">ocr</option>
-                  <option value="open_vocab">open_vocab</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="pb-runner">runner</label>
-                <select id="pb-runner">
-                  <option value="onnx-yolo">onnx-yolo (Tier-1)</option>
-                  <option value="onnx-classifier">onnx-classifier (Tier-1)</option>
-                  <option value="onnx-ocr">onnx-ocr (Tier-1)</option>
-                  <option value="onnx-clip">onnx-clip (Tier-1)</option>
-                  <option value="plugin/http">plugin/http (Tier-2 vLLM/API)</option>
-                  <option value="plugin/stdio">plugin/stdio (Tier-2 Python/uv)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="pb-cost">cost</label>
-                <select id="pb-cost">
-                  <option value="very_low">very_low (&lt;1ms)</option>
-                  <option value="low">low (1-10ms)</option>
-                  <option value="medium" selected>medium (10-40ms)</option>
-                  <option value="high">high (40ms+)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="pb-license">license (SPDX)</label>
-                <input id="pb-license" type="text" value="Apache-2.0" />
-              </div>
-              <div class="field full">
-                <label for="pb-desc">description</label>
-                <input id="pb-desc" type="text" value="Hard-hat, safety-vest, and forklift detector via zero-code ONNX Runtime." />
-              </div>
-              <div class="field full">
-                <label for="pb-vocab">classes / tags (comma-separated, exact output index order)</label>
-                <textarea id="pb-vocab">hard_hat, safety_vest, forklift</textarea>
-              </div>
-              <div class="field full">
-                <label for="pb-aliases">aliases (optional, format: helmet:hard_hat, vest:safety_vest)</label>
-                <input id="pb-aliases" type="text" value="helmet:hard_hat, vest:safety_vest" />
-              </div>
-              <div class="field full">
-                <label for="pb-weight-url">weight URL (Hugging Face / GitHub Releases) or Tier-2 endpoint/command</label>
-                <input id="pb-weight-url" type="text" value="https://huggingface.co/your-org/ppe-onnx/resolve/main/ppe_v1.onnx" />
-              </div>
-              <div class="field full">
-                <label for="pb-sha">weight SHA-256 (64 lowercase hex chars)</label>
-                <input id="pb-sha" type="text" value="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" />
-              </div>
-              <div class="field">
-                <label for="pb-color">preprocess.color_order</label>
-                <select id="pb-color">
-                  <option value="rgb">rgb (YOLOv8/v11)</option>
-                  <option value="bgr">bgr (YOLOX / RapidOCR)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="pb-scale">preprocess.scale</label>
-                <select id="pb-scale">
-                  <option value="unit">unit [0, 1]</option>
-                  <option value="raw255">raw255 [0, 255]</option>
-                  <option value="symmetric">symmetric [-1, 1]</option>
-                  <option value="imagenet">imagenet</option>
-                </select>
-              </div>
+          <div style="display:flex;flex-direction:column;gap:14px">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Mode (<code>-blur dog text:/INV-\d+/</code>)</th>
+                    <th>Wall Time</th>
+                    <th>Skipped</th>
+                    <th>Speedup</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Naive (all models)</td>
+                    <td><code>25.69 s</code></td>
+                    <td>0%</td>
+                    <td>1.0&times;</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Funnel Short-Circuit (Cold)</strong></td>
+                    <td><strong><code>12.32 s</code></strong></td>
+                    <td><span class="pill pill-ready">-50% YOLO / -75% OCR</span></td>
+                    <td><strong>2.1&times;</strong></td>
+                  </tr>
+                  <tr>
+                    <td><strong>Warm SQLite WAL Cache</strong></td>
+                    <td><strong><code>35 ms</code></strong></td>
+                    <td><span class="pill pill-ready">100% cache hit</span></td>
+                    <td><strong>734&times;</strong></td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
 
-            <div class="plan-panel" style="display:flex;flex-direction:column;gap:12px">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                <code id="pb-target-path" style="font-size:0.78rem;color:var(--accent)">registry/packages/safety/ppe-v1/manifest.yaml</code>
-                <span id="pb-status-pill" class="pill pill-ready">VALID MANIFEST</span>
-              </div>
-              <div id="pb-errors" style="font-size:0.8rem;color:var(--rose);display:none"></div>
-              <pre id="pb-yaml-preview" class="code-box" style="margin:0;max-height:360px;overflow:auto"></pre>
-              <div style="display:flex;flex-wrap:wrap;gap:8px">
-                <a id="pb-github-pr" href="#" target="_blank" rel="noopener" class="btn btn-primary btn-sm">Submit Pack on GitHub &rarr;</a>
-                <button id="pb-copy-yaml" type="button" class="btn btn-sm">Copy YAML</button>
-                <button id="pb-download-yaml" type="button" class="btn btn-sm">Download manifest.yaml</button>
-                <a href="https://github.com/sunmodza/picgrep/issues/new?template=pack-submission.yml" target="_blank" rel="noopener" class="btn btn-sm">Or Open Issue</a>
-              </div>
-              <div style="font-size:0.76rem;color:var(--text-dim)">
-                SHA-256 helper: <code>sha256sum model.onnx</code> · PowerShell: <code>(Get-FileHash model.onnx -Algorithm SHA256).Hash.ToLower()</code>
-              </div>
+            <div class="card" style="padding:14px 16px">
+              <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:6px"><strong>MCP Server</strong> for Claude Code, Gemini CLI &amp; Codex:</div>
+              <div class="code-box">{"mcpServers": {"picgrep": {"command": "picgrep", "args": ["mcp"]}}}</div>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Benchmarks -->
-    <section class="block" id="benchmarks">
+    <!-- Clean 3-Card Next Steps -->
+    <section class="block">
       <div class="container">
-        <div class="section-head">
-          <div>
-            <h2>Benchmarks</h2>
-            <p>Real pretrained ONNX weights measured on Intel Core Ultra 7 270K Plus (Windows <code>onnxruntime.dll</code> v1.17 CPU EP).</p>
-          </div>
-        </div>
-
-        <div class="table-wrap" style="margin-bottom:18px">
-          <table>
-            <thead>
-              <tr>
-                <th>Real Pretrained (120 photos · <code>-blur dog text:/INV-\d+/</code>)</th>
-                <th>Wall Time</th>
-                <th>YOLOX-S Calls</th>
-                <th>RapidOCR Calls</th>
-                <th>Speedup</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Naive (No Short-Circuit)</strong></td>
-                <td><code>25.69 s</code></td>
-                <td>120 (<code>9.71 s</code>)</td>
-                <td>120 (<code>15.93 s</code>)</td>
-                <td>1.0&times;</td>
-              </tr>
-              <tr>
-                <td><strong>Funnel Short-Circuit (Cold)</strong></td>
-                <td><strong><code>12.32 s</code></strong></td>
-                <td>60 <span class="pill pill-ready">-50%</span></td>
-                <td>30 <span class="pill pill-ready">-75%</span></td>
-                <td><strong>2.1&times;</strong></td>
-              </tr>
-              <tr>
-                <td><strong>Warm SQLite WAL Cache</strong></td>
-                <td><strong><code>35 ms</code></strong> <span style="color:var(--text-dim)">(15 ms engine)</span></td>
-                <td>0</td>
-                <td>0</td>
-                <td><strong>734&times;</strong></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>ORT Pipeline Smoke Benchmark (300 images · Synthetic IR v8 / opset 17 Graph)</th>
-                <th>Wall Time</th>
-                <th>YOLO Calls</th>
-                <th>OCR Calls</th>
-                <th>Speedup</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Naive</strong></td>
-                <td><code>605 ms</code></td>
-                <td>300</td>
-                <td>300</td>
-                <td>1.0&times;</td>
-              </tr>
-              <tr>
-                <td><strong>Funnel Short-Circuit (Cold)</strong></td>
-                <td><code>251 ms</code></td>
-                <td>120 <span class="pill pill-ready">-60%</span></td>
-                <td>60 <span class="pill pill-ready">-80%</span></td>
-                <td><strong>2.4&times;</strong></td>
-              </tr>
-              <tr>
-                <td><strong>Warm Cache</strong></td>
-                <td><code>15 ms</code></td>
-                <td>0</td>
-                <td>0</td>
-                <td><strong>40.3&times;</strong></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- MCP & Hybrid vLLM -->
-    <section class="block" id="mcp">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <h2>MCP &amp; Hybrid vLLM</h2>
-            <p>Drop into Claude Code, Gemini CLI, Codex, or pair with local vLLM.</p>
-          </div>
-        </div>
-        <div class="plan-grid">
-          <div class="card">
-            <h3>MCP Server (<code>picgrep mcp</code>)</h3>
-            <div class="code-box">{
-  "mcpServers": {
-    "picgrep": { "command": "picgrep", "args": ["mcp"] }
-  }
-}</div>
-          </div>
-          <div class="card">
-            <h3>Hybrid <code>picgrep</code> &rarr; <code>vLLM</code></h3>
-            <div class="code-box">$ picgrep plan "-blur smiling:person near forklift"
-$ picgrep -r --limit 24 --contact-sheet grid.jpg "-blur person" ./cctv
-# Send grid.jpg to vLLM (Qwen2.5-VL / Gemma-3) -> 10x-50x fewer tokens</div>
-          </div>
+        <div class="grid-3">
+          <a href="packs.html" class="card" style="display:block;color:inherit;text-decoration:none">
+            <span class="pill pill-info" style="margin-bottom:10px">Pack Hub</span>
+            <h3>Explore 22 Packs &amp; 8 Bundles &rarr;</h3>
+            <p>Search 80+ COCO classes, Face, ANPR, PDF Layout, OCR, NSFW, AI-Detect, and Tier-2 vLLM bridges.</p>
+          </a>
+          <a href="planner.html" class="card" style="display:block;color:inherit;text-decoration:none">
+            <span class="pill pill-vlm" style="margin-bottom:10px">Interactive Studio</span>
+            <h3>Open Query Planner &rarr;</h3>
+            <p>Test any DSL query, inspect the cost funnel, get exact install commands, and see where vLLM is needed.</p>
+          </a>
+          <a href="submit.html" class="card" style="display:block;color:inherit;text-decoration:none">
+            <span class="pill pill-ready" style="margin-bottom:10px">Community Registry</span>
+            <h3>Submit a Pack in 30s &rarr;</h3>
+            <p>Generate and validate a zero-code <code>manifest.yaml</code> and open a pre-filled GitHub PR from your browser.</p>
+          </a>
         </div>
       </div>
     </section>
@@ -572,13 +225,14 @@ $ picgrep -r --limit 24 --contact-sheet grid.jpg "-blur person" ./cctv
   <footer>
     <div class="container" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px">
       <div><strong>picgrep</strong> — ripgrep for images (<a href="https://github.com/sunmodza/picgrep/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>)</div>
-      <div>CLI · TUI (<code>picgrep -i</code>) · MCP (<code>picgrep mcp</code>) · Planner (<code>picgrep plan</code>)</div>
+      <div style="display:flex;gap:16px">
+        <a href="packs.html">Packs</a>
+        <a href="planner.html">Planner</a>
+        <a href="submit.html">Submit Pack</a>
+        <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener">GitHub</a>
+      </div>
     </div>
   </footer>
-
-  <div id="pack-modal" class="modal-backdrop" role="dialog" aria-modal="true">
-    <div class="modal" id="pack-modal-body"></div>
-  </div>
 
   <script src="data/catalog.js"></script>
   <script src="app.js"></script>

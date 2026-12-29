@@ -2,7 +2,7 @@
 
 Adding a **Tier-1 Zero-Code ONNX Pack** or **Tier-2 Plugin** takes less than 2 minutes — **zero Rust or Python code required for Tier-1**.
 
-> **Fastest path:** Use the **[Interactive Pack Builder on the Website](https://sunmodza.github.io/picgrep/#contribute)** to fill a form, validate your schema + SHA-256 live, and open a pre-filled GitHub PR directly in your browser.
+> **Fastest path:** Use the **[Interactive Pack Builder on the Website](https://sunmodza.github.io/picgrep/submit.html)** to fill a form, validate your schema + SHA-256 live, and open a pre-filled GitHub PR directly in your browser.
 
 ---
 

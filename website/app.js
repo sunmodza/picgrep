@@ -551,7 +551,7 @@
 
     if (!list.length) {
       el.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;color:var(--text-muted)">
-        No pack matched "${esc(state.packQuery)}" — <a href="#contribute">submit a community pack</a> or run with <strong>vLLM</strong>.
+        No pack matched "${esc(state.packQuery)}" — <a href="submit.html">submit a community pack</a> or run with <strong>vLLM</strong>.
       </div>`;
       return;
     }
@@ -643,7 +643,7 @@
       </div>`;
     }
 
-    html += `<div class="plan-grid">
+    html += `<div class="grid-2">
       <div class="plan-panel">
         <h4>Execution Funnel <span class="pill pill-muted">Cheapest &rarr; Expensive</span></h4>
         ${report.stages.map((s, i) => `
@@ -979,14 +979,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
   }
 
   function init() {
-    renderUseCases();
-    renderRegistryStats();
-    renderBundles();
-    renderPacks();
-    renderInstalledToggles();
-    renderPlan();
-    updatePackBuilder();
-
+    // 1. Home Hero OS install switcher (if present)
     const installCmdsByOs = {
       unix: "curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh",
       windows: "irm https://sunmodza.github.io/picgrep/install.ps1 | iex",
@@ -995,82 +988,147 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     };
     const heroCmdEl = document.getElementById("hero-install-cmd");
     const heroCopyEl = document.getElementById("hero-install-copy");
-    document.querySelectorAll("[data-install-os]").forEach((btn) => {
+    if (heroCmdEl && heroCopyEl) {
+      const isWin = /Win/i.test(navigator.platform || navigator.userAgent || "");
+      const defaultOs = isWin ? "windows" : "unix";
+      const setOs = (os) => {
+        document.querySelectorAll("[data-install-os]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.installOs === os);
+        });
+        const cmd = installCmdsByOs[os] || installCmdsByOs.unix;
+        heroCmdEl.textContent = cmd;
+        heroCopyEl.dataset.copy = cmd;
+      };
+      setOs(defaultOs);
+      document.querySelectorAll("[data-install-os]").forEach((btn) => {
+        btn.addEventListener("click", () => setOs(btn.dataset.installOs));
+      });
+    }
+
+    // Home visual toggle (Funnel GIF vs Architecture SVG)
+    document.querySelectorAll("[data-diagram-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll("[data-install-os]").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll("[data-diagram-tab]").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
-        const cmd = installCmdsByOs[btn.dataset.installOs] || installCmdsByOs.unix;
-        if (heroCmdEl) heroCmdEl.textContent = cmd;
-        if (heroCopyEl) heroCopyEl.dataset.copy = cmd;
+        const target = btn.dataset.diagramTab;
+        document.querySelectorAll("[data-diagram-pane]").forEach((pane) => {
+          pane.style.display = pane.dataset.diagramPane === target ? "" : "none";
+        });
       });
     });
 
-    document.getElementById("usecase-search").addEventListener("input", (e) => { state.ucQuery = e.target.value; renderUseCases(); });
-    document.querySelectorAll("[data-uc-filter]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("[data-uc-filter]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.ucFilter = btn.dataset.ucFilter;
-        renderUseCases();
-      });
-    });
-
-    document.getElementById("pack-search").addEventListener("input", (e) => { state.packQuery = e.target.value; renderPacks(); });
-    document.getElementById("pack-commercial-only")?.addEventListener("change", (e) => {
-      state.packCommercialOnly = e.target.checked;
+    // 2. Pack Hub page (`packs.html`)
+    if (document.getElementById("pack-grid")) {
+      renderRegistryStats();
+      renderBundles();
       renderPacks();
-    });
-    document.getElementById("pack-sort")?.addEventListener("change", (e) => {
-      state.packSort = e.target.value;
-      renderPacks();
-    });
-    document.querySelectorAll("[data-pack-role]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("[data-pack-role]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.packRole = btn.dataset.packRole;
+      document.getElementById("pack-search")?.addEventListener("input", (e) => {
+        state.packQuery = e.target.value;
         renderPacks();
       });
-    });
-
-    document.getElementById("pack-builder-form")?.addEventListener("input", updatePackBuilder);
-    document.getElementById("pack-builder-form")?.addEventListener("change", updatePackBuilder);
-    document.querySelectorAll("[data-builder-preset]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const pr = BUILDER_PRESETS[btn.dataset.builderPreset];
-        if (!pr) return;
-        document.getElementById("pb-id").value = pr.id;
-        document.getElementById("pb-version").value = pr.version;
-        document.getElementById("pb-role").value = pr.role;
-        document.getElementById("pb-runner").value = pr.runner;
-        document.getElementById("pb-cost").value = pr.cost;
-        document.getElementById("pb-license").value = pr.license;
-        document.getElementById("pb-desc").value = pr.desc;
-        document.getElementById("pb-vocab").value = pr.vocab;
-        document.getElementById("pb-aliases").value = pr.aliases;
-        document.getElementById("pb-weight-url").value = pr.url;
-        document.getElementById("pb-sha").value = pr.sha;
-        document.getElementById("pb-color").value = pr.color;
-        document.getElementById("pb-scale").value = pr.scale;
-        updatePackBuilder();
+      document.getElementById("pack-commercial-only")?.addEventListener("change", (e) => {
+        state.packCommercialOnly = e.target.checked;
+        renderPacks();
       });
-    });
+      document.getElementById("pack-sort")?.addEventListener("change", (e) => {
+        state.packSort = e.target.value;
+        renderPacks();
+      });
+      document.querySelectorAll("[data-pack-role]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("[data-pack-role]").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          state.packRole = btn.dataset.packRole;
+          renderPacks();
+        });
+      });
+      // Switch between `22 Packs` and `8 Bundles` cleanly on packs.html
+      document.querySelectorAll("[data-hub-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("[data-hub-tab]").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          const target = btn.dataset.hubTab;
+          document.querySelectorAll("[data-hub-pane]").forEach((pane) => {
+            pane.style.display = pane.dataset.hubPane === target ? "" : "none";
+          });
+        });
+      });
+    }
 
+    // 3. Query Planner + Use-Case Finder page (`planner.html`)
     const planInput = document.getElementById("planner-input");
-    planInput.value = state.planQuery;
-    planInput.addEventListener("input", (e) => { state.planQuery = e.target.value; renderPlan(); });
+    if (planInput) {
+      const urlQ = new URLSearchParams(window.location.search).get("q");
+      if (urlQ) state.planQuery = urlQ;
+      planInput.value = state.planQuery;
+      renderInstalledToggles();
+      renderPlan();
+      planInput.addEventListener("input", (e) => {
+        state.planQuery = e.target.value;
+        renderPlan();
+      });
+    }
+    if (document.getElementById("usecase-grid")) {
+      renderUseCases();
+      document.getElementById("usecase-search")?.addEventListener("input", (e) => {
+        state.ucQuery = e.target.value;
+        renderUseCases();
+      });
+      document.querySelectorAll("[data-uc-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("[data-uc-filter]").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          state.ucFilter = btn.dataset.ucFilter;
+          renderUseCases();
+        });
+      });
+    }
 
+    // 4. Community Pack Builder page (`submit.html`)
+    if (document.getElementById("pack-builder-form")) {
+      updatePackBuilder();
+      document.getElementById("pack-builder-form").addEventListener("input", updatePackBuilder);
+      document.getElementById("pack-builder-form").addEventListener("change", updatePackBuilder);
+      document.querySelectorAll("[data-builder-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const pr = BUILDER_PRESETS[btn.dataset.builderPreset];
+          if (!pr) return;
+          document.getElementById("pb-id").value = pr.id;
+          document.getElementById("pb-version").value = pr.version;
+          document.getElementById("pb-role").value = pr.role;
+          document.getElementById("pb-runner").value = pr.runner;
+          document.getElementById("pb-cost").value = pr.cost;
+          document.getElementById("pb-license").value = pr.license;
+          document.getElementById("pb-desc").value = pr.desc;
+          document.getElementById("pb-vocab").value = pr.vocab;
+          document.getElementById("pb-aliases").value = pr.aliases;
+          document.getElementById("pb-weight-url").value = pr.url;
+          document.getElementById("pb-sha").value = pr.sha;
+          document.getElementById("pb-color").value = pr.color;
+          document.getElementById("pb-scale").value = pr.scale;
+          updatePackBuilder();
+        });
+      });
+    }
+
+    // Global delegated clicks (copy, deep-link to planner, inspect modal, toggles)
     document.addEventListener("click", (e) => {
       const copyBtn = e.target.closest("[data-copy]");
       if (copyBtn) { copyText(copyBtn.dataset.copy, copyBtn); return; }
 
       const planBtn = e.target.closest("[data-plan]");
       if (planBtn) {
-        state.planQuery = planBtn.dataset.plan;
-        planInput.value = state.planQuery;
-        renderPlan();
-        document.getElementById("pack-modal").classList.remove("open");
-        document.getElementById("planner").scrollIntoView({ behavior: "smooth" });
+        const q = planBtn.dataset.plan;
+        const localInput = document.getElementById("planner-input");
+        if (localInput) {
+          state.planQuery = q;
+          localInput.value = q;
+          renderPlan();
+          document.getElementById("pack-modal")?.classList.remove("open");
+          localInput.scrollIntoView({ behavior: "smooth", block: "center" });
+        } else {
+          window.location.href = `planner.html?q=${encodeURIComponent(q)}`;
+        }
         return;
       }
 

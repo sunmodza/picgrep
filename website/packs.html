@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pack Hub (22 Packs &amp; 8 Bundles) — picgrep Model Registry</title>
+  <meta name="description" content="Explore 22 SHA-256 verified ONNX model packs and 8 curated bundles for picgrep: YOLOX COCO, RapidOCR, Face Detection, License Plate ANPR, DocLayout, NSFW, AI-Detect, CLIP, and vLLM plugins." />
+  <link rel="canonical" href="https://sunmodza.github.io/picgrep/packs.html" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <meta property="og:title" content="picgrep Pack Hub — 22 Verified ONNX Packs & 8 Bundles" />
+  <meta property="og:image" content="https://sunmodza.github.io/picgrep/assets/og-card.jpg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">pg</span>
+        <span>picgrep</span>
+        <span class="brand-ver">v0.1.0 · MIT</span>
+      </a>
+      <nav class="nav">
+        <a href="index.html">Overview</a>
+        <a href="packs.html" class="active">Packs (22)</a>
+        <a href="planner.html">Query Planner</a>
+        <a href="submit.html">Submit Pack</a>
+        <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener">GitHub ★</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="page-head">
+      <div class="container page-head-inner">
+        <div>
+          <h1>Pack Hub &amp; Model Registry</h1>
+          <p>SHA-256 verified zero-code ONNX models and Tier-2 plugins. Click any class chip to test it in the Query Planner.</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <a href="submit.html" class="btn btn-primary btn-sm">+ Submit a Pack (30s)</a>
+          <a href="https://github.com/sunmodza/picgrep/issues/new?template=pack-submission.yml" target="_blank" rel="noopener" class="btn btn-sm">Request a Pack</a>
+        </div>
+      </div>
+    </div>
+
+    <section class="block tight">
+      <div class="container">
+        <div id="registry-stats" class="grid-4" style="margin-bottom:22px"></div>
+
+        <!-- Clean Switcher: 22 Packs vs 8 Bundles -->
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:18px">
+          <div class="tabs">
+            <button class="tab active" type="button" data-hub-tab="packs">All Packs (22)</button>
+            <button class="tab" type="button" data-hub-tab="bundles">Curated Bundles (8)</button>
+          </div>
+          <span id="pack-count-label" style="font-family:var(--mono);font-size:0.78rem;color:var(--text-dim)"></span>
+        </div>
+
+        <div data-hub-pane="packs">
+          <div class="controls-row">
+            <input id="pack-search" class="input" type="search" placeholder="Search packs, classes, tags, aliases, licenses (e.g. face, plate, nsfw, doc_table, dog, mug, ocr, vllm)..." />
+            <div class="tabs">
+              <button class="tab active" data-pack-role="all">All</button>
+              <button class="tab" data-pack-role="detector">detector</button>
+              <button class="tab" data-pack-role="ocr">ocr</button>
+              <button class="tab" data-pack-role="classifier">classifier</button>
+              <button class="tab" data-pack-role="enricher">enricher</button>
+              <button class="tab" data-pack-role="open_vocab">open_vocab</button>
+              <button class="tab" data-pack-role="vlm">vLLM</button>
+            </div>
+          </div>
+
+          <div class="filter-extras">
+            <label class="toggle-label">
+              <input type="checkbox" id="pack-commercial-only" />
+              <span>--commercial-only</span>
+            </label>
+            <select id="pack-sort" class="select" aria-label="Sort packs">
+              <option value="recommended">Sort: Recommended</option>
+              <option value="fastest">Sort: Fastest (ms/img)</option>
+              <option value="smallest">Sort: Smallest download</option>
+              <option value="vocab">Sort: Most classes/tags</option>
+            </select>
+          </div>
+
+          <div id="pack-grid" class="grid-3"></div>
+        </div>
+
+        <div data-hub-pane="bundles" style="display:none">
+          <div id="bundle-grid" class="grid-3"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px">
+      <div><strong>picgrep</strong> — ripgrep for images (<a href="https://github.com/sunmodza/picgrep/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>)</div>
+      <div style="display:flex;gap:16px">
+        <a href="index.html">Overview</a>
+        <a href="planner.html">Planner</a>
+        <a href="submit.html">Submit Pack</a>
+        <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <div id="pack-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal" id="pack-modal-body"></div>
+  </div>
+
+  <script src="data/catalog.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -2,7 +2,7 @@
 
 # picgrep
 
-**`ripgrep` for images — deterministic, pluggable-model vision grep CLI in Rust.**
+**`ripgrep` for images — fast, pluggable Vision Grep CLI in Rust.**
 
 Exact object counts · Spatial relations · Strict negation · OCR regex · Zero-code ONNX packs · SQLite WAL cache · MCP & vLLM handoff
 
@@ -51,7 +51,7 @@ picgrep doctor
 
 | Capability | `picgrep` | CLIP Tools (`rclip`) | Raw VLM / `vLLM` | Dataset UIs (`FiftyOne`) |
 |------------|-----------|----------------------|------------------|--------------------------|
-| **Exact counts (`cat{2}`)** | **Yes (deterministic)** | No | Unreliable | Python script |
+| **Exact counts (`cat{2}`)** | **Yes (rule-based)** | No | Unreliable | Python script |
 | **Spatial relations (`on`, `left-of`, `@top`)** | **Yes (normalized boxes)** | No | Slow / costly | Python script |
 | **Strict negation (`-dog`)** | **Yes (guaranteed 0)** | Weak | Costly | Python script |
 | **OCR exact & regex (`text:/INV-\d+/`)** | **Yes (RapidOCR PP-OCRv4)** | No | Slow / costly | Plugin |
@@ -119,7 +119,7 @@ Measured by `crates/picgrep-engine/tests/real_onnx_e2e.rs` using lightweight syn
 
 ## Built-In Pack Registry (22 Packs · 8 Bundles)
 
-Browse all **22 verified packs & 8 bundles** in the **[Interactive Pack Hub & Query Planner](https://sunmodza.github.io/picgrep/#packs)** or search in your terminal (`picgrep search`):
+Browse all **22 verified packs & 8 bundles** in the **[Pack Hub](https://sunmodza.github.io/picgrep/packs.html)** or test queries in the **[Query Planner](https://sunmodza.github.io/picgrep/planner.html)**:
 
 | Category | Packs | Highlights |
 |----------|-------|------------|
@@ -158,7 +158,7 @@ picgrep -r --limit 24 --contact-sheet candidates.jpg "-blur person" ./cctv
 
 - **Tier 1 (Zero Python)**: Point `manifest.yaml` to any `.onnx` + SHA-256 (`preprocess`: `color_order`, `scale`, `pad_value`, `letterbox_align`, `decode_grid`, `dict_file`).
 - **Tier 2 (Isolated Plugins)**: Wrap PyTorch / Grounding DINO / vLLM over JSON-RPC 2.0 (`picgrep trust <pkg>`).
-- **Contribute a Pack in 30s**: Use the **[Web Pack Manifest Builder](https://sunmodza.github.io/picgrep/#contribute)** (pre-fills a GitHub PR with automatic CI validation) or read [`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md).
+- **Contribute a Pack in 30s**: Use the **[Web Pack Builder](https://sunmodza.github.io/picgrep/submit.html)** (pre-fills a GitHub PR with automatic CI validation) or read [`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md).
 - Docs: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/SKILL.md`](docs/SKILL.md)
 
 ## License

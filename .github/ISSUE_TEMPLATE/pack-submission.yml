@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Want to open a PR directly in 30 seconds? Use the **[Interactive Pack Builder](https://sunmodza.github.io/picgrep/#contribute)** to generate, validate, and submit your `manifest.yaml` straight to GitHub!
+        Want to open a PR directly in 30 seconds? Use the **[Interactive Pack Builder](https://sunmodza.github.io/picgrep/submit.html)** to generate, validate, and submit your `manifest.yaml` straight to GitHub!
   - type: input
     id: pack_id
     attributes:

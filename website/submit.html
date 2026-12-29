@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Submit a Pack in 30 Seconds — picgrep Community Registry</title>
+  <meta name="description" content="Contribute a zero-code Tier-1 ONNX model pack or Tier-2 vLLM/Python plugin to the picgrep community registry with live manifest.yaml validation and 1-click GitHub PR." />
+  <link rel="canonical" href="https://sunmodza.github.io/picgrep/submit.html" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <meta property="og:title" content="Submit a Model Pack to picgrep in 30 Seconds" />
+  <meta property="og:image" content="https://sunmodza.github.io/picgrep/assets/og-card.jpg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">pg</span>
+        <span>picgrep</span>
+        <span class="brand-ver">v0.1.0 · MIT</span>
+      </a>
+      <nav class="nav">
+        <a href="index.html">Overview</a>
+        <a href="packs.html">Packs (22)</a>
+        <a href="planner.html">Query Planner</a>
+        <a href="submit.html" class="active">Submit Pack</a>
+        <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener">GitHub ★</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="page-head">
+      <div class="container page-head-inner">
+        <div>
+          <h1>Submit a Pack in 30 Seconds</h1>
+          <p>Zero Rust or Python code needed for Tier-1 ONNX models. Validate live below and open a pre-filled GitHub PR — CI checks every manifest automatically.</p>
+        </div>
+        <a href="https://github.com/sunmodza/picgrep/blob/main/registry/CONTRIBUTING.md" target="_blank" rel="noopener" class="btn btn-sm">Registry Guide &rarr;</a>
+      </div>
+    </div>
+
+    <section class="block tight">
+      <div class="container">
+        <div class="planner-shell">
+          <div class="presets">
+            <span style="font-size:0.78rem;color:var(--text-dim);align-self:center;margin-right:4px">Templates:</span>
+            <button class="preset-chip" type="button" data-builder-preset="yolo">Custom YOLO Detector (.onnx)</button>
+            <button class="preset-chip" type="button" data-builder-preset="classifier">ONNX Classifier (.onnx)</button>
+            <button class="preset-chip" type="button" data-builder-preset="ocr">Custom OCR (det + rec)</button>
+            <button class="preset-chip" type="button" data-builder-preset="plugin">Tier-2 vLLM / Python Plugin</button>
+          </div>
+
+          <div class="builder-grid">
+            <div class="form-grid" id="pack-builder-form">
+              <div class="field">
+                <label for="pb-id">id (&lt;namespace&gt;/&lt;name&gt;)</label>
+                <input id="pb-id" type="text" value="safety/ppe-v1" />
+              </div>
+              <div class="field">
+                <label for="pb-version">version</label>
+                <input id="pb-version" type="text" value="1.0.0" />
+              </div>
+              <div class="field">
+                <label for="pb-role">role</label>
+                <select id="pb-role">
+                  <option value="detector">detector</option>
+                  <option value="classifier">classifier</option>
+                  <option value="enricher">enricher</option>
+                  <option value="ocr">ocr</option>
+                  <option value="open_vocab">open_vocab</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pb-runner">runner</label>
+                <select id="pb-runner">
+                  <option value="onnx-yolo">onnx-yolo (Tier-1)</option>
+                  <option value="onnx-classifier">onnx-classifier (Tier-1)</option>
+                  <option value="onnx-ocr">onnx-ocr (Tier-1)</option>
+                  <option value="onnx-clip">onnx-clip (Tier-1)</option>
+                  <option value="plugin/http">plugin/http (Tier-2 vLLM/API)</option>
+                  <option value="plugin/stdio">plugin/stdio (Tier-2 Python/uv)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pb-cost">cost</label>
+                <select id="pb-cost">
+                  <option value="very_low">very_low (&lt;1ms)</option>
+                  <option value="low">low (1-10ms)</option>
+                  <option value="medium" selected>medium (10-40ms)</option>
+                  <option value="high">high (40ms+)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pb-license">license (SPDX)</label>
+                <input id="pb-license" type="text" value="Apache-2.0" />
+              </div>
+              <div class="field full">
+                <label for="pb-desc">description</label>
+                <input id="pb-desc" type="text" value="Hard-hat, safety-vest, and forklift detector via zero-code ONNX Runtime." />
+              </div>
+              <div class="field full">
+                <label for="pb-vocab">classes / tags (comma-separated, exact output index order)</label>
+                <textarea id="pb-vocab">hard_hat, safety_vest, forklift</textarea>
+              </div>
+              <div class="field full">
+                <label for="pb-aliases">aliases (optional, format: helmet:hard_hat, vest:safety_vest)</label>
+                <input id="pb-aliases" type="text" value="helmet:hard_hat, vest:safety_vest" />
+              </div>
+              <div class="field full">
+                <label for="pb-weight-url">weight URL (Hugging Face / GitHub Releases) or Tier-2 endpoint</label>
+                <input id="pb-weight-url" type="text" value="https://huggingface.co/your-org/ppe-onnx/resolve/main/ppe_v1.onnx" />
+              </div>
+              <div class="field full">
+                <label for="pb-sha">weight SHA-256 (64 lowercase hex chars)</label>
+                <input id="pb-sha" type="text" value="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" />
+              </div>
+              <div class="field">
+                <label for="pb-color">preprocess.color_order</label>
+                <select id="pb-color">
+                  <option value="rgb">rgb (YOLOv8/v11)</option>
+                  <option value="bgr">bgr (YOLOX / RapidOCR)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pb-scale">preprocess.scale</label>
+                <select id="pb-scale">
+                  <option value="unit">unit [0, 1]</option>
+                  <option value="raw255">raw255 [0, 255]</option>
+                  <option value="symmetric">symmetric [-1, 1]</option>
+                  <option value="imagenet">imagenet</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="plan-panel" style="display:flex;flex-direction:column;gap:12px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <code id="pb-target-path" style="font-size:0.78rem;color:var(--accent)">registry/packages/safety/ppe-v1/manifest.yaml</code>
+                <span id="pb-status-pill" class="pill pill-ready">VALID MANIFEST</span>
+              </div>
+              <div id="pb-errors" style="font-size:0.8rem;color:var(--rose);display:none"></div>
+              <pre id="pb-yaml-preview" class="code-box" style="margin:0;max-height:380px;overflow:auto"></pre>
+              <div style="display:flex;flex-wrap:wrap;gap:8px">
+                <a id="pb-github-pr" href="#" target="_blank" rel="noopener" class="btn btn-primary btn-sm">Submit Pack on GitHub &rarr;</a>
+                <button id="pb-copy-yaml" type="button" class="btn btn-sm">Copy YAML</button>
+                <button id="pb-download-yaml" type="button" class="btn btn-sm">Download YAML</button>
+                <a href="https://github.com/sunmodza/picgrep/issues/new?template=pack-submission.yml" target="_blank" rel="noopener" class="btn btn-sm">Or Open Issue</a>
+              </div>
+              <div style="font-size:0.76rem;color:var(--text-dim)">
+                SHA-256: <code>sha256sum model.onnx</code> · PowerShell: <code>(Get-FileHash model.onnx -Algorithm SHA256).Hash.ToLower()</code>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px">
+      <div><strong>picgrep</strong> — ripgrep for images (<a href="https://github.com/sunmodza/picgrep/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>)</div>
+      <div style="display:flex;gap:16px">
+        <a href="index.html">Overview</a>
+        <a href="packs.html">Packs</a>
+        <a href="planner.html">Planner</a>
+        <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="data/catalog.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

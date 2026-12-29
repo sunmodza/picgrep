@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Interactive Query Planner &amp; Use-Case Finder — picgrep</title>
+  <meta name="description" content="Plan any picgrep query online: check required ONNX packs, copy exact install commands, inspect the short-circuit cost funnel, and see where vLLM handoff is needed." />
+  <link rel="canonical" href="https://sunmodza.github.io/picgrep/planner.html" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <meta property="og:title" content="picgrep Query Planner — Packs & vLLM Handoff Advisor" />
+  <meta property="og:image" content="https://sunmodza.github.io/picgrep/assets/og-card.jpg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">pg</span>
+        <span>picgrep</span>
+        <span class="brand-ver">v0.1.0 · MIT</span>
+      </a>
+      <nav class="nav">
+        <a href="index.html">Overview</a>
+        <a href="packs.html">Packs (22)</a>
+        <a href="planner.html" class="active">Query Planner</a>
+        <a href="submit.html">Submit Pack</a>
+        <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener">GitHub ★</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="page-head">
+      <div class="container page-head-inner">
+        <div>
+          <h1>Interactive <code>picgrep plan</code> Studio</h1>
+          <p>Type any Scene Query DSL expression to inspect required packs, install commands, execution funnel, and where <strong>vLLM</strong> is needed.</p>
+        </div>
+        <a href="packs.html" class="btn btn-sm">Browse All 22 Packs &rarr;</a>
+      </div>
+    </div>
+
+    <section class="block tight">
+      <div class="container">
+        <div class="planner-shell">
+          <div class="presets">
+            <span style="font-size:0.78rem;color:var(--text-dim);align-self:center;margin-right:4px">Presets:</span>
+            <button class="preset-chip" type="button" data-plan='-blur dog text:/INV-\d+/ near forklift'>Hybrid vLLM: dog + INV + forklift</button>
+            <button class="preset-chip" type="button" data-plan="-blur face{2} -nsfw -artificial doc_table">Multi-Pack: face + moderation + PDF</button>
+            <button class="preset-chip" type="button" data-plan="-blur red mug~0.8 left-of laptop @center">Spatial + Color: red mug left-of laptop</button>
+            <button class="preset-chip" type="button" data-plan="-blur smiling:person near mug">Hybrid vLLM: smiling:person</button>
+            <button class="preset-chip" type="button" data-plan="orange">Collision: orange</button>
+            <button class="preset-chip" type="button" data-plan="blur on sofa">Role check: blur on sofa</button>
+          </div>
+
+          <div class="controls-row" style="margin-bottom:0">
+            <input id="planner-input" class="input input-mono" type="text" placeholder='Type any query, e.g. -blur dog text:/INV-\d+/ near forklift' />
+          </div>
+
+          <div id="installed-toggles" class="installed-toggles"></div>
+          <div id="planner-output"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>Use-Case Finder</h2>
+            <p>Click <strong>Plan &rarr;</strong> on any recipe to load it directly into the studio above.</p>
+          </div>
+        </div>
+
+        <div class="controls-row">
+          <input id="usecase-search" class="input" type="search" placeholder="Search workflows: playwright, nsfw, deepfake, cctv, anpr, pdf, helmet, custom onnx..." />
+          <div class="tabs">
+            <button class="tab active" data-uc-filter="all">All</button>
+            <button class="tab" data-uc-filter="deterministic">Local Packs Only</button>
+            <button class="tab" data-uc-filter="hybrid">Hybrid + vLLM</button>
+            <button class="tab" data-uc-filter="custom">Custom ONNX</button>
+          </div>
+        </div>
+
+        <div id="usecase-grid" class="grid-2"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px">
+      <div><strong>picgrep</strong> — ripgrep for images (<a href="https://github.com/sunmodza/picgrep/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>)</div>
+      <div style="display:flex;gap:16px">
+        <a href="index.html">Overview</a>
+        <a href="packs.html">Packs</a>
+        <a href="submit.html">Submit Pack</a>
+        <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="data/catalog.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
