@@ -664,6 +664,24 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     renderInstalledToggles();
     renderPlan();
 
+    const installCmdsByOs = {
+      unix: "curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh",
+      windows: "irm https://sunmodza.github.io/picgrep/install.ps1 | iex",
+      cargo: "cargo install --git https://github.com/sunmodza/picgrep picgrep-cli",
+      packs: "picgrep install @bundle/starter && picgrep doctor"
+    };
+    const heroCmdEl = document.getElementById("hero-install-cmd");
+    const heroCopyEl = document.getElementById("hero-install-copy");
+    document.querySelectorAll("[data-install-os]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-install-os]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const cmd = installCmdsByOs[btn.dataset.installOs] || installCmdsByOs.unix;
+        if (heroCmdEl) heroCmdEl.textContent = cmd;
+        if (heroCopyEl) heroCopyEl.dataset.copy = cmd;
+      });
+    });
+
     document.getElementById("usecase-search").addEventListener("input", (e) => { state.ucQuery = e.target.value; renderUseCases(); });
     document.querySelectorAll("[data-uc-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {

@@ -3,8 +3,61 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>picgrep — Deterministic Vision Grep CLI in Rust</title>
-  <meta name="description" content="Deterministic, pluggable-model vision grep CLI in Rust with exact counts, spatial relations, OCR regex, zero-code ONNX packs, and hybrid vLLM planning." />
+  <title>picgrep — ripgrep for images | Deterministic Vision Grep CLI in Rust</title>
+  <meta name="description" content="picgrep is ripgrep for images: a fast, deterministic Rust CLI to search local images with exact object counts (cat{2}), spatial queries (on, left-of), OCR regex, zero-code ONNX packs, SQLite WAL caching, and hybrid vLLM/MCP pre-filtering." />
+  <meta name="keywords" content="picgrep, vision grep, image search cli, rust cli, ripgrep for images, yolo cli, onnx runtime, rapidocr, ocr grep, rclip alternative, mcp vision tool, vllm pre-filter, dataset curation, playwright screenshot testing" />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://sunmodza.github.io/picgrep/" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+
+  <!-- OpenGraph / Facebook / Discord / LinkedIn -->
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://sunmodza.github.io/picgrep/" />
+  <meta property="og:site_name" content="picgrep" />
+  <meta property="og:title" content="picgrep — ripgrep for images (Rust Vision Grep CLI)" />
+  <meta property="og:description" content="Exact object counts (cat{2} on sofa -dog), spatial relations, OCR regex, zero-code ONNX packs, 35ms warm SQLite cache, and hybrid vLLM/MCP pre-filtering." />
+  <meta property="og:image" content="https://sunmodza.github.io/picgrep/assets/og-card.jpg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+
+  <!-- Twitter / X -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:url" content="https://sunmodza.github.io/picgrep/" />
+  <meta name="twitter:title" content="picgrep — ripgrep for images (Rust Vision Grep CLI)" />
+  <meta name="twitter:description" content="Exact counts, spatial relations, OCR regex, zero-code ONNX packs & hybrid vLLM pre-filtering in a single Rust binary." />
+  <meta name="twitter:image" content="https://sunmodza.github.io/picgrep/assets/og-card.jpg" />
+
+  <!-- Structured Data (JSON-LD) for Google Rich Results -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "picgrep",
+    "headline": "ripgrep for images — Deterministic Vision Grep CLI in Rust",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "Windows, macOS, Linux",
+    "softwareVersion": "0.1.0",
+    "license": "https://opensource.org/licenses/MIT",
+    "url": "https://sunmodza.github.io/picgrep/",
+    "codeRepository": "https://github.com/sunmodza/picgrep",
+    "downloadUrl": "https://github.com/sunmodza/picgrep/releases",
+    "image": "https://sunmodza.github.io/picgrep/assets/og-card.jpg",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "featureList": [
+      "Deterministic Scene Query DSL with exact quantifiers and strict negation",
+      "Normalized bounding-box spatial relations (on, left-of, near, above, below) and 9 frame anchors",
+      "Zero-code Tier-1 ONNX Runtime model packs (Megvii YOLOX-S, RapidOCR PP-OCRv4)",
+      "3-valued cost-based short-circuiting and SQLite WAL version-pinned cache",
+      "picgrep plan advisor for pack discovery and hybrid vLLM handoff",
+      "Native MCP JSON-RPC 2.0 stdio server for Claude Code, Gemini CLI, and Codex"
+    ]
+  }
+  </script>
+
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -16,38 +69,49 @@
         <span class="brand-ver">v0.1.0 · Rust · MIT</span>
       </a>
       <nav class="nav">
+        <a href="#why">Why picgrep</a>
         <a href="#architecture">How It Works</a>
         <a href="#planner" class="nav-cta">Query Planner</a>
-        <a href="#usecases">Use Cases</a>
         <a href="#packs">Pack Hub</a>
         <a href="#benchmarks">Benchmarks</a>
-        <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener">GitHub ★</a>
       </nav>
     </div>
   </header>
 
   <main id="top">
-    <!-- Visual-First Hero -->
+    <!-- Hero -->
     <section class="hero">
       <div class="container hero-grid">
         <div>
-          <div class="eyebrow">Single Rust Binary · Zero Python · MCP + vLLM Ready</div>
+          <div class="eyebrow">ripgrep for images · Single Rust Binary · Zero Python</div>
           <h1>
             <span class="gradient-text">Deterministic</span> Vision Grep<br />
             for Local Images &amp; AI Agents.
           </h1>
           <p class="hero-sub">
-            Exact counts (<code>cat{2}</code>), spatial relations (<code>left-of</code>, <code>on</code>), OCR regex,
-            zero-code ONNX packs, and <code>picgrep plan</code> to know when you need <strong>vLLM</strong>.
+            Exact counts (<code>cat{2}</code>), spatial relations (<code>on</code>, <code>left-of</code>), OCR regex,
+            zero-code ONNX packs, and <code>picgrep plan</code> to know exactly when you need <strong>vLLM</strong>.
           </p>
-          <div class="hero-actions">
-            <a href="#planner" class="btn btn-primary">Try Query Planner</a>
-            <a href="#packs" class="btn">Explore Packs</a>
-            <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener" class="btn">GitHub Repo</a>
+
+          <!-- 1-Line OS Install Tabs -->
+          <div style="margin-bottom:18px">
+            <div class="tabs" style="margin-bottom:8px">
+              <button class="tab active" data-install-os="unix">macOS / Linux</button>
+              <button class="tab" data-install-os="windows">Windows</button>
+              <button class="tab" data-install-os="cargo">Cargo</button>
+              <button class="tab" data-install-os="packs">+ Models</button>
+            </div>
+            <div class="install-bar">
+              <span style="overflow-x:auto"><span class="prompt">$</span><span id="hero-install-cmd">curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh</span></span>
+              <button class="btn btn-sm btn-primary" id="hero-install-copy" data-copy="curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh">Copy</button>
+            </div>
           </div>
-          <div class="install-bar">
-            <span><span class="prompt">$</span>picgrep install @bundle/starter</span>
-            <button class="btn btn-sm" data-copy="picgrep install @bundle/starter">Copy</button>
+
+          <div class="hero-actions" style="margin-bottom:0">
+            <a href="#planner" class="btn btn-primary">Try Query Planner</a>
+            <a href="https://github.com/sunmodza/picgrep" target="_blank" rel="noopener" class="btn">Star on GitHub</a>
+            <a href="https://github.com/sunmodza/picgrep/releases" target="_blank" rel="noopener" class="btn">Releases</a>
           </div>
         </div>
 
@@ -57,12 +121,82 @@
             <span>Real Output · Megvii YOLOX-S</span>
           </div>
           <div class="sheet-preview">
-            <img src="assets/demo_contact_sheet.jpg" alt="Real picgrep results for cat{2} on sofa -dog with 3 matches and 3 filtered-out photos" />
+            <img src="assets/demo_contact_sheet.jpg" alt="Real picgrep results for cat{2} on sofa -dog showing 3 matches and 3 filtered-out photos" />
             <div class="sheet-caption">
               <span><strong>Real <code>cat{2} on sofa -dog</code></strong> · 3 matched, 3 filtered out</span>
               <span>Megvii YOLOX-S boxes</span>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Why picgrep Comparison -->
+    <section class="block" id="why">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>Why <code>picgrep</code>?</h2>
+            <p>Built for ML engineers, QA/CI pipelines, and AI coding agents who need exact, repeatable image filtering without paying VLM tokens on every frame.</p>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th><code>picgrep</code></th>
+                <th>CLIP Tools (<code>rclip</code>)</th>
+                <th>Raw VLM / <code>vLLM</code></th>
+                <th>Dataset UIs (<code>FiftyOne</code>)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Exact counts (<code>cat{2}</code>)</strong></td>
+                <td><span class="pill pill-ready">Deterministic</span></td>
+                <td style="color:var(--text-dim)">No</td>
+                <td style="color:var(--amber)">Unreliable</td>
+                <td style="color:var(--text-muted)">Python script</td>
+              </tr>
+              <tr>
+                <td><strong>Spatial queries (<code>on</code>, <code>left-of</code>, <code>@top</code>)</strong></td>
+                <td><span class="pill pill-ready">Normalized boxes</span></td>
+                <td style="color:var(--text-dim)">No</td>
+                <td style="color:var(--amber)">Slow / costly</td>
+                <td style="color:var(--text-muted)">Python script</td>
+              </tr>
+              <tr>
+                <td><strong>Strict negation (<code>-dog</code>)</strong></td>
+                <td><span class="pill pill-ready">Guaranteed 0</span></td>
+                <td style="color:var(--text-dim)">Weak</td>
+                <td style="color:var(--amber)">Costly</td>
+                <td style="color:var(--text-muted)">Python script</td>
+              </tr>
+              <tr>
+                <td><strong>OCR regex (<code>text:/INV-\d+/</code>)</strong></td>
+                <td><span class="pill pill-ready">RapidOCR PP-OCRv4</span></td>
+                <td style="color:var(--text-dim)">No</td>
+                <td style="color:var(--amber)">Slow / costly</td>
+                <td style="color:var(--text-muted)">Plugin</td>
+              </tr>
+              <tr>
+                <td><strong>Custom <code>.onnx</code> models (Zero Python)</strong></td>
+                <td><span class="pill pill-ready">manifest.yaml</span></td>
+                <td style="color:var(--text-dim)">No</td>
+                <td style="color:var(--text-dim)">No</td>
+                <td style="color:var(--text-muted)">Python SDK</td>
+              </tr>
+              <tr>
+                <td><strong>Unix pipes, CI exit codes (<code>0/1/2</code>), MCP</strong></td>
+                <td><span class="pill pill-info">Single Binary · 35ms Warm</span></td>
+                <td style="color:var(--text-muted)">Partial</td>
+                <td style="color:var(--text-muted)">API glue</td>
+                <td style="color:var(--text-dim)">Web server</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -292,7 +426,7 @@ $ picgrep -r --limit 24 --contact-sheet grid.jpg "-blur person" ./cctv
 
   <footer>
     <div class="container" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px">
-      <div><strong>picgrep</strong> — Deterministic Vision Grep CLI in Rust (<a href="https://github.com/sunmodza/picgrep/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>)</div>
+      <div><strong>picgrep</strong> — ripgrep for images (<a href="https://github.com/sunmodza/picgrep/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>)</div>
       <div>CLI · TUI (<code>picgrep -i</code>) · MCP (<code>picgrep mcp</code>) · Planner (<code>picgrep plan</code>)</div>
     </div>
   </footer>
