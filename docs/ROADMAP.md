@@ -82,14 +82,14 @@ Every milestone below has concrete deliverables and automated verification gates
 - [x] Unit tests for the autocomplete state machine and TUI rendering via `ratatui::backend::TestBackend`.
 
 ## Milestone 9: AI Agent MCP Server (`picgrep-mcp`)
-- [ ] Implement MCP JSON-RPC 2.0 stdio server (`picgrep mcp`) supporting `initialize`, `tools/list`, `tools/call` (FR-5.5).
-- [ ] Expose tools:
+- [x] Implement MCP JSON-RPC 2.0 stdio server (`picgrep mcp`) supporting `initialize`, `tools/list`, `tools/call` (FR-5.5).
+- [x] Expose tools:
   - `picgrep_search`: run query with path, recursive, limit, format (json/contact_sheet).
   - `picgrep_models`: list installed packages with roles, costs, versions, licenses.
   - `picgrep_vocab`: list queryable vocabulary, aliases, and collisions.
   - `picgrep_explain`: dry-run query plan + static diagnostics.
   - `picgrep_contact_sheet`: generate a labeled contact sheet for matched images.
-- [ ] Integration tests driving the MCP server over piped stdin/stdout JSON-RPC messages.
+- [x] Integration tests driving the MCP server over piped stdin/stdout JSON-RPC messages.
 
 ## Milestone 10: Polish, Benchmarks, Performance & Full Verification
 - [ ] Benchmark cold-start & cached query latency (verify `< 20 ms` cached execution target on release build).
