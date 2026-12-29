@@ -30,10 +30,10 @@ Every milestone below has concrete deliverables and automated verification gates
 - [x] 50+ unit tests covering every grammar production, precedence rule, diagnostic message, static check, spatial relation, quantifier, and negation edge case.
 
 ## Milestone 3: Version-Pinned Local Cache (`picgrep-cache`)
-- [ ] Implement SQLite WAL store (`rusqlite` with bundled SQLite) at `~/.picgrep/cache.sqlite`.
-- [ ] Key by `(blake3_hash, package_id, package_version, conf_floor_bp)` and store compressed `postcard` binary blobs of `InferenceOutput` (FR-4.2).
-- [ ] Implement `get`, `put`, `stats` (entry count, DB size, hit/miss counters, breakdown by package/version), `clear` (all or by package) (FR-4.3).
-- [ ] Add concurrency & version-invalidation tests (upgrading package version or changing `conf_floor` never returns stale cache entries).
+- [x] Implement SQLite WAL store (`rusqlite` with bundled SQLite) at `~/.picgrep/cache.sqlite`.
+- [x] Key by `(blake3_hash, package_id, package_version, conf_floor_bp)` and store compressed `postcard` binary blobs of `InferenceOutput` (FR-4.2).
+- [x] Implement `get`, `put`, `stats` (entry count, DB size, hit/miss counters, breakdown by package/version), `clear` (all or by package) (FR-4.3).
+- [x] Add concurrency & version-invalidation tests (upgrading package version or changing `conf_floor` never returns stale cache entries).
 
 ## Milestone 4: Model Package Manager & Pointer Registry (`picgrep-registry`)
 - [ ] Implement manifest schema validation (`manifest.yaml` with `id`, `version`, `license`, `role`, `cost`, `default_conf`, `classes`/`tags`, `aliases`, `weights` + `sha256`, `runner`) (FR-2.2).
