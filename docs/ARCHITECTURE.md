@@ -82,6 +82,12 @@ Evaluated on box center $(cx, cy)$:
 - `@bottom-left`: $cx \le 0.40 \land cy \ge 0.60$
 - `@bottom-right`: $cx \ge 0.60 \land cy \ge 0.60$
 
+### Query Evaluation & Planner Semantics
+1. **`@region` Binding Precedence**: A trailing `@region` binds strictly to the immediately preceding term (e.g., in `red mug~0.8 left-of laptop @center`, `@center` constrains `laptop`, NOT `red mug`; to constrain `red mug`, write `red mug~0.8 @center left-of laptop` or `@center red mug~0.8 left-of laptop`).
+2. **Independent Clause Evaluation (No Cross-Clause Co-Reference)**: Distinct conjunction clauses evaluate independently (existential per clause). For example, `(warehouse:bottle{2} near person) (text:"FRAGILE" above warehouse:bottle)` passes if at least 2 bottles are near a person AND at least 1 bottle has `"FRAGILE"` above it, even if those are different bottle instances in the same image.
+3. **Low Cache Floor (`cache_conf_floor`) & Superset Lookup**: Packages cache detections at a low floor (`min(manifest.cache_conf_floor.unwrap_or(0.15), requested_conf)`) and filter per-term thresholds (`~0.8`, `~0.6`, `~0.35`) during evaluation. Lookups query `WHERE conf_floor_bp <= requested ORDER BY conf_floor_bp DESC LIMIT 1`, and writes at a lower floor atomically prune superseded higher-floor rows — so tuning `~0.8 → ~0.6 → ~0.05 → ~0.8` incurs zero duplicate cache bloat and 0 misses when moving back up!
+4. **Provider-Scoped Adaptive Cost Tie-Breaking**: Within the same `CostTier` (`very_low`, `low`, `medium`, `high`), `ExecutionPlan` breaks ties using per-model latency (`est_ms` from manifest initially, automatically updated via EMA in SQLite `model_timings_v2` keyed by `(package_id, package_version, provider)` on actual cache misses only, `batch_elapsed / batch_size`). Crop enrichers are scheduled at `max(target.effective_ms) + enricher.ms` so cheap crop filters (e.g., `core/color` at `0.4ms` after `yolo/coco` at `12ms`) run before slower siblings (`ocr/rapid` at `35ms`).
+
 ---
 
 ## 3. Tier 2 Isolated Plugin Protocol (JSON-RPC 2.0)

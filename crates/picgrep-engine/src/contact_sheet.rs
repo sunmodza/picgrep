@@ -116,8 +116,18 @@ pub fn generate_contact_sheet(
                             let tag = format!("{} {:.0}%", mbox.label, mbox.conf * 100.0);
                             let tx = (ox + rect.0 + 2).min(ox + cell_w.saturating_sub(8));
                             let ty =
-                                (oy + rect.1 + 2).min(oy + opts.tile_height.saturating_sub(10));
-                            draw_text_5x7(&mut canvas, tx, ty, &tag, color);
+                                (oy + rect.1 + 2).min(oy + opts.tile_height.saturating_sub(11));
+                            let pill_w = ((tag.chars().count() as u32) * 6 + 4)
+                                .min((ox + cell_w).saturating_sub(tx));
+                            fill_rect(
+                                &mut canvas,
+                                tx.saturating_sub(1),
+                                ty.saturating_sub(1),
+                                pill_w,
+                                10,
+                                Rgb([16, 16, 20]),
+                            );
+                            draw_text_5x7(&mut canvas, tx + 1, ty, &tag, color);
                         }
                     }
                 }

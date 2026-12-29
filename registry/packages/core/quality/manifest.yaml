@@ -7,6 +7,7 @@ role: classifier
 cost: very_low
 runner: builtin/quality
 default_conf: 0.5
+est_ms: 0.5
 tags:
   - blur
   - sharp

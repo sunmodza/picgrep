@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>picgrep — Deterministic, Pluggable-Model Vision Grep CLI in Rust</title>
+  <meta name="description" content="Deterministic, Pluggable-Model Vision Grep CLI in Rust with Scene Query DSL, Zero-Code ONNX Pack Manager, Smart Short-Circuit Planner, and Hybrid vLLM Handoff." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#top" class="brand">
+        <span class="brand-badge">pg</span>
+        <span>picgrep</span>
+        <span class="brand-ver">v0.1.0 · Rust</span>
+      </a>
+      <nav class="nav">
+        <a href="#usecases">Use-Case Finder</a>
+        <a href="#planner" class="nav-cta">Live Query Planner</a>
+        <a href="#packs">Pack Hub</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#mcp">MCP &amp; vLLM</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Showcase -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">Deterministic Vision Grep · Single Binary · Zero Python Required</div>
+          <h1>
+            Grep รูปภาพในเครื่องแบบ <span class="gradient-text">Deterministic</span><br />
+            นับเป๊ะ แยกตำแหน่งได้ เสียบ ONNX เองได้
+          </h1>
+          <p class="hero-sub">
+            <strong>picgrep</strong> คือ CLI ภาษา Rust สำหรับคัดกรอง Dataset ภาพ, ตรวจ Playwright/CI screenshot
+            และทำตัวเป็นด่านหน้า (Pre-Filter) ให้ <strong>AI Agent / vLLM</strong> ด้วยไวยากรณ์สั้นคล้าย Regex,
+            ระบบแพ็กเกจโมเดล <code>picgrep install</code> และตัววางแผน <code>picgrep plan</code> ที่บอกชัดว่าต้องลง Pack ไหนและตรงไหนต้องใช้ vLLM
+          </p>
+          <div class="hero-actions">
+            <a href="#planner" class="btn btn-primary">ลองวางแผนคิวรี (Query Planner)</a>
+            <a href="#usecases" class="btn">ค้นหา Use-Case &amp; Pack</a>
+            <a href="#packs" class="btn">ดู Pack ทั้งหมด</a>
+          </div>
+          <div class="install-bar">
+            <span><span class="prompt">$</span>picgrep install @bundle/starter</span>
+            <button class="btn btn-sm" data-copy="picgrep install @bundle/starter">Copy</button>
+          </div>
+        </div>
+
+        <div class="showcase-card">
+          <div class="term-head">
+            <div class="dots"><span></span><span></span><span></span></div>
+            <span>picgrep plan + contact-sheet</span>
+          </div>
+          <div class="term-body">
+            <div><span class="t-ok">$</span> <span class="t-cmd">picgrep plan "-blur red mug~0.8 left-of laptop near forklift"</span></div>
+            <div class="t-vlm">  Status:   HYBRID / vLLM ASSISTED (75% deterministic via picgrep packs)</div>
+            <div class="t-ok">  [READY]   core/quality, core/color (~0.5ms)</div>
+            <div class="t-warn">  [INSTALL] yolo/coco (34.2 MB, Apache-2.0) -&gt; picgrep install yolo/coco</div>
+            <div class="t-vlm">  [vLLM]    `forklift` (not in COCO 80; needs grounding VLM or custom ONNX)</div>
+            <div class="t-dim">  Hybrid Step 1: picgrep -r --contact-sheet out.jpg "-blur red mug laptop" ./imgs</div>
+            <div class="t-dim">  Hybrid Step 2: Send surviving contact sheet to vLLM (Qwen2.5-VL) -&gt; 10x cheaper</div>
+          </div>
+          <div class="sheet-preview">
+            <img src="assets/demo_contact_sheet.jpg" alt="picgrep Contact Sheet combining YOLO and OCR bounding boxes" loading="lazy" />
+            <div class="sheet-caption">
+              <span><strong>Contact Sheet จริงจาก picgrep</strong> (กรอบ YOLO + OCR + ป้ายชื่อไฟล์)</span>
+              <span>พร้อมส่งตรวจคนหรือส่งต่อเข้า VLM / vLLM</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Pillars -->
+    <section class="block" style="padding-top:28px">
+      <div class="container">
+        <div class="pillars">
+          <div class="card">
+            <span class="pillar-icon pill-ready">3-Valued Funnel</span>
+            <h3>Dual Short-Circuit</h3>
+            <p>เรียงรันโมเดลจากถูกไปแพงเสมอ (<code>very_low &rarr; medium &rarr; high</code>) ด้วยตรรกะ 3 ค่า ตัดภาพที่ไม่ผ่านทิ้งตั้งแต่ ~0.5ms ก่อนถึง YOLO/OCR</p>
+          </div>
+          <div class="card">
+            <span class="pillar-icon pill-info">Spatial &times; OCR</span>
+            <h3>Cross-Modality Join</h3>
+            <p>เทียบพิกัดข้ามโมเดลได้จริง เช่น <code>text:"FRAGILE" above warehouse:bottle</code> หรือ <code>red mug left-of laptop @center</code> ที่ CLIP ทำไม่ได้</p>
+          </div>
+          <div class="card">
+            <span class="pillar-icon pill-install">picgrep install</span>
+            <h3>Zero-Code ONNX + SHA-256</h3>
+            <p>ลงโมเดลผ่าน CLI เดียว ตรวจ SHA-256 ทุกไฟล์ เก็บแบบ content-addressed ไม่ซ้ำซ้อน และเสียบโมเดล <code>.onnx</code> ของทีมได้จากแค่ไฟล์ <code>manifest.yaml</code></p>
+          </div>
+          <div class="card">
+            <span class="pillar-icon pill-vlm">picgrep plan</span>
+            <h3>รู้ล่วงหน้าว่าตรงไหนต้องใช้ vLLM</h3>
+            <p>วิเคราะห์คิวรีก่อนรันจริง บอกชัดว่า Pack ไหนพร้อมแล้ว Pack ไหนต้องโหลด และเงื่อนไขไหนควรส่งต่อให้ <strong>vLLM</strong> หลัง pre-filter</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Use-Case & Pack Finder -->
+    <section class="block" id="usecases">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>อยากทำแบบนี้ ต้องใช้ Pack ไหน? (Use-Case Finder)</h2>
+            <p>พิมพ์โจทย์ที่ต้องการเป็นภาษาไทยหรืออังกฤษ (เช่น "ภาพเบลอ", "Playwright", "ใบเสร็จ", "หมวกนิรภัย", "สินค้า", "vLLM") เพื่อดูทันทีว่า <strong>picgrep</strong> รองรับแบบ Deterministic 100% หรือควรใช้คู่กับ <strong>vLLM</strong></p>
+          </div>
+        </div>
+
+        <div class="controls-row">
+          <input id="usecase-search" class="input" type="search" placeholder="ค้นหาโจทย์... เช่น ตรวจใบเสร็จ, ภาพเบลอ, หมวกนิรภัย, Playwright, สีแดง, defect..." />
+          <div class="tabs">
+            <button class="tab active" data-uc-filter="all">ทั้งหมด</button>
+            <button class="tab" data-uc-filter="deterministic">100% Deterministic</button>
+            <button class="tab" data-uc-filter="hybrid">Hybrid + vLLM</button>
+            <button class="tab" data-uc-filter="custom">Custom ONNX</button>
+          </div>
+        </div>
+
+        <div id="usecase-grid" class="usecase-grid"></div>
+      </div>
+    </section>
+
+    <!-- Interactive Live `picgrep plan` Studio -->
+    <section class="block" id="planner">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>Interactive <code>picgrep plan</code> Studio</h2>
+            <p>ลองพิมพ์คำสั่ง DSL อะไรก็ได้แล้วดูแผนการทำงานจริงแบบเดียวกับคำสั่ง <code>picgrep plan "&lt;query&gt;"</code> ใน CLI — เช็ก Pack ที่ต้องโหลด, ลำดับ Short-Circuit และจุดที่ต้องส่งต่อให้ <strong>vLLM</strong></p>
+          </div>
+        </div>
+
+        <div class="planner-shell">
+          <div class="presets">
+            <span style="font-size:0.8rem;color:var(--text-dim);align-self:center;margin-right:4px">ลองกดตัวอย่าง:</span>
+            <button class="preset-chip" data-plan="-blur red mug~0.8 left-of laptop @center">-blur red mug~0.8 left-of laptop @center</button>
+            <button class="preset-chip" data-plan='cat{2} on sofa -dog text:/INV-\d+/ @top-right'>cat{2} on sofa -dog text:/INV-\d+/</button>
+            <button class="preset-chip" data-plan="-blur person wearing_helmet near forklift">Hybrid vLLM: person + helmet + forklift</button>
+            <button class="preset-chip" data-plan="-blur smiling:person near mug">Hybrid vLLM: smiling:person near mug</button>
+            <button class="preset-chip" data-plan="orange">Collision Check: orange</button>
+            <button class="preset-chip" data-plan="blur on sofa">Role Check: blur on sofa</button>
+          </div>
+
+          <div class="controls-row" style="margin-bottom:0">
+            <input id="planner-input" class="input input-mono" type="text" placeholder='พิมพ์คิวรี เช่น -blur cat{2} on sofa -dog text:"Error 500"' />
+          </div>
+
+          <div id="installed-toggles" class="installed-toggles"></div>
+          <div id="planner-output"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pack Hub & Vocab Explorer -->
+    <section class="block" id="packs">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>Pack Hub &amp; Vocabulary Explorer</h2>
+            <p>รวม Bundle และ Pack ทั้งหมดที่มากับ <code>picgrep</code> ค้นหาได้ถึงระดับคลาสและ alias (เช่นพิมพ์ <code>mug</code>, <code>couch</code>, <code>blurry</code>, <code>laptop</code>) กดดู SHA-256 และ <code>manifest.yaml</code> ได้ทุกตัว</p>
+          </div>
+        </div>
+
+        <h3 style="margin:0 0 12px;font-size:1rem;color:var(--text-muted)">Official Bundles (ติดตั้งทีเดียวจบผ่าน <code>picgrep install</code>)</h3>
+        <div id="bundle-grid" class="bundle-grid"></div>
+
+        <div class="controls-row">
+          <input id="pack-search" class="input" type="search" placeholder="ค้นหา Pack, คลาสวัตถุ, แท็ก หรือ Alias... เช่น cup, mug, sofa, blur, ocr, vllm..." />
+          <div class="tabs">
+            <button class="tab active" data-pack-role="all">All Roles</button>
+            <button class="tab" data-pack-role="classifier">classifier</button>
+            <button class="tab" data-pack-role="enricher">enricher</button>
+            <button class="tab" data-pack-role="detector">detector</button>
+            <button class="tab" data-pack-role="ocr">ocr</button>
+            <button class="tab" data-pack-role="open_vocab">open_vocab</button>
+            <button class="tab" data-pack-role="vlm">vLLM / VLM</button>
+          </div>
+        </div>
+
+        <div id="pack-grid" class="pack-grid"></div>
+      </div>
+    </section>
+
+    <!-- Benchmarks -->
+    <section class="block" id="benchmarks">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>Benchmarks (แยกโปร่งใสชัดเจน)</h2>
+            <p>แยกตัวเลข <strong>ORT Pipeline Smoke Benchmark</strong> (กราฟ ONNX สังเคราะห์เพื่อวัด overhead ของแกน Rust + Short-Circuit + SQLite WAL) ออกจาก <strong>Real Pretrained Benchmark</strong> (YOLOX-S + RapidOCR PP-OCRv4 บนภาพจริง)</p>
+          </div>
+        </div>
+
+        <div class="table-wrap" style="margin-bottom:20px">
+          <table>
+            <thead>
+              <tr>
+                <th>ORT Pipeline Smoke Benchmark (300 images · Synthetic ONNX IR v8 / opset 17 · Windows CPU)</th>
+                <th>Wall Time</th>
+                <th>quality Calls</th>
+                <th>onnx-yolo Calls</th>
+                <th>onnx-ocr Calls</th>
+                <th>Speedup</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Naive (No Short-Circuit)</strong></td>
+                <td><code>605 ms</code></td>
+                <td>300</td>
+                <td>300</td>
+                <td>300</td>
+                <td>1.0&times;</td>
+              </tr>
+              <tr>
+                <td><strong>Funnel Short-Circuit (Cold)</strong></td>
+                <td><code>251 ms</code></td>
+                <td>300</td>
+                <td>120 <span class="pill pill-ready">-60%</span></td>
+                <td>60 <span class="pill pill-ready">-80%</span></td>
+                <td><strong>2.4&times;</strong></td>
+              </tr>
+              <tr>
+                <td><strong>Warm SQLite WAL Cache (2nd Run)</strong></td>
+                <td><code>15 ms</code></td>
+                <td>0</td>
+                <td>0</td>
+                <td>0</td>
+                <td><strong>40.3&times;</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:8px">
+            <h3 style="margin:0">Real Pretrained Benchmark (YOLOX-S + RapidOCR PP-OCRv4)</h3>
+            <span class="pill pill-install">Ready to Run on Your Machine</span>
+          </div>
+          <p style="margin-bottom:12px">ติดตั้งน้ำหนักจริงผ่าน <code>picgrep install @bundle/starter</code> แล้วรัน <code>picgrep -r --explain</code> บนชุดภาพจริง (Playwright screenshots / product photos) เพื่อวัดเวลาจริงบน CPU / DirectML / CUDA ของคุณ</p>
+          <div class="code-box">$ picgrep install @bundle/starter
+$ picgrep doctor
+$ picgrep -r --explain --contact-sheet review.jpg "-blur red mug left-of laptop" ./photos</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MCP & Hybrid vLLM Integration -->
+    <section class="block" id="mcp">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>AI Agent (MCP) &amp; Hybrid vLLM Architecture</h2>
+            <p>ให้ <code>picgrep</code> ทำหน้าที่กรองภาพ 90% ออกแบบเร็วและ Deterministic ก่อนส่งภาพที่รอดเป็น <strong>Contact Sheet</strong> หรือ <strong>JSONL</strong> ให้ Claude Code, Gemini CLI, Codex หรือ Local <strong>vLLM</strong></p>
+          </div>
+        </div>
+
+        <div class="plan-grid">
+          <div class="card">
+            <h3>1. MCP Server สำหรับ AI Coding Agents</h3>
+            <p style="margin-bottom:12px">เปิด 6 เครื่องมือมาตรฐาน: <code>picgrep_plan</code>, <code>picgrep_search</code>, <code>picgrep_models</code>, <code>picgrep_vocab</code>, <code>picgrep_explain</code> และ <code>picgrep_contact_sheet</code></p>
+            <div class="code-box">{
+  "mcpServers": {
+    "picgrep": {
+      "command": "picgrep",
+      "args": ["mcp"]
+    }
+  }
+}</div>
+          </div>
+
+          <div class="card">
+            <h3>2. Hybrid <code>picgrep</code> &rarr; <code>vLLM</code> Pipeline</h3>
+            <p style="margin-bottom:12px">ใช้ <code>picgrep plan --json</code> ให้ Agent ตัดสินใจอัตโนมัติว่าคิวรีไหนรันจบใน picgrep ได้เลย และคิวรีไหนต้องส่ง Contact Sheet ต่อเข้า vLLM</p>
+            <div class="code-box"># Step 1: ถาม picgrep ว่าต้องลงอะไรและต้องใช้ vLLM ตรงไหน
+$ picgrep plan "-blur person wearing_helmet near forklift"
+
+# Step 2: คัดเฉพาะภาพคมชัดที่มีคน (~5-15% ของทั้งโฟลเดอร์)
+$ picgrep -r --limit 24 --contact-sheet stage1.jpg "-blur person" ./cctv
+
+# Step 3: ส่ง stage1.jpg ให้ vLLM (Qwen2.5-VL / Gemma-3) ตรวจ PPE</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px">
+      <div><strong>picgrep</strong> — Deterministic, Pluggable-Model Vision Grep CLI in Rust (MIT License)</div>
+      <div>CLI · TUI (<code>picgrep -i</code>) · MCP (<code>picgrep mcp</code>) · Planner (<code>picgrep plan</code>)</div>
+    </div>
+  </footer>
+
+  <!-- Pack Manifest & Vocab Inspector Modal -->
+  <div id="pack-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal" id="pack-modal-body"></div>
+  </div>
+
+  <script src="data/catalog.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

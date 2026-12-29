@@ -53,6 +53,8 @@ mod tests {
                 cost: CostTier::VeryLow,
                 runner: "builtin/quality".into(),
                 default_conf: 0.5,
+                cache_conf_floor: None,
+                est_ms: None,
                 input_size: None,
                 classes: vec![],
                 tags: vec![
@@ -63,7 +65,9 @@ mod tests {
                 ],
                 aliases: BTreeMap::new(),
                 weights: vec![],
+                assets: vec![],
                 plugin: None,
+                preprocess: Default::default(),
             },
             Manifest {
                 id: "core/color".into(),
@@ -75,6 +79,8 @@ mod tests {
                 cost: CostTier::VeryLow,
                 runner: "builtin/color".into(),
                 default_conf: 0.25,
+                cache_conf_floor: None,
+                est_ms: None,
                 input_size: None,
                 classes: vec![],
                 tags: vec![
@@ -85,7 +91,9 @@ mod tests {
                 ],
                 aliases: BTreeMap::new(),
                 weights: vec![],
+                assets: vec![],
                 plugin: None,
+                preprocess: Default::default(),
             },
             Manifest {
                 id: "yolo/coco".into(),
@@ -97,6 +105,8 @@ mod tests {
                 cost: CostTier::Medium,
                 runner: "onnx-yolo".into(),
                 default_conf: 0.35,
+                cache_conf_floor: None,
+                est_ms: None,
                 input_size: Some([640, 640]),
                 classes: vec![
                     "cat".into(),
@@ -111,7 +121,9 @@ mod tests {
                 tags: vec![],
                 aliases: yolo_aliases,
                 weights: vec![],
+                assets: vec![],
                 plugin: None,
+                preprocess: Default::default(),
             },
             Manifest {
                 id: "ocr/rapid".into(),
@@ -123,12 +135,16 @@ mod tests {
                 cost: CostTier::Medium,
                 runner: "onnx-ocr".into(),
                 default_conf: 0.5,
+                cache_conf_floor: None,
+                est_ms: None,
                 input_size: None,
                 classes: vec![],
                 tags: vec![],
                 aliases: BTreeMap::new(),
                 weights: vec![],
+                assets: vec![],
                 plugin: None,
+                preprocess: Default::default(),
             },
             Manifest {
                 id: "clip/open".into(),
@@ -140,12 +156,16 @@ mod tests {
                 cost: CostTier::High,
                 runner: "onnx-clip".into(),
                 default_conf: 0.25,
+                cache_conf_floor: None,
+                est_ms: None,
                 input_size: None,
                 classes: vec![],
                 tags: vec!["outdoor".into()],
                 aliases: BTreeMap::new(),
                 weights: vec![],
+                assets: vec![],
                 plugin: None,
+                preprocess: Default::default(),
             },
         ]
     }
@@ -161,12 +181,16 @@ mod tests {
             cost: CostTier::Low,
             runner: "onnx-yolo".into(),
             default_conf: 0.4,
+            cache_conf_floor: None,
+            est_ms: None,
             input_size: Some([640, 640]),
             classes: vec!["box".into(), "defect".into()],
             tags: vec![],
             aliases: BTreeMap::new(),
             weights: vec![],
+            assets: vec![],
             plugin: None,
+            preprocess: Default::default(),
         }
     }
 

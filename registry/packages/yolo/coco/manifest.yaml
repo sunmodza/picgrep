@@ -2,12 +2,20 @@ id: yolo/coco
 version: 1.0.0
 license: Apache-2.0
 commercial_use: true
-description: General-purpose COCO object detector running via zero-code ONNX Runtime.
+description: General-purpose 80-class COCO object detector (Megvii YOLOX-S) running via zero-code ONNX Runtime.
 role: detector
 cost: medium
 runner: onnx-yolo
 default_conf: 0.35
+cache_conf_floor: 0.15
+est_ms: 12.0
 input_size: [640, 640]
+preprocess:
+  color_order: bgr
+  scale: raw255
+  pad_value: 114
+  letterbox_align: top_left
+  decode_grid: true
 classes:
   - person
   - bicycle
@@ -43,10 +51,16 @@ classes:
   - snowboard
   - sports_ball
   - kite
+  - baseball_bat
+  - baseball_glove
+  - skateboard
+  - surfboard
+  - tennis_racket
   - bottle
   - wine_glass
   - cup
   - fork
+  - coco_class_43
   - spoon
   - bowl
   - banana
@@ -79,6 +93,7 @@ classes:
   - book
   - clock
   - vase
+  - coco_class_76
   - teddy_bear
   - hair_drier
   - toothbrush
@@ -95,7 +110,7 @@ aliases:
   motorbike: motorcycle
   human: person
 weights:
-  - name: yolov8n.onnx
-    url: https://huggingface.co/picgrep/starter-weights/resolve/main/yolov8n.onnx
-    sha256: 0000000000000000000000000000000000000000000000000000000000000000
-    size_bytes: 12800000
+  - name: yolox_s.onnx
+    url: https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx
+    sha256: c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063
+    size_bytes: 35887020

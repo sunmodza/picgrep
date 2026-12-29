@@ -7,6 +7,8 @@ role: open_vocab
 cost: high
 runner: onnx-clip
 default_conf: 0.25
+cache_conf_floor: 0.15
+est_ms: 80.0
 tags:
   - indoor
   - outdoor

@@ -81,6 +81,30 @@ fn cli_exit_codes_flags_stdin_pipe_json_jsonl_explain_and_contact_sheet() {
     assert_eq!(vocab_out.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&vocab_out.stdout).contains("blur"));
 
+    // 1b. `picgrep plan` advises missing packs + VLM/vLLM handoff + JSON output
+    let plan_out = picgrep_bin()
+        .env("PICGREP_HOME", home.path())
+        .args(["plan", "--json", "-blur red mug near forklift"])
+        .output()
+        .unwrap();
+    assert_eq!(plan_out.status.code(), Some(0));
+    let plan_json: serde_json::Value = serde_json::from_slice(&plan_out.stdout).unwrap();
+    assert_eq!(plan_json["readiness"], "vlm_assisted");
+    assert!(plan_json["missing_packs_to_install"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["id"] == "yolo/coco"));
+    assert!(plan_json["vlm_requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["term"] == "forklift"));
+    assert!(plan_json["hybrid_prefilter_query"]
+        .as_str()
+        .unwrap()
+        .contains("-blur"));
+
     // 2. Leading hyphen negation query (`-blur red`) + exit code 0 (match) + non-recursive
     let q_out = picgrep_bin()
         .env("PICGREP_HOME", home.path())

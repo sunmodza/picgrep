@@ -11,5 +11,6 @@ pub use error::CoreError;
 pub use geometry::{BoundingBox, FrameAnchor, SpatialRelation};
 pub use inference::{Detection, InferenceOutput, OcrSpan, SceneTag};
 pub use manifest::{
-    BundleManifest, CostTier, Manifest, PluginSpec, PluginTransport, Role, WeightSource,
+    BundleManifest, ColorOrder, CostTier, InputScale, LetterboxAlign, Manifest, PluginSpec,
+    PluginTransport, PreprocessSpec, Role, WeightSource,
 };

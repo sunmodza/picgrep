@@ -1,16 +1,22 @@
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use ndarray::Array4;
-use ort::ep;
+use ort::ep::{self, ExecutionProvider as OrtExecutionProvider};
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
 use picgrep_core::{
-    BoundingBox, Detection, ExecutionProviderPref, InferenceOutput, Manifest, OcrSpan, SceneTag,
+    BoundingBox, ColorOrder, Detection, ExecutionProviderPref, InferenceOutput, InputScale,
+    Manifest, OcrSpan, PicgrepPaths, PreprocessSpec, SceneTag,
 };
 
-use crate::decode::{letterbox_rgb, resize_rgb, DecodedImage, LetterboxInfo};
+use crate::decode::{
+    crop_rgb, letterbox_rgb_with_options, resize_ocr_rec_crop, resize_pad_multiple_32, resize_rgb,
+    DecodedImage, LetterboxInfo,
+};
 use crate::error::RunnerError;
 use crate::Runner;
 
@@ -21,6 +27,95 @@ pub enum ExecutionProvider {
     CoreMl,
     DirectMl,
     Cpu,
+}
+
+/// Discovery snapshot of local ONNX Runtime shared libraries.
+#[derive(Debug, Clone)]
+pub struct RuntimeInfo {
+    pub dylib_path: Option<PathBuf>,
+    pub searched_paths: Vec<PathBuf>,
+    pub preferred_providers: Vec<ExecutionProvider>,
+}
+
+/// Full live runtime diagnostics returned for `picgrep doctor`.
+#[derive(Debug, Clone)]
+pub struct RuntimeDiagnostics {
+    pub info: RuntimeInfo,
+    pub init_ok: bool,
+    pub init_error: Option<String>,
+    pub ort_build_info: Option<String>,
+    pub ort_version: Option<String>,
+    pub available_providers: Vec<String>,
+    pub is_windows_system_v17: bool,
+}
+
+/// Platform-specific ONNX Runtime shared library filename.
+pub fn onnxruntime_lib_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "onnxruntime.dll"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "libonnxruntime.dylib"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "libonnxruntime.so"
+    }
+}
+
+/// Searches standard locations for the ONNX Runtime shared library in priority order:
+/// 1. `ORT_DYLIB_PATH` environment variable
+/// 2. `<PICGREP_HOME>/runtime/<lib>`
+/// 3. `<picgrep_exe_dir>/<lib>`
+/// 4. OS system library locations (e.g. `C:\Windows\System32\onnxruntime.dll` on Windows 11)
+pub fn detect_runtime_info(
+    paths: Option<&PicgrepPaths>,
+    ep_pref: ExecutionProviderPref,
+) -> RuntimeInfo {
+    let lib = onnxruntime_lib_name();
+    let mut candidates = Vec::new();
+
+    if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
+        if !env_path.trim().is_empty() {
+            candidates.push(PathBuf::from(env_path));
+        }
+    }
+    if let Some(p) = paths {
+        candidates.push(p.root().join("runtime").join(lib));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(lib));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        candidates.push(PathBuf::from(r"C:\Windows\System32\onnxruntime.dll"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        candidates.push(PathBuf::from("/opt/homebrew/lib/libonnxruntime.dylib"));
+        candidates.push(PathBuf::from("/usr/local/lib/libonnxruntime.dylib"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        candidates.push(PathBuf::from("/usr/lib/libonnxruntime.so"));
+        candidates.push(PathBuf::from("/usr/local/lib/libonnxruntime.so"));
+        candidates.push(PathBuf::from("/usr/lib/x86_64-linux-gnu/libonnxruntime.so"));
+        candidates.push(PathBuf::from(
+            "/usr/lib/aarch64-linux-gnu/libonnxruntime.so",
+        ));
+    }
+
+    let dylib_path = candidates.iter().find(|p| p.is_file()).cloned();
+    RuntimeInfo {
+        dylib_path,
+        searched_paths: candidates,
+        preferred_providers: execution_provider_order(ep_pref),
+    }
 }
 
 /// Resolves ordered execution provider preference list (always terminating with CPU fallback).
@@ -53,39 +148,177 @@ pub fn execution_provider_order(pref: ExecutionProviderPref) -> Vec<ExecutionPro
     }
 }
 
+static ORT_ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
+
+/// Initializes (once per process) the ONNX Runtime dynamic environment, probing standard library paths.
+pub fn get_or_init_ort_env(
+    paths: Option<&PicgrepPaths>,
+    ep_pref: ExecutionProviderPref,
+) -> Result<&'static ort::environment::Environment, RunnerError> {
+    let res = ORT_ENV.get_or_init(|| {
+        let info = detect_runtime_info(paths, ep_pref);
+        let mut providers: Vec<ep::ExecutionProviderDispatch> = Vec::new();
+        for p in &info.preferred_providers {
+            match p {
+                #[cfg(feature = "cuda")]
+                ExecutionProvider::Cuda => providers.push(ep::CUDA::default().build()),
+                #[cfg(feature = "coreml")]
+                ExecutionProvider::CoreMl => providers.push(ep::CoreML::default().build()),
+                #[cfg(feature = "directml")]
+                ExecutionProvider::DirectMl => providers.push(ep::DirectML::default().build()),
+                ExecutionProvider::Cpu => providers.push(ep::CPU::default().build()),
+                #[allow(unreachable_patterns)]
+                _ => {}
+            }
+        }
+        if providers.is_empty() {
+            providers.push(ep::CPU::default().build());
+        }
+
+        let builder = if let Some(ref dylib) = info.dylib_path {
+            ort::init_from(dylib).map_err(|e| {
+                format!("failed to load ONNX Runtime library `{}`: {e}", dylib.display())
+            })?
+        } else {
+            ort::init_from(onnxruntime_lib_name()).map_err(|e| {
+                format!(
+                    "could not locate `{}` ({e}). Set ORT_DYLIB_PATH or place `{}` into `~/.picgrep/runtime/`",
+                    onnxruntime_lib_name(),
+                    onnxruntime_lib_name()
+                )
+            })?
+        };
+
+        builder
+            .with_execution_providers(providers)
+            .build()
+            .map_err(|e| e.to_string())
+    });
+
+    res.as_ref().map_err(|e| RunnerError::Onnx(e.clone()))
+}
+
+/// Probes the live ONNX Runtime library version, build info, and available execution providers (`picgrep doctor`).
+pub fn probe_runtime_diagnostics(
+    paths: Option<&PicgrepPaths>,
+    ep_pref: ExecutionProviderPref,
+) -> RuntimeDiagnostics {
+    let info = detect_runtime_info(paths, ep_pref);
+    let init_res = get_or_init_ort_env(paths, ep_pref);
+
+    match init_res {
+        Ok(_) => {
+            let build_info = ort::info().to_string();
+            let ort_version = extract_ort_version(&build_info, info.dylib_path.as_deref());
+            let mut available = Vec::new();
+            if ep::CPU::is_available().unwrap_or(false) {
+                available.push("CPU".to_string());
+            }
+            #[cfg(feature = "cuda")]
+            if ep::CUDA::is_available().unwrap_or(false) {
+                available.push("CUDA".to_string());
+            }
+            #[cfg(feature = "directml")]
+            if ep::DirectML::is_available().unwrap_or(false) {
+                available.push("DirectML".to_string());
+            }
+            #[cfg(feature = "coreml")]
+            if ep::CoreML::is_available().unwrap_or(false) {
+                available.push("CoreML".to_string());
+            }
+
+            let is_win_sys = info.dylib_path.as_ref().is_some_and(|p| {
+                p.to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains("system32\\onnxruntime.dll")
+            });
+            let is_v17 = ort_version
+                .as_deref()
+                .is_some_and(|v| v.starts_with("1.17"));
+
+            RuntimeDiagnostics {
+                info,
+                init_ok: true,
+                init_error: None,
+                ort_build_info: Some(build_info),
+                ort_version,
+                available_providers: available,
+                is_windows_system_v17: is_win_sys || is_v17,
+            }
+        }
+        Err(e) => RuntimeDiagnostics {
+            info,
+            init_ok: false,
+            init_error: Some(e.to_string()),
+            ort_build_info: None,
+            ort_version: None,
+            available_providers: Vec::new(),
+            is_windows_system_v17: false,
+        },
+    }
+}
+
+fn extract_ort_version(build_info: &str, dylib_path: Option<&Path>) -> Option<String> {
+    // 1. Check `git-branch=rel-1.xx.x` inside `ort::info()`
+    if let Some(rest) = build_info.split("git-branch=").nth(1) {
+        let branch = rest.split([',', ' ', '\n']).next().unwrap_or("").trim();
+        let cleaned = branch.strip_prefix("rel-").unwrap_or(branch);
+        if cleaned.starts_with("1.") || cleaned.starts_with("2.") {
+            return Some(cleaned.to_string());
+        }
+    }
+    // 2. Fallback on Windows: scan UTF-16LE `FileVersion` metadata in PE resource section (safe Rust, no `unsafe`)
+    if let Some(path) = dylib_path {
+        if let Some(v) = scan_pe_utf16_version(path) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn scan_pe_utf16_version(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    let needle: Vec<u8> = "FileVersion\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let pos = bytes
+        .windows(needle.len())
+        .position(|w| w == needle.as_slice())?;
+    let mut cursor = pos + needle.len();
+    // Skip UTF-16LE null padding between key and value
+    while cursor + 1 < bytes.len() && bytes[cursor] == 0 && bytes[cursor + 1] == 0 {
+        cursor += 2;
+    }
+    let mut u16s = Vec::new();
+    while cursor + 1 < bytes.len() && u16s.len() < 64 {
+        let code = u16::from_le_bytes([bytes[cursor], bytes[cursor + 1]]);
+        if code == 0 {
+            break;
+        }
+        u16s.push(code);
+        cursor += 2;
+    }
+    let s = String::from_utf16(&u16s).ok()?;
+    if s.trim().is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
 fn load_onnx_session(
-    weight_path: &PathBuf,
+    weight_path: &Path,
+    paths: Option<&PicgrepPaths>,
     ep_pref: ExecutionProviderPref,
 ) -> Result<Session, RunnerError> {
     if !weight_path.exists() {
-        return Err(RunnerError::MissingWeight(weight_path.clone()));
+        return Err(RunnerError::MissingWeight(weight_path.to_path_buf()));
     }
-    let mut providers: Vec<ep::ExecutionProviderDispatch> = Vec::new();
-    for p in execution_provider_order(ep_pref) {
-        match p {
-            #[cfg(feature = "cuda")]
-            ExecutionProvider::Cuda => providers.push(ep::CUDA::default().build()),
-            #[cfg(feature = "coreml")]
-            ExecutionProvider::CoreMl => providers.push(ep::CoreML::default().build()),
-            #[cfg(feature = "directml")]
-            ExecutionProvider::DirectMl => providers.push(ep::DirectML::default().build()),
-            ExecutionProvider::Cpu => providers.push(ep::CPU::default().build()),
-            #[allow(unreachable_patterns)]
-            _ => {}
-        }
-    }
-    if providers.is_empty() {
-        providers.push(ep::CPU::default().build());
-    }
-
-    let env = ort::init()
-        .with_execution_providers(providers)
-        .build()
-        .map_err(|e| RunnerError::Onnx(e.to_string()))?;
-
-    let mut builder = Session::builder(&env)
+    let env = get_or_init_ort_env(paths, ep_pref)?;
+    let mut builder = Session::builder(env)
         .map_err(|e| RunnerError::Onnx(e.to_string()))?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .with_optimization_level(GraphOptimizationLevel::All)
         .map_err(|e| RunnerError::Onnx(e.to_string()))?;
 
     builder
@@ -93,10 +326,11 @@ fn load_onnx_session(
         .map_err(|e| RunnerError::Onnx(e.to_string()))
 }
 
-/// Tier-1 Zero-Code ONNX YOLO object detector runner (`onnx-yolo`).
+/// Tier-1 Zero-Code ONNX YOLO / YOLOX object detector runner (`onnx-yolo`).
 pub struct OnnxYoloRunner {
     manifest: Manifest,
     weight_path: PathBuf,
+    picgrep_paths: Option<PicgrepPaths>,
     ep_pref: ExecutionProviderPref,
     batch_size: usize,
     session: Mutex<Option<Session>>,
@@ -112,10 +346,16 @@ impl OnnxYoloRunner {
         Self {
             manifest,
             weight_path,
+            picgrep_paths: None,
             ep_pref,
             batch_size: batch_size.max(1),
             session: Mutex::new(None),
         }
+    }
+
+    pub fn with_paths(mut self, paths: PicgrepPaths) -> Self {
+        self.picgrep_paths = Some(paths);
+        self
     }
 
     fn input_dims(&self) -> (u32, u32) {
@@ -123,6 +363,69 @@ impl OnnxYoloRunner {
             .input_size
             .map(|[w, h]| (w, h))
             .unwrap_or((640, 640))
+    }
+
+    fn run_chunk(
+        session: &mut Session,
+        chunk: &[&DecodedImage],
+        tw: u32,
+        th: u32,
+        classes: &[String],
+        preprocess: &PreprocessSpec,
+        conf_floor: f32,
+    ) -> Result<Vec<InferenceOutput>, RunnerError> {
+        let b = chunk.len();
+        let mut tensor = Array4::<f32>::zeros((b, 3, th as usize, tw as usize));
+        let mut lb_infos = Vec::with_capacity(b);
+
+        for (bi, img) in chunk.iter().enumerate() {
+            let (rgb, info) = letterbox_rgb_with_options(
+                img,
+                tw,
+                th,
+                preprocess.pad_value,
+                preprocess.letterbox_align,
+            )?;
+            lb_infos.push(info);
+            fill_nchw_configured(
+                &mut tensor,
+                bi,
+                &rgb,
+                tw as usize,
+                th as usize,
+                preprocess.color_order,
+                preprocess.scale,
+            );
+        }
+
+        let input_val = Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
+        let outputs = session
+            .run(ort::inputs![input_val])
+            .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+
+        let (shape, data) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+
+        let dims: Vec<usize> = shape.iter().map(|&d| d as usize).collect();
+        let mut out = Vec::with_capacity(b);
+        for (bi, info) in lb_infos.iter().enumerate() {
+            let dets = decode_yolo_output_with_options(
+                &dims,
+                data,
+                bi,
+                classes,
+                info,
+                conf_floor,
+                0.45,
+                preprocess.decode_grid,
+            );
+            out.push(InferenceOutput {
+                detections: dets,
+                ..Default::default()
+            });
+        }
+        Ok(out)
     }
 }
 
@@ -145,48 +448,43 @@ impl Runner for OnnxYoloRunner {
             .lock()
             .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
         if guard.is_none() {
-            *guard = Some(load_onnx_session(&self.weight_path, self.ep_pref)?);
+            *guard = Some(load_onnx_session(
+                &self.weight_path,
+                self.picgrep_paths.as_ref(),
+                self.ep_pref,
+            )?);
         }
         let session = guard.as_mut().unwrap();
         let (tw, th) = self.input_dims();
         let mut all_outputs = Vec::with_capacity(batch.len());
 
         for chunk in batch.chunks(self.batch_size) {
-            let b = chunk.len();
-            let mut tensor = Array4::<f32>::zeros((b, 3, th as usize, tw as usize));
-            let mut lb_infos = Vec::with_capacity(b);
-
-            for (bi, img) in chunk.iter().enumerate() {
-                let (rgb, info) = letterbox_rgb(img, tw, th)?;
-                lb_infos.push(info);
-                fill_nchw_unit(&mut tensor, bi, &rgb, tw as usize, th as usize);
-            }
-
-            let input_val =
-                Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
-            let outputs = session
-                .run(ort::inputs![input_val])
-                .map_err(|e| RunnerError::Onnx(e.to_string()))?;
-
-            let (shape, data) = outputs[0]
-                .try_extract_tensor::<f32>()
-                .map_err(|e| RunnerError::Onnx(e.to_string()))?;
-
-            let dims: Vec<usize> = shape.iter().map(|&d| d as usize).collect();
-            for (bi, info) in lb_infos.iter().enumerate() {
-                let dets = decode_yolo_output(
-                    &dims,
-                    data,
-                    bi,
-                    &self.manifest.classes,
-                    info,
-                    conf_floor,
-                    0.45,
-                );
-                all_outputs.push(InferenceOutput {
-                    detections: dets,
-                    ..Default::default()
-                });
+            match Self::run_chunk(
+                session,
+                chunk,
+                tw,
+                th,
+                &self.manifest.classes,
+                &self.manifest.preprocess,
+                conf_floor,
+            ) {
+                Ok(out) => all_outputs.extend(out),
+                // Many exported ONNX models have a static batch dimension of 1; gracefully fall back to batch=1.
+                Err(_) if chunk.len() > 1 => {
+                    for single in chunk {
+                        let out = Self::run_chunk(
+                            session,
+                            &[*single],
+                            tw,
+                            th,
+                            &self.manifest.classes,
+                            &self.manifest.preprocess,
+                            conf_floor,
+                        )?;
+                        all_outputs.extend(out);
+                    }
+                }
+                Err(e) => return Err(e),
             }
         }
 
@@ -198,6 +496,7 @@ impl Runner for OnnxYoloRunner {
 pub struct OnnxClassifierRunner {
     manifest: Manifest,
     weight_path: PathBuf,
+    picgrep_paths: Option<PicgrepPaths>,
     ep_pref: ExecutionProviderPref,
     batch_size: usize,
     session: Mutex<Option<Session>>,
@@ -213,10 +512,16 @@ impl OnnxClassifierRunner {
         Self {
             manifest,
             weight_path,
+            picgrep_paths: None,
             ep_pref,
             batch_size: batch_size.max(1),
             session: Mutex::new(None),
         }
+    }
+
+    pub fn with_paths(mut self, paths: PicgrepPaths) -> Self {
+        self.picgrep_paths = Some(paths);
+        self
     }
 }
 
@@ -239,7 +544,11 @@ impl Runner for OnnxClassifierRunner {
             .lock()
             .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
         if guard.is_none() {
-            *guard = Some(load_onnx_session(&self.weight_path, self.ep_pref)?);
+            *guard = Some(load_onnx_session(
+                &self.weight_path,
+                self.picgrep_paths.as_ref(),
+                self.ep_pref,
+            )?);
         }
         let session = guard.as_mut().unwrap();
         let (tw, th) = self
@@ -259,7 +568,15 @@ impl Runner for OnnxClassifierRunner {
             let mut tensor = Array4::<f32>::zeros((b, 3, th as usize, tw as usize));
             for (bi, img) in chunk.iter().enumerate() {
                 let rgb = resize_rgb(img, tw, th)?;
-                fill_nchw_imagenet(&mut tensor, bi, &rgb, tw as usize, th as usize);
+                fill_nchw_configured(
+                    &mut tensor,
+                    bi,
+                    &rgb,
+                    tw as usize,
+                    th as usize,
+                    self.manifest.preprocess.color_order,
+                    InputScale::Imagenet,
+                );
             }
             let input_val =
                 Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
@@ -295,12 +612,108 @@ impl Runner for OnnxClassifierRunner {
     }
 }
 
-/// Tier-1 Zero-Code ONNX OCR runner (`onnx-ocr`).
+/// CTC character dictionary matching official PaddleOCR / RapidOCR `CTCLabelDecode`:
+/// - Index `0`: CTC blank token (`None`)
+/// - Indices `1..=N`: lines from `ppocr_keys_v1.txt` (each line = 1 character)
+/// - Index `N + 1` (when `use_space_char == true`): `' '` (space)
+#[derive(Debug, Clone)]
+pub struct CtcDictionary {
+    /// Entry 0 is `None` (blank); indices `1..` hold decoded characters.
+    entries: Vec<Option<char>>,
+}
+
+impl CtcDictionary {
+    /// Parses a PaddleOCR / RapidOCR `ppocr_keys_v1.txt` dictionary file.
+    pub fn from_ppocr_keys_text(raw: &str, use_space_char: bool) -> Self {
+        let mut entries = Vec::with_capacity(raw.lines().count() + 2);
+        entries.push(None); // index 0 = CTC blank
+        for line in raw.split('\n') {
+            let clean = line.strip_suffix('\r').unwrap_or(line);
+            if let Some(ch) = clean.chars().next() {
+                entries.push(Some(ch));
+            }
+        }
+        if use_space_char {
+            entries.push(Some(' '));
+        }
+        Self { entries }
+    }
+
+    /// Creates a dictionary from an inline alphabet string (`index 0 = blank`, `1..=N = chars`).
+    pub fn from_alphabet(alphabet: &str) -> Self {
+        let mut entries = Vec::with_capacity(alphabet.chars().count() + 1);
+        entries.push(None);
+        for ch in alphabet.chars() {
+            entries.push(Some(ch));
+        }
+        Self { entries }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.len() <= 1
+    }
+
+    pub fn get(&self, index: usize) -> Option<char> {
+        self.entries.get(index).copied().flatten()
+    }
+
+    /// Greedy CTC decode collapsing consecutive identical tokens and dropping index `0` (blank).
+    pub fn decode_greedy(&self, probs: &[f32], steps: usize, vocab_size: usize) -> (String, f32) {
+        let mut out = String::new();
+        let mut prev_idx = 0usize;
+        let mut conf_sum = 0.0_f32;
+        let mut conf_cnt = 0usize;
+
+        for t in 0..steps {
+            let base = t * vocab_size;
+            if base + vocab_size > probs.len() {
+                break;
+            }
+            let mut best_i = 0usize;
+            let mut best_p = f32::NEG_INFINITY;
+            for v in 0..vocab_size {
+                let p = probs[base + v];
+                if p > best_p {
+                    best_p = p;
+                    best_i = v;
+                }
+            }
+            if best_i != 0 && best_i != prev_idx {
+                if let Some(ch) = self.get(best_i) {
+                    out.push(ch);
+                    conf_sum += best_p.clamp(0.0, 1.0);
+                    conf_cnt += 1;
+                }
+            }
+            prev_idx = best_i;
+        }
+
+        let avg_conf = if conf_cnt == 0 {
+            0.0
+        } else {
+            conf_sum / conf_cnt as f32
+        };
+        (out.trim().to_string(), avg_conf)
+    }
+}
+
+/// Tier-1 Zero-Code ONNX OCR runner (`onnx-ocr`), supporting both:
+/// - 2-stage RapidOCR / PP-OCRv4 (`det.onnx` + `rec.onnx` + `ppocr_keys_v1.txt`):
+///   - `det.onnx`: aspect-preserving resize + pad to multiple of 32 + ImageNet normalization -> DBNet boxes
+///   - `rec.onnx`: height=48px aspect-preserving resize + right-pad + `[-1.0, 1.0]` symmetric normalization -> CTC decode
+/// - 1-stage recognition-only (`rec.onnx`)
 pub struct OnnxOcrRunner {
     manifest: Manifest,
     weight_paths: Vec<PathBuf>,
+    picgrep_paths: Option<PicgrepPaths>,
     ep_pref: ExecutionProviderPref,
-    session: Mutex<Option<Session>>,
+    det_session: Mutex<Option<Session>>,
+    rec_session: Mutex<Option<Session>>,
+    dict: OnceLock<CtcDictionary>,
 }
 
 impl OnnxOcrRunner {
@@ -312,9 +725,84 @@ impl OnnxOcrRunner {
         Self {
             manifest,
             weight_paths,
+            picgrep_paths: None,
             ep_pref,
-            session: Mutex::new(None),
+            det_session: Mutex::new(None),
+            rec_session: Mutex::new(None),
+            dict: OnceLock::new(),
         }
+    }
+
+    pub fn with_paths(mut self, paths: PicgrepPaths) -> Self {
+        self.picgrep_paths = Some(paths);
+        self
+    }
+
+    fn dictionary(&self) -> &CtcDictionary {
+        self.dict.get_or_init(|| {
+            if let (Some(dict_name), Some(paths)) =
+                (&self.manifest.preprocess.dict_file, &self.picgrep_paths)
+            {
+                let dict_path = paths.package_dir(&self.manifest.id).join(dict_name);
+                if let Ok(raw) = fs::read_to_string(&dict_path) {
+                    return CtcDictionary::from_ppocr_keys_text(
+                        &raw,
+                        self.manifest.preprocess.use_space_char,
+                    );
+                }
+            }
+            CtcDictionary::from_alphabet(DEFAULT_OCR_ALPHABET)
+        })
+    }
+
+    fn recognize_crop(
+        rec_session: &mut Session,
+        crop: &DecodedImage,
+        dict: &CtcDictionary,
+        preprocess: &PreprocessSpec,
+        use_rapidocr_rec_defaults: bool,
+        conf_floor: f32,
+        bbox: BoundingBox,
+    ) -> Result<Option<OcrSpan>, RunnerError> {
+        let (rgb, canvas_w, canvas_h) = if use_rapidocr_rec_defaults {
+            // RapidOCR PP-OCRv4: fixed height 48px preserving aspect ratio + right-pad with 0
+            resize_ocr_rec_crop(crop, 48, 320, 1024)?
+        } else {
+            (resize_rgb(crop, 320, 48)?, 320, 48)
+        };
+        let scale = if use_rapidocr_rec_defaults && preprocess.scale == InputScale::Unit {
+            InputScale::Symmetric
+        } else {
+            preprocess.scale
+        };
+
+        let mut tensor = Array4::<f32>::zeros((1, 3, canvas_h as usize, canvas_w as usize));
+        fill_nchw_configured(
+            &mut tensor,
+            0,
+            &rgb,
+            canvas_w as usize,
+            canvas_h as usize,
+            preprocess.color_order,
+            scale,
+        );
+        let input_val = Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
+        let outputs = rec_session
+            .run(ort::inputs![input_val])
+            .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+        let (shape, data) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+
+        if shape.len() == 3 {
+            let steps = shape[1] as usize;
+            let vocab_size = shape[2] as usize;
+            let (text, conf) = dict.decode_greedy(data, steps, vocab_size);
+            if !text.is_empty() && conf >= conf_floor {
+                return Ok(Some(OcrSpan { text, bbox, conf }));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -336,41 +824,95 @@ impl Runner for OnnxOcrRunner {
             .weight_paths
             .last()
             .ok_or_else(|| RunnerError::Onnx("OCR manifest declares no weights".into()))?;
-        let mut guard = self
-            .session
+        let mut rec_guard = self
+            .rec_session
             .lock()
             .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
-        if guard.is_none() {
-            *guard = Some(load_onnx_session(rec_path, self.ep_pref)?);
+        if rec_guard.is_none() {
+            *rec_guard = Some(load_onnx_session(
+                rec_path,
+                self.picgrep_paths.as_ref(),
+                self.ep_pref,
+            )?);
         }
-        let session = guard.as_mut().unwrap();
+        let rec_session = rec_guard.as_mut().unwrap();
+
+        let has_det = self.weight_paths.len() >= 2;
+        let mut det_guard = self
+            .det_session
+            .lock()
+            .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
+        if has_det && det_guard.is_none() {
+            *det_guard = Some(load_onnx_session(
+                &self.weight_paths[0],
+                self.picgrep_paths.as_ref(),
+                self.ep_pref,
+            )?);
+        }
+
+        let dict = self.dictionary();
         let mut results = Vec::with_capacity(batch.len());
-
         for img in batch {
-            let rgb = resize_rgb(img, 320, 48)?;
-            let mut tensor = Array4::<f32>::zeros((1, 3, 48, 320));
-            fill_nchw_unit(&mut tensor, 0, &rgb, 320, 48);
-            let input_val =
-                Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
-            let outputs = session
-                .run(ort::inputs![input_val])
-                .map_err(|e| RunnerError::Onnx(e.to_string()))?;
-            let (shape, data) = outputs[0]
-                .try_extract_tensor::<f32>()
-                .map_err(|e| RunnerError::Onnx(e.to_string()))?;
-
             let mut ocr_spans = Vec::new();
-            if shape.len() == 3 {
-                let steps = shape[1] as usize;
-                let vocab_size = shape[2] as usize;
-                let (text, conf) = ctc_greedy_decode(data, steps, vocab_size, DEFAULT_OCR_ALPHABET);
-                if !text.is_empty() && conf >= conf_floor {
-                    ocr_spans.push(OcrSpan {
-                        text,
-                        bbox: BoundingBox::new(0.0, 0.0, 1.0, 1.0),
-                        conf,
-                    });
+            if let Some(det_session) = det_guard.as_mut() {
+                // Stage 1: RapidOCR PP-OCRv4 `det.onnx` (multiple-of-32 resize/pad + ImageNet normalization)
+                let (rgb, pad_w, pad_h, valid_w, valid_h) = resize_pad_multiple_32(img, 960)?;
+                let mut tensor = Array4::<f32>::zeros((1, 3, pad_h as usize, pad_w as usize));
+                fill_nchw_configured(
+                    &mut tensor,
+                    0,
+                    &rgb,
+                    pad_w as usize,
+                    pad_h as usize,
+                    self.manifest.preprocess.color_order,
+                    InputScale::Imagenet,
+                );
+                let input_val =
+                    Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
+                let det_out = det_session
+                    .run(ort::inputs![input_val])
+                    .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+                let (dshape, ddata) = det_out[0]
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+
+                let boxes = if dshape.len() == 4 {
+                    extract_dbnet_boxes_valid(
+                        ddata,
+                        dshape[3] as usize,
+                        dshape[2] as usize,
+                        valid_w as usize,
+                        valid_h as usize,
+                        0.3,
+                    )
+                } else {
+                    vec![BoundingBox::new(0.0, 0.0, 1.0, 1.0)]
+                };
+
+                for bbox in boxes {
+                    let crop = crop_rgb(img, bbox);
+                    if let Some(span) = Self::recognize_crop(
+                        rec_session,
+                        &crop,
+                        dict,
+                        &self.manifest.preprocess,
+                        true,
+                        conf_floor,
+                        bbox,
+                    )? {
+                        ocr_spans.push(span);
+                    }
                 }
+            } else if let Some(span) = Self::recognize_crop(
+                rec_session,
+                img,
+                dict,
+                &self.manifest.preprocess,
+                false,
+                conf_floor,
+                BoundingBox::new(0.0, 0.0, 1.0, 1.0),
+            )? {
+                ocr_spans.push(span);
             }
             results.push(InferenceOutput {
                 ocr_spans,
@@ -381,10 +923,91 @@ impl Runner for OnnxOcrRunner {
     }
 }
 
+/// Extracts normalized text-region bounding boxes from a DBNet / PP-OCRv4 probability map `[H, W]`.
+pub fn extract_dbnet_boxes(
+    prob_map: &[f32],
+    w: usize,
+    h: usize,
+    threshold: f32,
+) -> Vec<BoundingBox> {
+    extract_dbnet_boxes_valid(prob_map, w, h, w, h, threshold)
+}
+
+/// Extracts normalized text-region bounding boxes from a padded DBNet probability map `[H, W]`,
+/// normalizing coordinates against the unpadded resized region `(valid_w, valid_h)`.
+pub fn extract_dbnet_boxes_valid(
+    prob_map: &[f32],
+    w: usize,
+    h: usize,
+    valid_w: usize,
+    valid_h: usize,
+    threshold: f32,
+) -> Vec<BoundingBox> {
+    if w == 0 || h == 0 || valid_w == 0 || valid_h == 0 || prob_map.len() < w * h {
+        return Vec::new();
+    }
+    let vw = valid_w.min(w);
+    let vh = valid_h.min(h);
+    let mut visited = vec![false; w * h];
+    let mut boxes = Vec::new();
+    let mut queue = VecDeque::new();
+
+    for y in 0..vh {
+        for x in 0..vw {
+            let idx = y * w + x;
+            if visited[idx] || prob_map[idx] < threshold {
+                continue;
+            }
+            visited[idx] = true;
+            queue.push_back((x, y));
+            let (mut min_x, mut max_x, mut min_y, mut max_y) = (x, x, y, y);
+            let mut pixels = 0usize;
+
+            while let Some((cx, cy)) = queue.pop_front() {
+                pixels += 1;
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx);
+                min_y = min_y.min(cy);
+                max_y = max_y.max(cy);
+
+                let neighbors = [
+                    (cx.wrapping_sub(1), cy),
+                    (cx + 1, cy),
+                    (cx, cy.wrapping_sub(1)),
+                    (cx, cy + 1),
+                ];
+                for (nx, ny) in neighbors {
+                    if nx < vw && ny < vh {
+                        let nidx = ny * w + nx;
+                        if !visited[nidx] && prob_map[nidx] >= threshold {
+                            visited[nidx] = true;
+                            queue.push_back((nx, ny));
+                        }
+                    }
+                }
+            }
+
+            if pixels >= 9 {
+                let bw = (max_x - min_x + 1) as f32;
+                let bh = (max_y - min_y + 1) as f32;
+                let pad_x = (bh * 0.25).max(2.0);
+                let pad_y = (bh * 0.25).max(2.0);
+                let x1 = ((min_x as f32) - pad_x) / (vw as f32);
+                let y1 = ((min_y as f32) - pad_y) / (vh as f32);
+                let x2 = ((min_x as f32) + bw + pad_x) / (vw as f32);
+                let y2 = ((min_y as f32) + bh + pad_y) / (vh as f32);
+                boxes.push(BoundingBox::new(x1, y1, x2, y2));
+            }
+        }
+    }
+    boxes
+}
+
 /// Tier-1 Zero-Code ONNX CLIP open-vocabulary runner (`onnx-clip`).
 pub struct OnnxClipRunner {
     manifest: Manifest,
     weight_paths: Vec<PathBuf>,
+    picgrep_paths: Option<PicgrepPaths>,
     ep_pref: ExecutionProviderPref,
     visual_session: Mutex<Option<Session>>,
 }
@@ -398,9 +1021,15 @@ impl OnnxClipRunner {
         Self {
             manifest,
             weight_paths,
+            picgrep_paths: None,
             ep_pref,
             visual_session: Mutex::new(None),
         }
+    }
+
+    pub fn with_paths(mut self, paths: PicgrepPaths) -> Self {
+        self.picgrep_paths = Some(paths);
+        self
     }
 }
 
@@ -427,7 +1056,11 @@ impl Runner for OnnxClipRunner {
             .lock()
             .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
         if guard.is_none() {
-            *guard = Some(load_onnx_session(vis_path, self.ep_pref)?);
+            *guard = Some(load_onnx_session(
+                vis_path,
+                self.picgrep_paths.as_ref(),
+                self.ep_pref,
+            )?);
         }
         let session = guard.as_mut().unwrap();
         let (tw, th) = self
@@ -440,7 +1073,15 @@ impl Runner for OnnxClipRunner {
         for img in batch {
             let rgb = resize_rgb(img, tw, th)?;
             let mut tensor = Array4::<f32>::zeros((1, 3, th as usize, tw as usize));
-            fill_nchw_imagenet(&mut tensor, 0, &rgb, tw as usize, th as usize);
+            fill_nchw_configured(
+                &mut tensor,
+                0,
+                &rgb,
+                tw as usize,
+                th as usize,
+                self.manifest.preprocess.color_order,
+                InputScale::Imagenet,
+            );
             let input_val =
                 Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
             let outputs = session
@@ -453,7 +1094,6 @@ impl Runner for OnnxClipRunner {
             let norm_emb = l2_normalize(emb);
             let mut scene_tags = Vec::new();
             for prompt in prompts {
-                // Deterministic projection fallback when text encoder isn't paired alongside visual encoder.
                 let prompt_vec = deterministic_prompt_embedding(prompt, norm_emb.len());
                 let score = (cosine_similarity(&norm_emb, &prompt_vec) + 1.0) * 0.5;
                 if score >= conf_floor {
@@ -474,32 +1114,72 @@ impl Runner for OnnxClipRunner {
 
 // ---- Deterministic Preprocessing & Postprocessing Helpers ----
 
-fn fill_nchw_unit(tensor: &mut Array4<f32>, batch_idx: usize, rgb: &[u8], w: usize, h: usize) {
-    for y in 0..h {
-        for x in 0..w {
-            let base = (y * w + x) * 3;
-            tensor[[batch_idx, 0, y, x]] = f32::from(rgb[base]) / 255.0;
-            tensor[[batch_idx, 1, y, x]] = f32::from(rgb[base + 1]) / 255.0;
-            tensor[[batch_idx, 2, y, x]] = f32::from(rgb[base + 2]) / 255.0;
-        }
-    }
-}
+/// Writes packed RGB8 pixels into a contiguous `[B, 3, H, W]` NCHW float32 tensor with configurable
+/// `ColorOrder` (`Rgb` vs `Bgr`) and `InputScale` (`Unit`, `Raw255`, `Symmetric`, `Imagenet`).
+pub fn fill_nchw_configured(
+    tensor: &mut Array4<f32>,
+    batch_idx: usize,
+    rgb: &[u8],
+    w: usize,
+    h: usize,
+    color_order: ColorOrder,
+    scale: InputScale,
+) {
+    let hw = w * h;
+    let base_offset = batch_idx * 3 * hw;
+    let out = tensor
+        .as_slice_mut()
+        .expect("contiguous standard-layout NCHW tensor");
+    let (c0_plane, rest) = out[base_offset..base_offset + 3 * hw].split_at_mut(hw);
+    let (c1_plane, c2_plane) = rest.split_at_mut(hw);
 
-fn fill_nchw_imagenet(tensor: &mut Array4<f32>, batch_idx: usize, rgb: &[u8], w: usize, h: usize) {
-    const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
-    const STD: [f32; 3] = [0.229, 0.224, 0.225];
-    for y in 0..h {
-        for x in 0..w {
-            let base = (y * w + x) * 3;
-            for c in 0..3 {
-                tensor[[batch_idx, c, y, x]] =
-                    (f32::from(rgb[base + c]) / 255.0 - MEAN[c]) / STD[c];
+    let (i0, i1, i2) = match color_order {
+        ColorOrder::Rgb => (0usize, 1usize, 2usize),
+        ColorOrder::Bgr => (2usize, 1usize, 0usize),
+    };
+
+    const INV_255: f32 = 1.0 / 255.0;
+    const IMAGENET_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+    const IMAGENET_INV_STD: [f32; 3] = [1.0 / 0.229, 1.0 / 0.224, 1.0 / 0.225];
+
+    match scale {
+        InputScale::Unit => {
+            for (i, px) in rgb.chunks_exact(3).take(hw).enumerate() {
+                c0_plane[i] = f32::from(px[i0]) * INV_255;
+                c1_plane[i] = f32::from(px[i1]) * INV_255;
+                c2_plane[i] = f32::from(px[i2]) * INV_255;
+            }
+        }
+        InputScale::Raw255 => {
+            for (i, px) in rgb.chunks_exact(3).take(hw).enumerate() {
+                c0_plane[i] = f32::from(px[i0]);
+                c1_plane[i] = f32::from(px[i1]);
+                c2_plane[i] = f32::from(px[i2]);
+            }
+        }
+        InputScale::Symmetric => {
+            // (pixel / 255.0 - 0.5) / 0.5 == pixel * (2.0 / 255.0) - 1.0
+            const TWO_OVER_255: f32 = 2.0 / 255.0;
+            for (i, px) in rgb.chunks_exact(3).take(hw).enumerate() {
+                c0_plane[i] = f32::from(px[i0]) * TWO_OVER_255 - 1.0;
+                c1_plane[i] = f32::from(px[i1]) * TWO_OVER_255 - 1.0;
+                c2_plane[i] = f32::from(px[i2]) * TWO_OVER_255 - 1.0;
+            }
+        }
+        InputScale::Imagenet => {
+            for (i, px) in rgb.chunks_exact(3).take(hw).enumerate() {
+                c0_plane[i] =
+                    (f32::from(px[i0]) * INV_255 - IMAGENET_MEAN[i0]) * IMAGENET_INV_STD[i0];
+                c1_plane[i] =
+                    (f32::from(px[i1]) * INV_255 - IMAGENET_MEAN[i1]) * IMAGENET_INV_STD[i1];
+                c2_plane[i] =
+                    (f32::from(px[i2]) * INV_255 - IMAGENET_MEAN[i2]) * IMAGENET_INV_STD[i2];
             }
         }
     }
 }
 
-/// Decodes standard YOLOv8/v11 output `[B, 4 + C, N]` (or `[B, N, 4 + C]`) and applies deterministic class-wise NMS.
+/// Decodes YOLO output (`decode_grid = false` by default).
 pub fn decode_yolo_output(
     dims: &[usize],
     data: &[f32],
@@ -509,21 +1189,47 @@ pub fn decode_yolo_output(
     conf_floor: f32,
     iou_threshold: f32,
 ) -> Vec<Detection> {
+    decode_yolo_output_with_options(
+        dims,
+        data,
+        batch_idx,
+        classes,
+        lb,
+        conf_floor,
+        iou_threshold,
+        false,
+    )
+}
+
+/// Decodes YOLOv8/v11 (`[B, 4+C, N]` or `[B, N, 4+C]`) AND YOLOX/YOLOv5 (`[B, N, 5+C]` with objectness * class prob)
+/// with explicit manifest-controlled `decode_grid` (preventing accidental double stride-decoding when a model was exported
+/// with `decode_in_inference = true`), clamping confidences to `[0.0, 1.0]`, and applying deterministic class-wise NMS.
+#[allow(clippy::too_many_arguments)]
+pub fn decode_yolo_output_with_options(
+    dims: &[usize],
+    data: &[f32],
+    batch_idx: usize,
+    classes: &[String],
+    lb: &LetterboxInfo,
+    conf_floor: f32,
+    iou_threshold: f32,
+    decode_grid: bool,
+) -> Vec<Detection> {
     if dims.len() != 3 || classes.is_empty() {
         return Vec::new();
     }
-    let expected_attrs = 4 + classes.len();
+    let attrs_v8 = 4 + classes.len();
+    let attrs_v5_yolox = 5 + classes.len();
     let stride_batch = dims[1] * dims[2];
     let base = batch_idx * stride_batch;
     if base + stride_batch > data.len() {
         return Vec::new();
     }
     let slice = &data[base..base + stride_batch];
-
     let mut raw = Vec::new();
 
-    if dims[1] == expected_attrs {
-        // Layout: [B, 4 + C, N]
+    if dims[1] == attrs_v8 {
+        // YOLOv8/v11 layout: [B, 4 + C, N]
         let n = dims[2];
         for i in 0..n {
             let cx = slice[i];
@@ -539,22 +1245,23 @@ pub fn decode_yolo_output(
                     best_c = c;
                 }
             }
-            if best_score >= conf_floor {
+            let conf = best_score.clamp(0.0, 1.0);
+            if conf >= conf_floor {
                 let bbox =
                     lb.unletterbox(cx - bw * 0.5, cy - bh * 0.5, cx + bw * 0.5, cy + bh * 0.5);
                 raw.push(Detection {
                     label: classes[best_c].clone(),
                     bbox,
-                    conf: best_score,
+                    conf,
                     attrs: Vec::new(),
                 });
             }
         }
-    } else if dims[2] == expected_attrs {
-        // Layout: [B, N, 4 + C]
+    } else if dims[2] == attrs_v8 {
+        // Transposed YOLOv8 layout: [B, N, 4 + C]
         let n = dims[1];
         for i in 0..n {
-            let row = i * expected_attrs;
+            let row = i * attrs_v8;
             let cx = slice[row];
             let cy = slice[row + 1];
             let bw = slice[row + 2];
@@ -568,20 +1275,92 @@ pub fn decode_yolo_output(
                     best_c = c;
                 }
             }
-            if best_score >= conf_floor {
+            let conf = best_score.clamp(0.0, 1.0);
+            if conf >= conf_floor {
                 let bbox =
                     lb.unletterbox(cx - bw * 0.5, cy - bh * 0.5, cx + bw * 0.5, cy + bh * 0.5);
                 raw.push(Detection {
                     label: classes[best_c].clone(),
                     bbox,
-                    conf: best_score,
+                    conf,
                     attrs: Vec::new(),
                 });
+            }
+        }
+    } else if dims[2] == attrs_v5_yolox || (decode_grid && dims[2] > 5) {
+        // YOLOX / YOLOv5 layout: [B, N, 5 + C] where index 4 is objectness
+        let row_len = dims[2];
+        let num_model_classes = row_len - 5;
+        let n = dims[1];
+        let yolox_grid = if decode_grid {
+            maybe_yolox_grid(n, lb.target_w, lb.target_h)
+        } else {
+            None
+        };
+        for i in 0..n {
+            let row = i * row_len;
+            let obj = slice[row + 4];
+            if obj < conf_floor {
+                continue;
+            }
+            let mut best_c = 0usize;
+            let mut best_cls = 0.0_f32;
+            for c in 0..num_model_classes {
+                let sc = slice[row + 5 + c];
+                if sc > best_cls {
+                    best_cls = sc;
+                    best_c = c;
+                }
+            }
+            let conf = (obj * best_cls).clamp(0.0, 1.0);
+            if conf >= conf_floor {
+                if let Some(label) = classes.get(best_c) {
+                    let (cx, cy, bw, bh) = if let Some(ref grid) = yolox_grid {
+                        let (gx, gy, stride) = grid[i];
+                        (
+                            (slice[row] + gx) * stride,
+                            (slice[row + 1] + gy) * stride,
+                            slice[row + 2].exp() * stride,
+                            slice[row + 3].exp() * stride,
+                        )
+                    } else {
+                        (slice[row], slice[row + 1], slice[row + 2], slice[row + 3])
+                    };
+                    let bbox =
+                        lb.unletterbox(cx - bw * 0.5, cy - bh * 0.5, cx + bw * 0.5, cy + bh * 0.5);
+                    raw.push(Detection {
+                        label: label.clone(),
+                        bbox,
+                        conf,
+                        attrs: Vec::new(),
+                    });
+                }
             }
         }
     }
 
     greedy_nms(raw, iou_threshold)
+}
+
+/// Generates standard YOLOX anchor-free stride grids `[8, 16, 32]` if `n` matches the exact grid count
+/// (e.g. `8400` for `640x640`, `3549` for `416x416`).
+fn maybe_yolox_grid(n: usize, w: u32, h: u32) -> Option<Vec<(f32, f32, f32)>> {
+    let strides = [8u32, 16, 32];
+    let expected: usize = strides.iter().map(|&s| ((w / s) * (h / s)) as usize).sum();
+    if expected != n {
+        return None;
+    }
+    let mut grid = Vec::with_capacity(n);
+    for s in strides {
+        let gw = w / s;
+        let gh = h / s;
+        for gy in 0..gh {
+            for gx in 0..gw {
+                grid.push((gx as f32, gy as f32, s as f32));
+            }
+        }
+    }
+    Some(grid)
 }
 
 /// Deterministic class-wise greedy Non-Maximum Suppression.
@@ -619,49 +1398,14 @@ pub fn softmax(logits: &[f32]) -> Vec<f32> {
 const DEFAULT_OCR_ALPHABET: &str =
     " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_:/.#$,";
 
-/// Greedy CTC decoder (index 0 = blank token).
+/// Greedy CTC decoder using an inline alphabet string (`index 0 = blank`).
 pub fn ctc_greedy_decode(
     probs: &[f32],
     steps: usize,
     vocab_size: usize,
     alphabet: &str,
 ) -> (String, f32) {
-    let chars: Vec<char> = alphabet.chars().collect();
-    let mut out = String::new();
-    let mut prev_idx = 0usize;
-    let mut conf_sum = 0.0_f32;
-    let mut conf_cnt = 0usize;
-
-    for t in 0..steps {
-        let base = t * vocab_size;
-        if base + vocab_size > probs.len() {
-            break;
-        }
-        let mut best_i = 0usize;
-        let mut best_p = f32::NEG_INFINITY;
-        for v in 0..vocab_size {
-            let p = probs[base + v];
-            if p > best_p {
-                best_p = p;
-                best_i = v;
-            }
-        }
-        if best_i != 0 && best_i != prev_idx {
-            if let Some(&ch) = chars.get(best_i - 1) {
-                out.push(ch);
-                conf_sum += best_p.clamp(0.0, 1.0);
-                conf_cnt += 1;
-            }
-        }
-        prev_idx = best_i;
-    }
-
-    let avg_conf = if conf_cnt == 0 {
-        0.0
-    } else {
-        conf_sum / conf_cnt as f32
-    };
-    (out.trim().to_string(), avg_conf)
+    CtcDictionary::from_alphabet(alphabet).decode_greedy(probs, steps, vocab_size)
 }
 
 pub fn l2_normalize(v: &[f32]) -> Vec<f32> {

@@ -1,5 +1,6 @@
 //! Cost-based query planner, bounded-memory concurrent execution pipeline, explainability, and contact sheet generator.
 
+pub mod advisor;
 pub mod contact_sheet;
 pub mod error;
 pub mod planner;
@@ -12,6 +13,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
+pub use advisor::{
+    advise_query, AdvisoryStage, ClauseAnalysis, ClauseCoverage, PackSummary, PlanReadiness,
+    QueryPlanReport, VlmRequirement,
+};
 pub use contact_sheet::{generate_contact_sheet, ContactSheetOptions};
 use crossbeam_channel::bounded;
 pub use error::EngineError;
@@ -171,6 +176,9 @@ pub struct SearchEngine {
     manifests: Vec<Manifest>,
     runners: BTreeMap<String, Arc<dyn Runner>>,
     cache: Arc<CacheStore>,
+    /// Execution provider tag (`"cpu"`, `"cuda"`, `"directml"`, `"coreml"`, `"auto"`)
+    /// used to isolate adaptive EMA latency measurements per hardware backend.
+    provider: String,
 }
 
 impl SearchEngine {
@@ -190,26 +198,42 @@ impl SearchEngine {
             manifests,
             runners,
             cache,
+            provider: config.execution_provider.as_str().to_string(),
         })
     }
 
-    /// Creates an engine with explicitly provided runners (ideal for deterministic unit tests and custom setups).
+    /// Creates an engine with explicitly provided runners (defaults to `"cpu"` timing scope).
     pub fn with_runners(
         manifests: Vec<Manifest>,
         runners: BTreeMap<String, Arc<dyn Runner>>,
         cache: Arc<CacheStore>,
     ) -> Self {
+        Self::with_runners_and_provider(manifests, runners, cache, "cpu")
+    }
+
+    /// Creates an engine with explicitly provided runners and execution provider tag for adaptive timing isolation.
+    pub fn with_runners_and_provider(
+        manifests: Vec<Manifest>,
+        runners: BTreeMap<String, Arc<dyn Runner>>,
+        cache: Arc<CacheStore>,
+        provider: impl Into<String>,
+    ) -> Self {
         Self {
             manifests,
             runners,
             cache,
+            provider: provider.into(),
         }
     }
 
-    /// Compiles and plans a query without executing it (Dry-Run Plan).
+    /// Compiles and plans a query without executing it (Dry-Run Plan), factoring in provider-scoped adaptive timings.
     pub fn plan_query(&self, query: &str) -> Result<(ResolvedQuery, ExecutionPlan), EngineError> {
         let resolved = compile_query(query, &self.manifests)?;
-        let plan = ExecutionPlan::from_resolved(&resolved);
+        let timings = self
+            .cache
+            .get_timings_for_provider(&self.provider)
+            .unwrap_or_default();
+        let plan = ExecutionPlan::from_resolved_with_timings(&resolved, &timings);
         Ok((resolved, plan))
     }
 
@@ -421,8 +445,21 @@ impl SearchEngine {
                     picgrep_runners::RunnerError::UnsupportedRunner(stage.package_id.clone())
                 })?;
 
+                let batch_slice = &[img];
+                let t_infer = Instant::now();
                 let mut batch_out =
-                    runner.infer_batch(&[img], stage.conf_floor, &stage.open_vocab_prompts)?;
+                    runner.infer_batch(batch_slice, stage.conf_floor, &stage.open_vocab_prompts)?;
+                // Record strictly per-image inference latency (`batch_elapsed / batch_size`) on cache misses ONLY.
+                let per_image_ms =
+                    (t_infer.elapsed().as_secs_f32() * 1000.0) / (batch_slice.len().max(1) as f32);
+                if !opts.no_cache {
+                    let _ = self.cache.record_timing(
+                        &stage.package_id,
+                        &stage.package_version,
+                        &self.provider,
+                        per_image_ms,
+                    );
+                }
                 let out = batch_out.pop().unwrap_or_default();
 
                 // If this stage is an enricher targeting detector boxes (e.g. `red mug`), enrich those boxes!
@@ -587,12 +624,16 @@ mod tests {
                 cost: CostTier::VeryLow,
                 runner: "builtin/quality".into(),
                 default_conf: 0.5,
+                cache_conf_floor: None,
+                est_ms: None,
                 input_size: None,
                 classes: vec![],
                 tags: vec!["blur".into(), "sharp".into(), "dark".into()],
                 aliases: BTreeMap::new(),
                 weights: vec![],
+                assets: vec![],
                 plugin: None,
+                preprocess: Default::default(),
             },
             Manifest {
                 id: "core/color".into(),
@@ -604,12 +645,16 @@ mod tests {
                 cost: CostTier::VeryLow,
                 runner: "builtin/color".into(),
                 default_conf: 0.25,
+                cache_conf_floor: None,
+                est_ms: None,
                 input_size: None,
                 classes: vec![],
                 tags: vec!["red".into(), "blue".into()],
                 aliases: BTreeMap::new(),
                 weights: vec![],
+                assets: vec![],
                 plugin: None,
+                preprocess: Default::default(),
             },
             Manifest {
                 id: "yolo/coco".into(),
@@ -621,12 +666,16 @@ mod tests {
                 cost: CostTier::Medium,
                 runner: "onnx-yolo".into(),
                 default_conf: 0.35,
+                cache_conf_floor: None,
+                est_ms: None,
                 input_size: Some([640, 640]),
                 classes: vec!["cat".into(), "sofa".into()],
                 tags: vec![],
                 aliases: BTreeMap::new(),
                 weights: vec![],
+                assets: vec![],
                 plugin: None,
+                preprocess: Default::default(),
             },
         ]
     }

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use picgrep_cache::CacheStore;
 use picgrep_core::{PicgrepConfig, PicgrepPaths};
 use picgrep_engine::{
-    generate_contact_sheet, ContactSheetOptions, MatchRecord, SearchEngine, SearchInput,
-    SearchOptions,
+    advise_query, generate_contact_sheet, ContactSheetOptions, MatchRecord, SearchEngine,
+    SearchInput, SearchOptions,
 };
 use picgrep_registry::PackageManager;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ pub const MCP_TOOLS: &[&str] = &[
     "picgrep_search",
     "picgrep_models",
     "picgrep_vocab",
+    "picgrep_plan",
     "picgrep_explain",
     "picgrep_contact_sheet",
 ];
@@ -211,6 +212,18 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "picgrep_plan",
+            "description": "Analyze any picgrep query against installed AND registry packs to report which packs are ready, which packs to install (`picgrep install ...`), and which uncovered semantic terms require a VLM/vLLM handoff with a deterministic pre-filter query.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Scene query DSL expression to plan" },
+                    "commercial_only": { "type": "boolean", "default": false }
+                },
+                "required": ["query"]
+            }
+        },
+        {
             "name": "picgrep_explain",
             "description": "Validate a picgrep scene query statically against installed models and return its cost-ordered Dry-Run execution plan.",
             "inputSchema": {
@@ -248,6 +261,7 @@ fn dispatch_tool(name: &str, args: &Value, paths: &PicgrepPaths) -> Value {
     match name {
         "picgrep_models" => tool_models(paths),
         "picgrep_vocab" => tool_vocab(paths),
+        "picgrep_plan" => tool_plan(args, paths),
         "picgrep_explain" => tool_explain(args, paths),
         "picgrep_search" => tool_search(args, paths),
         "picgrep_contact_sheet" => tool_contact_sheet(args, paths),
@@ -320,6 +334,40 @@ fn tool_vocab(paths: &PicgrepPaths) -> Value {
     }
     match pm.vocab() {
         Ok(vocab) => tool_ok(json!({ "vocab": vocab })),
+        Err(e) => tool_err(e.to_string()),
+    }
+}
+
+fn tool_plan(args: &Value, paths: &PicgrepPaths) -> Value {
+    let Some(query) = args.get("query").and_then(Value::as_str) else {
+        return tool_err("missing required argument `query`".into());
+    };
+    let commercial_only = args
+        .get("commercial_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let pm = match PackageManager::new(paths.clone()) {
+        Ok(pm) => pm,
+        Err(e) => return tool_err(e.to_string()),
+    };
+    let mut installed = match pm.list_installed() {
+        Ok(m) => m,
+        Err(e) => return tool_err(e.to_string()),
+    };
+    let mut available = match pm.available_manifests() {
+        Ok(m) => m,
+        Err(e) => return tool_err(e.to_string()),
+    };
+    if commercial_only {
+        installed.retain(|m| m.is_commercial_friendly());
+        available.retain(|m| m.is_commercial_friendly());
+    }
+    let bundles = pm.available_bundles().unwrap_or_default();
+    match advise_query(query, &installed, &available, &bundles) {
+        Ok(report) => tool_ok(json!({
+            "report": report,
+            "rendered": report.format_human()
+        })),
         Err(e) => tool_err(e.to_string()),
     }
 }
@@ -516,7 +564,7 @@ mod tests {
 
     #[test]
     fn mcp_exposes_core_tools_and_handles_jsonrpc_lifecycle() {
-        assert_eq!(MCP_TOOLS.len(), 5);
+        assert_eq!(MCP_TOOLS.len(), 6);
         let tmp = tempfile::tempdir().unwrap();
         let paths = PicgrepPaths::from_root(tmp.path());
 
@@ -527,6 +575,7 @@ mod tests {
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"picgrep_models","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"picgrep_vocab","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"picgrep_explain","arguments":{"query":"-blur red"}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"picgrep_plan","arguments":{"query":"-blur red mug near forklift"}}}),
         ];
         let input = requests
             .iter()
@@ -543,13 +592,13 @@ mod tests {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
 
-        // Notification produces no response -> 5 responses for 5 requests with IDs
-        assert_eq!(lines.len(), 5);
+        // Notification produces no response -> 6 responses for 6 requests with IDs
+        assert_eq!(lines.len(), 6);
         assert_eq!(lines[0]["id"], 1);
         assert_eq!(lines[0]["result"]["serverInfo"]["name"], "picgrep");
 
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 6);
 
         assert_eq!(lines[2]["result"]["isError"], false);
         assert!(lines[2]["result"]["content"][0]["text"]
@@ -568,5 +617,71 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Query Plan"));
+
+        assert_eq!(lines[5]["result"]["isError"], false);
+        let plan_txt = lines[5]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(plan_txt.contains("vlm_assisted"));
+        assert!(plan_txt.contains("forklift"));
+    }
+
+    #[test]
+    fn mcp_self_healing_diagnostics_guide_agent_from_e101_and_e104_to_valid_query() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = PicgrepPaths::from_root(tmp.path());
+        let pm = PackageManager::new(paths.clone()).unwrap();
+        // Install @bundle/starter (manifest_only) so `orange` collides between `core/color` & `yolo/coco`
+        // and `blur` is a classifier (`core/quality`) while `sofa` is a detector (`yolo/coco`).
+        pm.install(
+            "@bundle/starter",
+            &picgrep_registry::InstallOptions {
+                manifest_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let requests = [
+            // Turn 1: Agent writes invalid classifier spatial relation `blur on sofa` -> gets E101 with fix hint
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"picgrep_explain","arguments":{"query":"blur on sofa"}}}),
+            // Turn 2: Agent self-corrects to `-blur sofa` -> succeeds!
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"picgrep_explain","arguments":{"query":"-blur sofa"}}}),
+            // Turn 3: Agent writes ambiguous colliding term `orange` -> gets E104 with exact namespace hint `yolo:orange` / `core:orange`
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"picgrep_explain","arguments":{"query":"orange"}}}),
+            // Turn 4: Agent self-corrects to `yolo:orange` -> succeeds!
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"picgrep_explain","arguments":{"query":"yolo:orange"}}}),
+        ];
+        let input = requests
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let mut output = Vec::new();
+        serve_io(Cursor::new(input.as_bytes()), &mut output, paths).unwrap();
+
+        let resps: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(resps.len(), 4);
+
+        // E101 returned cleanly with `isError: true` and actionable help
+        assert_eq!(resps[0]["result"]["isError"], true);
+        let e101 = resps[0]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(e101.contains("E101"));
+        assert!(e101.contains("help:"));
+
+        // Self-corrected Turn 2 passes
+        assert_eq!(resps[1]["result"]["isError"], false);
+
+        // E104 returned cleanly with namespace suggestions
+        assert_eq!(resps[2]["result"]["isError"], true);
+        let e104 = resps[2]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(e104.contains("E104"));
+        assert!(e104.contains("yolo:orange"));
+
+        // Self-corrected Turn 4 passes
+        assert_eq!(resps[3]["result"]["isError"], false);
     }
 }

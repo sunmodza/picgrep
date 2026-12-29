@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use fast_image_resize::images::{Image as FirImage, ImageRef as FirImageRef};
 use fast_image_resize::{PixelType, ResizeAlg, ResizeOptions, Resizer};
-use picgrep_core::BoundingBox;
+use picgrep_core::{BoundingBox, LetterboxAlign};
 use zune_jpeg::JpegDecoder;
 
 use crate::error::RunnerError;
@@ -147,11 +147,22 @@ pub fn resize_rgb(img: &DecodedImage, dst_w: u32, dst_h: u32) -> Result<Vec<u8>,
     Ok(dst.into_vec())
 }
 
-/// Letterboxes an RGB8 image into `(target_w, target_h)` preserving aspect ratio with 114 gray padding.
+/// Letterboxes an RGB8 image into `(target_w, target_h)` preserving aspect ratio with centered 114 gray padding.
 pub fn letterbox_rgb(
     img: &DecodedImage,
     target_w: u32,
     target_h: u32,
+) -> Result<(Vec<u8>, LetterboxInfo), RunnerError> {
+    letterbox_rgb_with_options(img, target_w, target_h, 114, LetterboxAlign::Center)
+}
+
+/// Letterboxes an RGB8 image with configurable `pad_value` and alignment (`Center` for YOLOv8, `TopLeft` for YOLOX).
+pub fn letterbox_rgb_with_options(
+    img: &DecodedImage,
+    target_w: u32,
+    target_h: u32,
+    pad_value: u8,
+    align: LetterboxAlign,
 ) -> Result<(Vec<u8>, LetterboxInfo), RunnerError> {
     let scale_w = target_w as f32 / img.width.max(1) as f32;
     let scale_h = target_h as f32 / img.height.max(1) as f32;
@@ -161,9 +172,11 @@ pub fn letterbox_rgb(
     let new_h = ((img.height as f32 * scale).round() as u32).clamp(1, target_h);
     let resized = resize_rgb(img, new_w, new_h)?;
 
-    let pad_x = (target_w - new_w) / 2;
-    let pad_y = (target_h - new_h) / 2;
-    let mut canvas = vec![114u8; (target_w as usize) * (target_h as usize) * 3];
+    let (pad_x, pad_y) = match align {
+        LetterboxAlign::Center => ((target_w - new_w) / 2, (target_h - new_h) / 2),
+        LetterboxAlign::TopLeft => (0, 0),
+    };
+    let mut canvas = vec![pad_value; (target_w as usize) * (target_h as usize) * 3];
 
     for y in 0..new_h {
         let src_row_start = (y as usize) * (new_w as usize) * 3;
@@ -185,6 +198,56 @@ pub fn letterbox_rgb(
             orig_h: img.height,
         },
     ))
+}
+
+/// Resizes an image preserving aspect ratio (limiting max side to `max_side`) and right/bottom-pads to multiples of 32
+/// for DBNet / RapidOCR PP-OCRv4 `det.onnx`. Returns `(rgb_canvas, padded_w, padded_h, valid_w, valid_h)`.
+pub fn resize_pad_multiple_32(
+    img: &DecodedImage,
+    max_side: u32,
+) -> Result<(Vec<u8>, u32, u32, u32, u32), RunnerError> {
+    let longest = img.width.max(img.height).max(1);
+    let ratio = if longest > max_side {
+        max_side as f32 / longest as f32
+    } else {
+        1.0
+    };
+    let valid_w = ((img.width as f32 * ratio).round() as u32).max(1);
+    let valid_h = ((img.height as f32 * ratio).round() as u32).max(1);
+    let padded_w = valid_w.div_ceil(32) * 32;
+    let padded_h = valid_h.div_ceil(32) * 32;
+
+    let resized = resize_rgb(img, valid_w, valid_h)?;
+    let mut canvas = vec![0u8; (padded_w as usize) * (padded_h as usize) * 3];
+    for y in 0..valid_h {
+        let src = (y as usize) * (valid_w as usize) * 3;
+        let dst = (y as usize) * (padded_w as usize) * 3;
+        let row_bytes = (valid_w as usize) * 3;
+        canvas[dst..dst + row_bytes].copy_from_slice(&resized[src..src + row_bytes]);
+    }
+    Ok((canvas, padded_w, padded_h, valid_w, valid_h))
+}
+
+/// Resizes a text-line crop to fixed height `target_h` (48px for PP-OCRv4 `rec.onnx`) preserving aspect ratio
+/// and right-pads with zeros to `max(min_w, resized_w)` (capped at `max_w`).
+pub fn resize_ocr_rec_crop(
+    crop: &DecodedImage,
+    target_h: u32,
+    min_w: u32,
+    max_w: u32,
+) -> Result<(Vec<u8>, u32, u32), RunnerError> {
+    let ratio = crop.width as f32 / crop.height.max(1) as f32;
+    let resized_w = ((target_h as f32 * ratio).ceil() as u32).clamp(1, max_w);
+    let canvas_w = resized_w.max(min_w).min(max_w);
+    let resized = resize_rgb(crop, resized_w, target_h)?;
+    let mut canvas = vec![0u8; (canvas_w as usize) * (target_h as usize) * 3];
+    for y in 0..target_h {
+        let src = (y as usize) * (resized_w as usize) * 3;
+        let dst = (y as usize) * (canvas_w as usize) * 3;
+        let row_bytes = (resized_w as usize) * 3;
+        canvas[dst..dst + row_bytes].copy_from_slice(&resized[src..src + row_bytes]);
+    }
+    Ok((canvas, canvas_w, target_h))
 }
 
 /// Extracts a cropped RGB8 sub-image for a normalized `BoundingBox`.

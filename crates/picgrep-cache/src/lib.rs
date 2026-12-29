@@ -1,5 +1,6 @@
 //! Version-pinned local inference cache (`~/.picgrep/cache.sqlite`) using SQLite WAL + LZ4-compressed postcard blobs.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -112,7 +113,10 @@ impl CacheStore {
         })
     }
 
-    /// Looks up a cached `InferenceOutput` by its exact version-pinned `CacheKey`.
+    /// Looks up a cached `InferenceOutput` for `(blake3_hash, package_id, package_version)`
+    /// using superset floor semantics (`conf_floor_bp <= requested`).
+    /// For example, an entry cached at `0.05` satisfies queries needing `0.15` or `0.80` with 0 misses,
+    /// while an entry cached at `0.35` safely misses a query needing `0.15`.
     pub fn get(&self, key: &CacheKey) -> Result<Option<InferenceOutput>, CacheError> {
         let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
         let blob: Option<Vec<u8>> = conn
@@ -121,7 +125,9 @@ impl CacheStore {
                  WHERE blake3_hash = ?1
                    AND package_id = ?2
                    AND package_version = ?3
-                   AND conf_floor_bp = ?4",
+                   AND conf_floor_bp <= ?4
+                 ORDER BY conf_floor_bp DESC
+                 LIMIT 1",
                 params![
                     key.blake3_hash,
                     key.package_id,
@@ -147,7 +153,9 @@ impl CacheStore {
         }
     }
 
-    /// Inserts or replaces an `InferenceOutput` in the cache.
+    /// Inserts or replaces an `InferenceOutput` in the cache, pruning any redundant higher-floor
+    /// rows for the same `(blake3_hash, package_id, package_version)` so the DB never bloats
+    /// with duplicate entries when a lower confidence floor is requested.
     pub fn put(&self, key: &CacheKey, output: &InferenceOutput) -> Result<(), CacheError> {
         let raw = postcard::to_allocvec(output)?;
         let compressed = lz4_flex::compress_prepend_size(&raw);
@@ -156,8 +164,22 @@ impl CacheStore {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
 
-        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
-        conn.execute(
+        let mut conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM inference_cache
+             WHERE blake3_hash = ?1
+               AND package_id = ?2
+               AND package_version = ?3
+               AND conf_floor_bp >= ?4",
+            params![
+                key.blake3_hash,
+                key.package_id,
+                key.package_version,
+                key.conf_floor_bp
+            ],
+        )?;
+        tx.execute(
             "INSERT OR REPLACE INTO inference_cache
              (blake3_hash, package_id, package_version, conf_floor_bp, payload, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -170,6 +192,7 @@ impl CacheStore {
                 now
             ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -250,6 +273,64 @@ impl CacheStore {
         self.misses.store(0, Ordering::Relaxed);
     }
 
+    /// Records an observed per-image inference latency (in ms) using an exponential moving average (EMA),
+    /// scoped by `(package_id, package_version, provider)` so CPU timings never pollute GPU/DirectML/CoreML plans.
+    /// Must ONLY be called on actual inference cache misses (`batch_elapsed_ms / batch_size`).
+    pub fn record_timing(
+        &self,
+        package_id: &str,
+        package_version: &str,
+        provider: &str,
+        per_image_ms: f32,
+    ) -> Result<(), CacheError> {
+        let ms = per_image_ms.max(0.01) as f64;
+        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+        let existing: Option<(f64, i64)> = conn
+            .query_row(
+                "SELECT ema_ms, samples FROM model_timings_v2
+                 WHERE package_id = ?1 AND package_version = ?2 AND provider = ?3",
+                params![package_id, package_version, provider],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        let (new_ema, new_samples) = match existing {
+            Some((prev, n)) => (prev * 0.8 + ms * 0.2, n + 1),
+            None => (ms, 1),
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO model_timings_v2 (package_id, package_version, provider, ema_ms, samples)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![package_id, package_version, provider, new_ema, new_samples],
+        )?;
+        Ok(())
+    }
+
+    /// Returns recorded adaptive EMA latencies for a specific `provider` keyed by `(package_id, package_version)`.
+    pub fn get_timings_for_provider(
+        &self,
+        provider: &str,
+    ) -> Result<BTreeMap<(String, String), f32>, CacheError> {
+        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT package_id, package_version, ema_ms
+             FROM model_timings_v2
+             WHERE provider = ?1",
+        )?;
+        let rows = stmt.query_map(params![provider], |row| {
+            Ok((
+                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                row.get::<_, f64>(2)? as f32,
+            ))
+        })?;
+        let mut map = BTreeMap::new();
+        for r in rows {
+            let (k, v) = r?;
+            map.insert(k, v);
+        }
+        Ok(map)
+    }
+
     /// Verifies SQLite journal mode (for diagnostics/tests).
     pub fn journal_mode(&self) -> Result<String, CacheError> {
         let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
@@ -280,7 +361,15 @@ fn init_schema(conn: &Connection) -> Result<(), CacheError> {
             PRIMARY KEY (blake3_hash, package_id, package_version, conf_floor_bp)
         );
         CREATE INDEX IF NOT EXISTS idx_cache_package
-            ON inference_cache (package_id, package_version);",
+            ON inference_cache (package_id, package_version);
+        CREATE TABLE IF NOT EXISTS model_timings_v2 (
+            package_id TEXT NOT NULL,
+            package_version TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            ema_ms REAL NOT NULL,
+            samples INTEGER NOT NULL,
+            PRIMARY KEY (package_id, package_version, provider)
+        );",
     )?;
     Ok(())
 }
@@ -343,26 +432,65 @@ mod tests {
     }
 
     #[test]
-    fn version_and_conf_floor_pinning_prevents_stale_hits() {
+    fn version_and_conf_floor_pinning_superset_lookup_and_no_bloat() {
         let store = CacheStore::open_in_memory().unwrap();
         let k_v1 = CacheKey::new("img1", "yolo/coco", "1.0.0", 0.35);
         let k_v2 = CacheKey::new("img1", "yolo/coco", "1.1.0", 0.35);
         let k_high_conf = CacheKey::new("img1", "yolo/coco", "1.0.0", 0.70);
+        let k_low_conf = CacheKey::new("img1", "yolo/coco", "1.0.0", 0.05);
 
         store.put(&k_v1, &sample_output("cat")).unwrap();
         assert!(store.get(&k_v1).unwrap().is_some());
+        // Higher threshold (`0.70 >= 0.35`) hits via superset range lookup!
+        assert!(store.get(&k_high_conf).unwrap().is_some());
+        // Upgraded version ALWAYS misses!
         assert!(store.get(&k_v2).unwrap().is_none());
-        assert!(store.get(&k_high_conf).unwrap().is_none());
+        // Strictly lower floor (`0.05 < 0.35`) safely misses!
+        assert!(store.get(&k_low_conf).unwrap().is_none());
 
-        store.put(&k_v2, &sample_output("dog")).unwrap();
+        // Storing the lower floor (`0.05`) prunes the superseded `0.35` row -> zero bloat (still 1 row for v1)!
+        store.put(&k_low_conf, &sample_output("cat_full")).unwrap();
+        assert_eq!(store.stats().unwrap().total_entries, 1);
+        assert_eq!(
+            store.get(&k_high_conf).unwrap().unwrap().detections[0].label,
+            "cat_full"
+        );
         assert_eq!(
             store.get(&k_v1).unwrap().unwrap().detections[0].label,
-            "cat"
+            "cat_full"
+        );
+        assert_eq!(
+            store.get(&k_low_conf).unwrap().unwrap().detections[0].label,
+            "cat_full"
+        );
+
+        // Version 1.1.0 stays cleanly isolated
+        store.put(&k_v2, &sample_output("dog")).unwrap();
+        assert_eq!(store.stats().unwrap().total_entries, 2);
+        assert_eq!(
+            store.get(&k_v1).unwrap().unwrap().detections[0].label,
+            "cat_full"
         );
         assert_eq!(
             store.get(&k_v2).unwrap().unwrap().detections[0].label,
             "dog"
         );
+    }
+
+    #[test]
+    fn provider_scoped_adaptive_timings_are_isolated() {
+        let store = CacheStore::open_in_memory().unwrap();
+        store
+            .record_timing("yolo/coco", "1.0.0", "cpu", 45.0)
+            .unwrap();
+        store
+            .record_timing("yolo/coco", "1.0.0", "cuda", 4.0)
+            .unwrap();
+
+        let cpu_map = store.get_timings_for_provider("cpu").unwrap();
+        let cuda_map = store.get_timings_for_provider("cuda").unwrap();
+        assert!((cpu_map[&("yolo/coco".into(), "1.0.0".into())] - 45.0).abs() < 0.01);
+        assert!((cuda_map[&("yolo/coco".into(), "1.0.0".into())] - 4.0).abs() < 0.01);
     }
 
     #[test]

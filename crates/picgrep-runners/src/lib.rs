@@ -11,13 +11,16 @@ use std::sync::Arc;
 pub use builtin::{ColorRunner, QualityRunner};
 pub use decode::{
     crop_rgb, decode_image_bytes, decode_image_file, is_supported_image_extension, letterbox_rgb,
-    resize_rgb, DecodedImage, LetterboxInfo,
+    letterbox_rgb_with_options, resize_ocr_rec_crop, resize_pad_multiple_32, resize_rgb,
+    DecodedImage, LetterboxInfo,
 };
 pub use error::RunnerError;
 pub use onnx::{
-    cosine_similarity, ctc_greedy_decode, decode_yolo_output, execution_provider_order, greedy_nms,
-    l2_normalize, softmax, ExecutionProvider, OnnxClassifierRunner, OnnxClipRunner, OnnxOcrRunner,
-    OnnxYoloRunner,
+    cosine_similarity, ctc_greedy_decode, decode_yolo_output, decode_yolo_output_with_options,
+    detect_runtime_info, execution_provider_order, extract_dbnet_boxes, extract_dbnet_boxes_valid,
+    fill_nchw_configured, get_or_init_ort_env, greedy_nms, l2_normalize, onnxruntime_lib_name,
+    probe_runtime_diagnostics, softmax, CtcDictionary, ExecutionProvider, OnnxClassifierRunner,
+    OnnxClipRunner, OnnxOcrRunner, OnnxYoloRunner, RuntimeDiagnostics, RuntimeInfo,
 };
 use picgrep_core::{Detection, InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths};
 pub use plugin::PluginRunner;
@@ -67,34 +70,38 @@ pub fn build_runner(
             let weight = weight_paths.into_iter().next().ok_or_else(|| {
                 RunnerError::Onnx(format!("package `{}` declares no ONNX weight", manifest.id))
             })?;
-            Ok(Arc::new(OnnxYoloRunner::new(
-                manifest.clone(),
-                weight,
-                config.execution_provider,
-                config.batch_size,
-            )))
+            Ok(Arc::new(
+                OnnxYoloRunner::new(
+                    manifest.clone(),
+                    weight,
+                    config.execution_provider,
+                    config.batch_size,
+                )
+                .with_paths(paths.clone()),
+            ))
         }
         "onnx-classifier" => {
             let weight = weight_paths.into_iter().next().ok_or_else(|| {
                 RunnerError::Onnx(format!("package `{}` declares no ONNX weight", manifest.id))
             })?;
-            Ok(Arc::new(OnnxClassifierRunner::new(
-                manifest.clone(),
-                weight,
-                config.execution_provider,
-                config.batch_size,
-            )))
+            Ok(Arc::new(
+                OnnxClassifierRunner::new(
+                    manifest.clone(),
+                    weight,
+                    config.execution_provider,
+                    config.batch_size,
+                )
+                .with_paths(paths.clone()),
+            ))
         }
-        "onnx-ocr" => Ok(Arc::new(OnnxOcrRunner::new(
-            manifest.clone(),
-            weight_paths,
-            config.execution_provider,
-        ))),
-        "onnx-clip" => Ok(Arc::new(OnnxClipRunner::new(
-            manifest.clone(),
-            weight_paths,
-            config.execution_provider,
-        ))),
+        "onnx-ocr" => Ok(Arc::new(
+            OnnxOcrRunner::new(manifest.clone(), weight_paths, config.execution_provider)
+                .with_paths(paths.clone()),
+        )),
+        "onnx-clip" => Ok(Arc::new(
+            OnnxClipRunner::new(manifest.clone(), weight_paths, config.execution_provider)
+                .with_paths(paths.clone()),
+        )),
         other => Err(RunnerError::UnsupportedRunner(other.to_string())),
     }
 }
@@ -310,6 +317,164 @@ mod tests {
     }
 
     #[test]
+    fn bgr_raw255_and_top_left_letterbox_match_official_yolox_spec() {
+        use ndarray::Array4;
+        use picgrep_core::{ColorOrder, InputScale, LetterboxAlign};
+
+        // 16x8 image with distinct RGB = [10, 120, 240]
+        let img = solid_image(16, 8, [10, 120, 240]);
+        let (canvas, lb) =
+            letterbox_rgb_with_options(&img, 16, 16, 114, LetterboxAlign::TopLeft).unwrap();
+        // Top-left align: pad_x = 0, pad_y = 0, bottom half (y=8..16) filled with 114
+        assert_eq!(lb.pad_x, 0.0);
+        assert_eq!(lb.pad_y, 0.0);
+        assert_eq!(&canvas[0..3], &[10, 120, 240]);
+        let bottom_row = 12 * 16 * 3;
+        assert_eq!(&canvas[bottom_row..bottom_row + 3], &[114, 114, 114]);
+
+        let mut tensor = Array4::<f32>::zeros((1, 3, 16, 16));
+        fill_nchw_configured(
+            &mut tensor,
+            0,
+            &canvas,
+            16,
+            16,
+            ColorOrder::Bgr,
+            InputScale::Raw255,
+        );
+        // Channel 0 = B (240.0), Channel 1 = G (120.0), Channel 2 = R (10.0) in raw [0..255]
+        assert_eq!(tensor[[0, 0, 0, 0]], 240.0);
+        assert_eq!(tensor[[0, 1, 0, 0]], 120.0);
+        assert_eq!(tensor[[0, 2, 0, 0]], 10.0);
+        // Padded region stays 114.0 across all 3 channels
+        assert_eq!(tensor[[0, 0, 12, 0]], 114.0);
+        assert_eq!(tensor[[0, 1, 12, 0]], 114.0);
+        assert_eq!(tensor[[0, 2, 12, 0]], 114.0);
+    }
+
+    #[test]
+    fn yolo_decode_grid_toggle_controls_stride_decoding_without_double_scaling() {
+        // 640x640 YOLOX stride grid has exact N = 80*80 + 40*40 + 20*20 = 8400 anchors
+        let lb = LetterboxInfo {
+            target_w: 640,
+            target_h: 640,
+            scale: 1.0,
+            pad_x: 0.0,
+            pad_y: 0.0,
+            orig_w: 640,
+            orig_h: 640,
+        };
+        let classes = vec!["person".into(), "cat".into()];
+        let n = 8400usize;
+        let row_len = 5 + classes.len();
+
+        // Case 1: Raw YOLOX grid offsets (`decode_grid = true`) at anchor index 80*10 + 20 = 820 (stride=8, gx=20, gy=10)
+        // Expected center = ((20 + 0.5)*8, (10 + 0.5)*8) = (164, 84), w = exp(2.0)*8 = 59.11, h = exp(2.0)*8 = 59.11
+        let mut raw_data = vec![0.0_f32; n * row_len];
+        let anchor_idx = 80 * 10 + 20;
+        let base = anchor_idx * row_len;
+        raw_data[base] = 0.5;
+        raw_data[base + 1] = 0.5;
+        raw_data[base + 2] = 2.0;
+        raw_data[base + 3] = 2.0;
+        raw_data[base + 4] = 0.9; // objectness
+        raw_data[base + 6] = 0.9; // cat
+
+        let dets_grid = decode_yolo_output_with_options(
+            &[1, n, row_len],
+            &raw_data,
+            0,
+            &classes,
+            &lb,
+            0.35,
+            0.45,
+            true,
+        );
+        assert_eq!(dets_grid.len(), 1);
+        assert_eq!(dets_grid[0].label, "cat");
+        let (cx, cy) = dets_grid[0].bbox.center();
+        assert!((cx - 164.0 / 640.0).abs() < 0.005);
+        assert!((cy - 84.0 / 640.0).abs() < 0.005);
+
+        // Case 2: Model exported with `decode_in_inference = true` (`decode_grid = false`):
+        // coordinates are already absolute pixels [cx=320, cy=320, w=128, h=128] -> MUST NOT multiply by stride!
+        let mut decoded_data = vec![0.0_f32; n * row_len];
+        decoded_data[base] = 320.0;
+        decoded_data[base + 1] = 320.0;
+        decoded_data[base + 2] = 128.0;
+        decoded_data[base + 3] = 128.0;
+        decoded_data[base + 4] = 0.95;
+        decoded_data[base + 5] = 0.95; // person
+
+        let dets_nogrid = decode_yolo_output_with_options(
+            &[1, n, row_len],
+            &decoded_data,
+            0,
+            &classes,
+            &lb,
+            0.35,
+            0.45,
+            false,
+        );
+        assert_eq!(dets_nogrid.len(), 1);
+        assert_eq!(dets_nogrid[0].label, "person");
+        assert!((dets_nogrid[0].bbox.x1 - 0.4).abs() < 0.005);
+        assert!((dets_nogrid[0].bbox.x2 - 0.6).abs() < 0.005);
+    }
+
+    #[test]
+    fn rapidocr_det_pad32_rec_symmetric_norm_and_ctc_dict_alignment() {
+        use ndarray::Array4;
+        use picgrep_core::{ColorOrder, InputScale};
+
+        // 1. det.onnx padding to multiple of 32
+        let img = solid_image(100, 50, [255, 128, 0]);
+        let (_det_canvas, pw, ph, vw, vh) = resize_pad_multiple_32(&img, 960).unwrap();
+        assert_eq!(pw % 32, 0);
+        assert_eq!(ph % 32, 0);
+        assert_eq!((pw, ph), (128, 64));
+        assert_eq!((vw, vh), (100, 50));
+
+        // 2. rec.onnx height=48 aspect-preserving resize + right-pad + [-1.0, 1.0] symmetric norm
+        let (rec_canvas, rw, rh) = resize_ocr_rec_crop(&img, 48, 320, 1024).unwrap();
+        assert_eq!((rw, rh), (320, 48));
+        let mut rec_tensor = Array4::<f32>::zeros((1, 3, 48, 320));
+        fill_nchw_configured(
+            &mut rec_tensor,
+            0,
+            &rec_canvas,
+            320,
+            48,
+            ColorOrder::Rgb,
+            InputScale::Symmetric,
+        );
+        // White R=255 -> +1.0, B=0 -> -1.0, right-padded pixel (x=319) = 0 -> -1.0
+        assert!((rec_tensor[[0, 0, 0, 0]] - 1.0).abs() < 1e-4);
+        assert!((rec_tensor[[0, 2, 0, 0]] - (-1.0)).abs() < 1e-4);
+        assert!((rec_tensor[[0, 0, 0, 319]] - (-1.0)).abs() < 1e-4);
+
+        // 3. PaddleOCR / RapidOCR `ppocr_keys_v1.txt` CTC alignment:
+        //    index 0 = blank, index 1 = 'A', index 2 = 'B', index 3 = 'C', index 4 = ' ' (use_space_char=true)
+        let dict = CtcDictionary::from_ppocr_keys_text("A\r\nB\r\nC\n", true);
+        assert_eq!(dict.len(), 5);
+        assert_eq!(dict.get(0), None);
+        assert_eq!(dict.get(1), Some('A'));
+        assert_eq!(dict.get(3), Some('C'));
+        assert_eq!(dict.get(4), Some(' '));
+
+        let vocab = 5usize;
+        // Sequence: [1='A', 1='A'(dup collapsed), 0=blank, 4=' ', 2='B', 3='C'] => "A BC"
+        let seq = [1usize, 1, 0, 4, 2, 3];
+        let mut probs = vec![0.0_f32; seq.len() * vocab];
+        for (t, &tok) in seq.iter().enumerate() {
+            probs[t * vocab + tok] = 0.95;
+        }
+        let (decoded, conf) = dict.decode_greedy(&probs, seq.len(), vocab);
+        assert_eq!(decoded, "A BC");
+        assert!((conf - 0.95).abs() < 1e-4);
+    }
+
+    #[test]
     fn tier2_plugin_enforces_trust_gate_and_runs_stdio_rpc() {
         #[cfg(windows)]
         let command = vec![
@@ -335,17 +500,21 @@ mod tests {
             cost: CostTier::High,
             runner: "plugin/stdio".into(),
             default_conf: 0.4,
+            cache_conf_floor: None,
+            est_ms: None,
             input_size: None,
             classes: vec!["widget".into()],
             tags: vec![],
             aliases: BTreeMap::new(),
             weights: vec![],
+            assets: vec![],
             plugin: Some(PluginSpec {
                 transport: PluginTransport::Stdio,
                 command,
                 endpoint: None,
                 env_type: Some("stdio".into()),
             }),
+            preprocess: Default::default(),
         };
 
         let img = solid_image(32, 32, [128, 128, 128]);

@@ -269,6 +269,25 @@ impl PackageManager {
 
         let pkg_dir = self.paths.package_dir(&manifest.id);
         fs::create_dir_all(&pkg_dir)?;
+
+        if !opts.manifest_only {
+            for asset in &manifest.assets {
+                let target = pkg_dir.join(&asset.name);
+                if target.exists() && !opts.force {
+                    let actual = sha256_file(&target)?;
+                    if actual.eq_ignore_ascii_case(&asset.sha256) {
+                        weights_reused += 1;
+                        weights_verified += 1;
+                        continue;
+                    }
+                    let _ = fs::remove_file(&target);
+                }
+
+                download_and_verify_weight(asset, &target)?;
+                weights_verified += 1;
+            }
+        }
+
         let yaml = serde_yaml::to_string(manifest)?;
         fs::write(pkg_dir.join("manifest.yaml"), yaml)?;
 
@@ -492,7 +511,7 @@ fn download_and_verify_weight(weight: &WeightSource, dest: &Path) -> Result<(), 
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp_path = dest.with_extension("onnx.part");
+    let tmp_path = dest.with_extension("part");
     let mut hasher = Sha256::new();
     let mut out_file = File::create(&tmp_path)?;
 
@@ -505,7 +524,18 @@ fn download_and_verify_weight(weight: &WeightSource, dest: &Path) -> Result<(), 
         })?;
         stream_and_hash(&mut src, &mut out_file, &mut hasher).map_err(RegistryError::Io)
     } else if weight.url.starts_with("http://") || weight.url.starts_with("https://") {
-        let resp = ureq::get(&weight.url)
+        let size_hint = weight
+            .size_bytes
+            .map(|b| format!(" ({:.1} MB)", b as f64 / (1024.0 * 1024.0)))
+            .unwrap_or_default();
+        eprintln!("  Downloading {}{} ...", weight.name, size_hint);
+        let agent = ureq::AgentBuilder::new()
+            .user_agent(concat!("picgrep/", env!("CARGO_PKG_VERSION")))
+            .timeout_connect(std::time::Duration::from_secs(30))
+            .timeout_read(std::time::Duration::from_secs(300))
+            .build();
+        let resp = agent
+            .get(&weight.url)
             .call()
             .map_err(|e| RegistryError::DownloadFailed {
                 url: weight.url.clone(),
@@ -627,7 +657,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(reports.len(), 5);
+        assert_eq!(reports.len(), 4);
 
         let vocab = pm.vocab().unwrap();
         // `orange` is in both `core/color` (tag) and `yolo/coco` (class) -> collision flagged!
@@ -641,18 +671,27 @@ mod tests {
         let (_tmp, pm) = temp_pm();
         let reg_tmp = tempfile::tempdir().unwrap();
 
-        // Create a real local weight file and compute its exact SHA-256
+        // Create a real local weight file and auxiliary asset file and compute exact SHA-256
         let weight_bytes = b"fake-onnx-model-binary-content-v1";
         let weight_file = reg_tmp.path().join("factory_box.onnx");
         fs::write(&weight_file, weight_bytes).unwrap();
         let digest = sha256_file(&weight_file).unwrap();
 
-        // Write a private registry package with valid SHA-256
+        let dict_bytes = b"A\nB\nC\n";
+        let dict_file = reg_tmp.path().join("labels.txt");
+        fs::write(&dict_file, dict_bytes).unwrap();
+        let dict_digest = sha256_file(&dict_file).unwrap();
+
+        // Write a private registry package with valid SHA-256 weight + asset
         let pkg_dir = reg_tmp.path().join("packages/factory/box");
         fs::create_dir_all(&pkg_dir).unwrap();
         let weight_url = format!(
             "file://{}",
             weight_file.display().to_string().replace('\\', "/")
+        );
+        let dict_url = format!(
+            "file://{}",
+            dict_file.display().to_string().replace('\\', "/")
         );
         let valid_yaml = format!(
             r#"
@@ -669,6 +708,10 @@ weights:
   - name: factory_box.onnx
     url: "{weight_url}"
     sha256: "{digest}"
+assets:
+  - name: labels.txt
+    url: "{dict_url}"
+    sha256: "{dict_digest}"
 "#
         );
         fs::write(pkg_dir.join("manifest.yaml"), valid_yaml).unwrap();
@@ -718,18 +761,23 @@ weights:
             .unwrap_err();
         assert!(matches!(err_sha, RegistryError::ChecksumMismatch { .. }));
 
-        // Valid SHA-256 installs cleanly and stores content-addressed weight
+        // Valid SHA-256 installs cleanly and stores content-addressed weight + package asset
         let rep1 = pm
             .install("factory/box", &InstallOptions::default())
             .unwrap();
-        assert_eq!(rep1[0].weights_verified, 1);
+        assert_eq!(rep1[0].weights_verified, 2);
         assert_eq!(rep1[0].weights_reused_from_store, 0);
         assert!(pm.paths().weight_file(&digest).exists());
+        assert!(pm
+            .paths()
+            .package_dir("factory/box")
+            .join("labels.txt")
+            .exists());
 
-        // Re-installing reuses verified weight from content-addressed store
+        // Re-installing reuses verified weight & asset without re-downloading
         let rep2 = pm
             .install("factory/box", &InstallOptions::default())
             .unwrap();
-        assert_eq!(rep2[0].weights_reused_from_store, 1);
+        assert_eq!(rep2[0].weights_reused_from_store, 2);
     }
 }

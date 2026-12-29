@@ -1,8 +1,7 @@
 name: starter
-description: Core starter bundle with quality heuristics, color enricher, COCO detector, OCR, and open-vocab CLIP.
+description: Core starter bundle with quality heuristics, color enricher, YOLOX-S COCO detector, and RapidOCR PP-OCRv4.
 packages:
   - core/quality
   - core/color
   - yolo/coco
   - ocr/rapid
-  - clip/open

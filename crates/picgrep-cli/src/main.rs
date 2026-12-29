@@ -8,8 +8,8 @@ use clap::{Parser, Subcommand};
 use picgrep_cache::CacheStore;
 use picgrep_core::PicgrepPaths;
 use picgrep_engine::{
-    generate_contact_sheet, ContactSheetOptions, ExitCode, MatchRecord, SearchEngine, SearchInput,
-    SearchOptions,
+    advise_query, generate_contact_sheet, ContactSheetOptions, ExitCode, MatchRecord, SearchEngine,
+    SearchInput, SearchOptions,
 };
 use picgrep_registry::{InstallOptions, PackageManager};
 
@@ -144,6 +144,20 @@ enum Commands {
         /// Explicit version to trust (defaults to installed version)
         #[arg(long = "version")]
         version: Option<String>,
+    },
+    /// Inspect ONNX Runtime library detection, execution providers, and installed model weights
+    Doctor,
+    /// Analyze any query to show required packs, install commands, execution funnel, and where VLM/vLLM is needed
+    Plan {
+        /// Scene query DSL expression (e.g. `-blur red mug left-of laptop` or `-blur person wearing_helmet`)
+        #[arg(value_name = "QUERY", allow_hyphen_values = true)]
+        query: String,
+        /// Output structured JSON plan
+        #[arg(long = "json")]
+        json: bool,
+        /// Restrict pack recommendations to commercial-friendly licenses
+        #[arg(long = "commercial-only")]
+        commercial_only: bool,
     },
     /// Start the MCP JSON-RPC 2.0 stdio server for AI coding agents
     Mcp,
@@ -552,6 +566,143 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
             }
             println!("Trusted Tier-2 plugin `{package}@{ver}`.");
             ExitCode::Match
+        }
+        Commands::Doctor => {
+            let pm = match PackageManager::new(paths.clone()) {
+                Ok(pm) => pm,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            let cfg = pm.load_config().unwrap_or_default();
+            let diag =
+                picgrep_runners::probe_runtime_diagnostics(Some(&paths), cfg.execution_provider);
+            println!("picgrep doctor (v{})", env!("CARGO_PKG_VERSION"));
+            println!("  PICGREP_HOME: {}", paths.root().display());
+            println!(
+                "  Execution provider pref: {}",
+                cfg.execution_provider.as_str()
+            );
+            match &diag.info.dylib_path {
+                Some(p) => println!("  ONNX Runtime library: FOUND ({})", p.display()),
+                None => println!(
+                    "  ONNX Runtime library: NOT FOUND (place `{}` in `{}` or set ORT_DYLIB_PATH)",
+                    picgrep_runners::onnxruntime_lib_name(),
+                    paths.root().join("runtime").display()
+                ),
+            }
+            if diag.init_ok {
+                println!("  ONNX Runtime init: OK");
+            } else {
+                println!(
+                    "  ONNX Runtime init: FAILED ({})",
+                    diag.init_error.as_deref().unwrap_or("unknown error")
+                );
+            }
+            if let Some(ver) = &diag.ort_version {
+                println!("  ONNX Runtime version: {ver}");
+            }
+            if let Some(info) = &diag.ort_build_info {
+                println!("  ONNX Runtime build: {info}");
+            }
+            if !diag.available_providers.is_empty() {
+                println!(
+                    "  Available execution providers: {}",
+                    diag.available_providers.join(", ")
+                );
+            }
+            if diag.is_windows_system_v17 {
+                println!(
+                    "  Note: Using Windows inbox `C:\\Windows\\System32\\onnxruntime.dll` (v1.17) — CPU fallback only, supports ONNX opset <= 17. For DirectML/CUDA GPU acceleration or opset 18+, place a newer `onnxruntime.dll` in `{}` or set `ORT_DYLIB_PATH`.",
+                    paths.root().join("runtime").display()
+                );
+            }
+            match pm.list_installed() {
+                Ok(models) => {
+                    println!("  Installed models: {}", models.len());
+                    for m in models {
+                        let missing: usize = m
+                            .weights
+                            .iter()
+                            .filter(|w| !paths.weight_file(&w.sha256).exists())
+                            .count();
+                        let status = if m.weights.is_empty() {
+                            "ready (built-in)".to_string()
+                        } else if missing == 0 {
+                            let dict_note = match &m.preprocess.dict_file {
+                                Some(df) => {
+                                    let exists = paths.package_dir(&m.id).join(df).exists();
+                                    if exists {
+                                        format!(", dict `{df}` ready")
+                                    } else {
+                                        format!(", WARNING: dict `{df}` missing")
+                                    }
+                                }
+                                None => String::new(),
+                            };
+                            format!("ready ({} weight(s) verified{dict_note})", m.weights.len())
+                        } else {
+                            format!("missing {missing}/{} weight file(s)", m.weights.len())
+                        };
+                        println!(
+                            "    - {}@{} [{} · {}]: {}",
+                            m.id, m.version, m.role, m.cost, status
+                        );
+                    }
+                }
+                Err(e) => println!("  Installed models: ERROR ({e})"),
+            }
+            ExitCode::Match
+        }
+        Commands::Plan {
+            query,
+            json,
+            commercial_only,
+        } => {
+            let pm = match PackageManager::new(paths) {
+                Ok(pm) => pm,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            let mut installed = match pm.list_installed() {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            let mut available = match pm.available_manifests() {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            if commercial_only {
+                installed.retain(|m| m.is_commercial_friendly());
+                available.retain(|m| m.is_commercial_friendly());
+            }
+            let bundles = pm.available_bundles().unwrap_or_default();
+            match advise_query(&query, &installed, &available, &bundles) {
+                Ok(report) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&report).unwrap_or_default()
+                        );
+                    } else {
+                        print!("{}", report.format_human());
+                    }
+                    ExitCode::Match
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::Error
+                }
+            }
         }
         Commands::Mcp => match picgrep_mcp::run_stdio_server(paths) {
             Ok(()) => ExitCode::Match,

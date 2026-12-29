@@ -20,7 +20,9 @@ pub struct PackageRequirement {
     pub package_version: String,
     pub role: Role,
     pub cost: CostTier,
-    /// Minimum confidence floor required across all query terms referencing this package.
+    /// Estimated latency per image in milliseconds from manifest (overridable by adaptive cache timings).
+    pub est_ms: f32,
+    /// Cache/inference confidence floor (low enough that raising/lowering query thresholds `~0.8 -> ~0.6` hits cache).
     pub conf_floor: f32,
     /// Prompts needed when `role == Role::OpenVocab`.
     pub open_vocab_prompts: Vec<String>,
@@ -145,6 +147,7 @@ pub fn check_scope(
     requirements.sort_by(|a, b| {
         a.cost
             .cmp(&b.cost)
+            .then_with(|| a.est_ms.total_cmp(&b.est_ms))
             .then_with(|| a.package_id.cmp(&b.package_id))
     });
 
@@ -311,6 +314,7 @@ impl<'a> ScopeChecker<'a> {
         open_vocab_prompt: Option<&str>,
         enrich_target: Option<&str>,
     ) {
+        let floor = manifest.effective_cache_floor(conf);
         let entry = self
             .req_map
             .entry(manifest.id.clone())
@@ -319,12 +323,13 @@ impl<'a> ScopeChecker<'a> {
                 package_version: manifest.version.clone(),
                 role: manifest.role,
                 cost: manifest.cost,
-                conf_floor: conf,
+                est_ms: manifest.default_est_ms(),
+                conf_floor: floor,
                 open_vocab_prompts: Vec::new(),
                 enrich_targets: Vec::new(),
             });
-        if conf < entry.conf_floor {
-            entry.conf_floor = conf;
+        if floor < entry.conf_floor {
+            entry.conf_floor = floor;
         }
         if let Some(prompt) = open_vocab_prompt {
             if !entry.open_vocab_prompts.iter().any(|p| p == prompt) {

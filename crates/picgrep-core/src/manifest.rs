@@ -97,6 +97,84 @@ pub struct PluginSpec {
     pub env_type: Option<String>,
 }
 
+/// Channel ordering expected by an ONNX vision model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorOrder {
+    #[default]
+    Rgb,
+    Bgr,
+}
+
+/// Pixel value normalization expected by an ONNX vision model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputScale {
+    /// `[0.0, 1.0]` via `pixel / 255.0` (YOLOv8 / YOLOv11 default).
+    #[default]
+    Unit,
+    /// `[0.0, 255.0]` raw float32 values (Official Megvii YOLOX default).
+    Raw255,
+    /// `[-1.0, 1.0]` via `(pixel / 255.0 - 0.5) / 0.5` (RapidOCR PP-OCRv4 `rec.onnx` default).
+    Symmetric,
+    /// ImageNet `(pixel / 255.0 - mean) / std` (RapidOCR `det.onnx` / classifiers).
+    Imagenet,
+}
+
+/// Letterbox alignment strategy for object detectors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LetterboxAlign {
+    #[default]
+    Center,
+    TopLeft,
+}
+
+/// Manifest-configurable pre/post-processing specification for Tier-1 Zero-Code ONNX models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreprocessSpec {
+    #[serde(default)]
+    pub color_order: ColorOrder,
+    #[serde(default)]
+    pub scale: InputScale,
+    #[serde(default = "default_pad_value")]
+    pub pad_value: u8,
+    #[serde(default)]
+    pub letterbox_align: LetterboxAlign,
+    /// For YOLOX/YOLOv5 `[B, N, 5+C]` outputs: `true` applies anchor-free stride `[8, 16, 32]` grid decoding;
+    /// `false` treats box outputs as already decoded (`decode_in_inference = true`).
+    #[serde(default)]
+    pub decode_grid: bool,
+    /// Optional character dictionary filename (e.g. `ppocr_keys_v1.txt`) inside the package directory.
+    #[serde(default)]
+    pub dict_file: Option<String>,
+    /// Whether CTC decoding appends a space (`' '`) at index `dict_len + 1` (PaddleOCR/RapidOCR `use_space_char`).
+    #[serde(default = "default_true")]
+    pub use_space_char: bool,
+}
+
+fn default_pad_value() -> u8 {
+    114
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for PreprocessSpec {
+    fn default() -> Self {
+        Self {
+            color_order: ColorOrder::Rgb,
+            scale: InputScale::Unit,
+            pad_value: default_pad_value(),
+            letterbox_align: LetterboxAlign::Center,
+            decode_grid: false,
+            dict_file: None,
+            use_space_char: true,
+        }
+    }
+}
+
 /// Capability manifest (`manifest.yaml`) for a model package.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -112,8 +190,16 @@ pub struct Manifest {
     pub runner: String,
     #[serde(default = "default_confidence")]
     pub default_conf: f32,
+    /// Minimum confidence floor used when caching inference outputs so threshold tuning (`~0.8` -> `~0.6`) hits cache.
+    #[serde(default)]
+    pub cache_conf_floor: Option<f32>,
+    /// Estimated inference latency per image in milliseconds (used to break ties within the same `CostTier`).
+    #[serde(default)]
+    pub est_ms: Option<f32>,
     #[serde(default)]
     pub input_size: Option<[u32; 2]>,
+    #[serde(default)]
+    pub preprocess: PreprocessSpec,
     #[serde(default)]
     pub classes: Vec<String>,
     #[serde(default)]
@@ -122,6 +208,9 @@ pub struct Manifest {
     pub aliases: BTreeMap<String, String>,
     #[serde(default)]
     pub weights: Vec<WeightSource>,
+    /// Auxiliary SHA-256 verified files stored in `~/.picgrep/packages/<id>/<name>` (e.g. OCR dictionaries, tokenizers).
+    #[serde(default)]
+    pub assets: Vec<WeightSource>,
     #[serde(default)]
     pub plugin: Option<PluginSpec>,
 }
@@ -187,6 +276,24 @@ impl Manifest {
                 )));
             }
         }
+        for a in &self.assets {
+            if a.name.trim().is_empty()
+                || a.name.contains('/')
+                || a.name.contains('\\')
+                || a.name.contains("..")
+            {
+                return Err(CoreError::InvalidManifest(format!(
+                    "asset '{}' in package '{}' must be a safe single filename",
+                    a.name, self.id
+                )));
+            }
+            if a.sha256.len() != 64 || !a.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(CoreError::InvalidManifest(format!(
+                    "asset '{}' in package '{}' must have a 64-char hex sha256",
+                    a.name, self.id
+                )));
+            }
+        }
         if self.is_tier2() && self.plugin.is_none() {
             return Err(CoreError::InvalidManifest(format!(
                 "Tier-2 plugin package '{}' must include a `plugin` configuration block",
@@ -241,6 +348,26 @@ impl Manifest {
     /// Resolves an alias to its canonical class/tag name if present in this manifest.
     pub fn resolve_alias<'a>(&'a self, term: &'a str) -> &'a str {
         self.aliases.get(term).map(String::as_str).unwrap_or(term)
+    }
+
+    /// Effective confidence floor used for caching/inference so raising or lowering term thresholds
+    /// above this floor (e.g. `~0.8` -> `~0.6` -> `~0.35`) achieves 100% cache reuse.
+    pub fn effective_cache_floor(&self, min_requested_conf: f32) -> f32 {
+        let base_floor = self.cache_conf_floor.unwrap_or_else(|| match self.role {
+            Role::Detector | Role::Ocr | Role::OpenVocab => self.default_conf.min(0.15),
+            Role::Classifier | Role::Enricher => self.default_conf.min(0.15),
+        });
+        min_requested_conf.min(base_floor).clamp(0.0, 1.0)
+    }
+
+    /// Estimated latency in milliseconds when no adaptive hardware measurement exists yet.
+    pub fn default_est_ms(&self) -> f32 {
+        self.est_ms.unwrap_or(match self.cost {
+            CostTier::VeryLow => 0.5,
+            CostTier::Low => 5.0,
+            CostTier::Medium => 20.0,
+            CostTier::High => 80.0,
+        })
     }
 
     /// Checks whether `term` (or its alias) is declared in this manifest's classes or tags.

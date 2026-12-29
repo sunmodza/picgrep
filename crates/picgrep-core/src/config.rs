@@ -90,6 +90,18 @@ pub enum ExecutionProviderPref {
     Cpu,
 }
 
+impl ExecutionProviderPref {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Cuda => "cuda",
+            Self::CoreMl => "coreml",
+            Self::DirectMl => "directml",
+            Self::Cpu => "cpu",
+        }
+    }
+}
+
 /// Configured pointer registry entry (central or private).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegistrySource {
