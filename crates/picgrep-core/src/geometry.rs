@@ -248,9 +248,16 @@ impl BoundingBox {
             SpatialRelation::In | SpatialRelation::Inside => self.containment_ratio(other) >= 0.75,
             SpatialRelation::On => {
                 let horiz_ratio = self.horizontal_overlap(other) / w_a.max(EPS);
-                let vertical_contact =
-                    self.y2 >= (other.y1 - 0.15 * h_b) && self.y2 <= other.y2 + EPS;
-                horiz_ratio >= 0.25 && cy_a < cy_b && vertical_contact
+                let top_surface_contact = horiz_ratio >= 0.25
+                    && cy_a < cy_b
+                    && self.y2 >= (other.y1 - 0.15 * h_b)
+                    && self.y2 <= other.y2 + EPS;
+                // Real 2D photos of sofas/beds/chairs have backrests extending above the seat cushion,
+                // so a smaller object resting on the cushion lies inside the larger box above its floor edge.
+                let seated_on_furniture = self.area() < other.area() * 0.75
+                    && self.containment_ratio(other) >= 0.70
+                    && self.y2 <= other.y2 - 0.05 * h_b + EPS;
+                top_surface_contact || seated_on_furniture
             }
             SpatialRelation::Above => {
                 let aligned = self.horizontal_overlap(other) > 0.0
@@ -328,6 +335,12 @@ mod tests {
         let cat = BoundingBox::new(0.3, 0.3, 0.5, 0.55);
         assert!(cat.matches_relation(SpatialRelation::On, &sofa));
         assert!(!sofa.matches_relation(SpatialRelation::On, &cat));
+
+        // Real 2D sofa with tall backrest: cat seated on the cushion lies inside the sofa box
+        let tall_sofa = BoundingBox::new(0.0, 0.08, 0.99, 0.98);
+        let cushion_cat = BoundingBox::new(0.58, 0.39, 0.97, 0.68);
+        assert!(cushion_cat.matches_relation(SpatialRelation::On, &tall_sofa));
+        assert!(!tall_sofa.matches_relation(SpatialRelation::On, &cushion_cat));
 
         // Floating way above sofa is NOT "on" sofa
         let bird = BoundingBox::new(0.3, 0.05, 0.5, 0.15);
