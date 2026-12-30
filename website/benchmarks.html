@@ -105,14 +105,14 @@
               </thead>
               <tbody>
                 <tr>
-                  <td><strong>T1 &middot; Exact Counting</strong><br><code>person{2}</code> (10/128 COCO128)</td>
+                  <td><strong>T1 &middot; Object Counting</strong><br><code>person{2}</code> (10/128 COCO128)</td>
                   <td><strong style="color:var(--green)">0.667 F1</strong> (P 0.75, R 0.60)<br><code>34.1 ms</code> warm</td>
                   <td>0.300 F1 (3/10)<br><code>244.6 ms</code> (<code>-n</code>)</td>
                   <td>N/A</td>
-                  <td><strong>picgrep (2.2&times; F1, 7.2&times; warm)</strong> — CLIP cannot count exact objects</td>
+                  <td><strong>picgrep (2.2&times; F1, 7.2&times; warm)</strong> — CLIP cannot count objects</td>
                 </tr>
                 <tr>
-                  <td><strong>T2 &middot; Strict Negation</strong><br><code>person -car -bus -truck</code> (54/128)</td>
+                  <td><strong>T2 &middot; Exclusion Filtering</strong><br><code>person -car -bus -truck</code> (54/128)</td>
                   <td><strong style="color:var(--green)">0.946 F1</strong> (P 0.93, R 0.96)<br><code>57.0 ms</code> warm</td>
                   <td>0.630 F1 (34/54)<br><code>267.0 ms</code> (<code>-n</code>)</td>
                   <td>N/A</td>
@@ -123,7 +123,7 @@
                   <td><strong style="color:var(--green)">1.000 F1</strong> (24/24)<br><code>53.6 ms</code> warm</td>
                   <td>0.500 F1 (12/24)<br><code>244.1 ms</code> (<code>-n</code>)</td>
                   <td>N/A</td>
-                  <td><strong>picgrep (100% exact)</strong> — CLIP mixes <code>@top</code> and <code>@bottom</code> banners</td>
+                  <td><strong>picgrep (F1 1.000)</strong> — CLIP mixes <code>@top</code> and <code>@bottom</code> banners</td>
                 </tr>
                 <tr>
                   <td><strong>T4 &middot; OCR Regex + Object QA</strong><br><code>-blur person text:/INV-\d+/</code> vs <code>QUOTE-2026</code></td>
@@ -303,7 +303,7 @@
                 <tr style="background:rgba(56,189,248,0.06)">
                   <td><strong><code>picgrep</code></strong></td>
                   <td>Structured + Open-Vocab Vision Grep (Rust)</td>
-                  <td>Exact counts, spatial boxes, strict <code>-dog</code>, OCR regex, real CLIP ViT-B/32 (<code>clip:"..."</code>) + hybrid CLIP+YOLO, 22 zero-code ONNX packs, 3-valued funnel, <code>--similar</code>, <code>-p</code> preview, RAW/HEIC, MCP + VLM pre-filter (e.g., <code>vLLM</code> / Qwen2.5-VL), 15 MB structured warm RAM</td>
+                  <td>Object counts, spatial boxes, negation (<code>-dog</code>), OCR regex, real CLIP ViT-B/32 (<code>clip:"..."</code>) + hybrid CLIP+YOLO, 35 zero-code ONNX packs, 3-valued funnel, <code>--similar</code>, <code>-p</code> preview, RAW/HEIC, MCP + VLM pre-filter (e.g., <code>vLLM</code> / Qwen2.5-VL), 15 MB structured warm RAM</td>
                   <td>Warm CLIP text encoder load (~500 ms) slower than <code>rclip -n</code> (~244 ms); <code>clip/open</code> visual <code>b=1</code> ~7% slower cold at 1K than <code>rclip</code> (<code>b=8</code>); 640px YOLOX-S cold pass slower than 224px CLIP</td>
                   <td>ML datasets, QA/Playwright CI, e-commerce/CCTV audits, hybrid semantic+structured search, AI Agent MCP</td>
                 </tr>
@@ -311,7 +311,7 @@
                   <td><strong><code>rclip</code></strong></td>
                   <td>Semantic CLIP CLI (Rust)</td>
                   <td>Best free-form natural language search, image+text vector math, Kitty Grid TUI, RAW/HEIC, brew/scoop/apt/MSI</td>
-                  <td>Cannot count exact objects (0.30 F1), weak negation, no spatial boxes, no OCR regex, ~244 ms / 195 MB warm floor, no custom <code>.onnx</code></td>
+                  <td>Cannot count objects (0.30 F1), weak negation, no spatial boxes, no OCR regex, ~244 ms / 195 MB warm floor, no custom <code>.onnx</code></td>
                   <td>Personal photo libraries &amp; conceptual semantic search</td>
                 </tr>
                 <tr>
@@ -423,7 +423,7 @@
                   <span class="bar-val green">13 ms eng / 57.3 ms wall</span>
                 </div>
               </div>
-              <div class="bench-foot">90/120 images short-circuited &middot; exact 12/120 receipt matches</div>
+              <div class="bench-foot">90/120 images short-circuited &middot; 12/120 receipt matches</div>
             </div>
 
             <!-- Scenario 2 -->

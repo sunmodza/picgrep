@@ -1,7 +1,7 @@
 {
   "name": "picgrep",
-  "version": "0.3.1",
-  "description": "ripgrep for images — fast, pluggable Vision Grep CLI in Rust with exact counts, spatial queries, OCR regex, visual similarity, 22 zero-code ONNX packs, and MCP server.",
+  "version": "0.2.2",
+  "description": "ripgrep for images — fast, pluggable Vision Grep CLI in Rust with object counting, spatial queries, OCR regex, visual similarity, 35 zero-code ONNX packs, and MCP server.",
   "author": {
     "name": "sunmodza",
     "url": "https://github.com/sunmodza/picgrep"

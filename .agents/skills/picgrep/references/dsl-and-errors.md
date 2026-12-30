@@ -4,8 +4,8 @@
 
 | Feature | Syntax & Examples | Notes |
 |---------|-------------------|-------|
-| **Quantifiers** | `cat?` (0–1), `cat+` (1+), `cat*` (0+), `cat{2}`, `cat{1,3}`, `cat{2,}` | Exact instance count over detector/OCR boxes |
-| **Logic & Strict Negation** | `a \| b` (OR), `a b` / `a, b` (AND), `-dog` (guaranteed 0), `-(a \| b)` | Evaluated with 3-valued short-circuiting |
+| **Quantifiers** | `cat?` (0–1), `cat+` (1+), `cat*` (0+), `cat{2}`, `cat{1,3}`, `cat{2,}` | Instance count over detected/OCR boxes |
+| **Logic & Negation** | `a \| b` (OR), `a b` / `a, b` (AND), `-dog` (exclude `dog`), `-(a \| b)` | Evaluated with 3-valued short-circuiting |
 | **Spatial Relations** | `on`, `in`, `inside`, `near`, `left-of`, `right-of`, `above`, `below` | Only on detector/OCR boxes (NOT whole-image tags). RHS must be a single term: write `(person near car \| person near truck)`, not `person near (car \| truck)`. |
 | **Frame Anchors** | `@top`, `@bottom`, `@left`, `@right`, `@center`, `@top-left`, `@top-right`, `@bottom-left`, `@bottom-right` | In `A rel B @anchor`, `@anchor` binds to `B` unless parenthesized. |
 | **Attributes & Zero-ML Tags** | `red mug`, `smiling:person`, `-blur`, `-dark`, `overexposed`, `landscape`, `portrait`, `hd` | Zero-ML quality & color work 100% offline; `face/emotion` enriches object crops |

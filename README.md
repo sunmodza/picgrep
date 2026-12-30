@@ -4,7 +4,7 @@
 
 <h3><code>ripgrep</code> for local images — built for terminals, CI, and AI coding agents.</h3>
 
-Count exact objects · Check spatial layout · Match OCR text · Guarantee exclusions · Find duplicates · Search with CLIP<br />
+Count objects · Check spatial layout · Match OCR text · Filter exclusions · Find duplicates · Search with CLIP<br />
 <b>100% local · Offline-ready · Read-only · Zero telemetry</b>
 
 <br />
@@ -19,7 +19,7 @@ Count exact objects · Check spatial layout · Match OCR text · Guarantee exclu
 
 <img src="docs/assets/demo_contact_sheet.jpg" alt="Real picgrep output for cat{2} on sofa -dog showing 3 matched scenes and 3 filtered-out scenes" width="880" />
 
-<sub>Real <code>picgrep -r "cat{2} on sofa -dog"</code> output: <b>3 exact matches kept</b> (top), <b>3 rejected</b> because of <code>-dog</code>, only 1 cat, or no sofa (bottom).</sub>
+<sub>Real <code>picgrep -r "cat{2} on sofa -dog"</code> output: <b>3 matches kept</b> (top), <b>3 filtered out</b> because of <code>-dog</code>, only 1 cat, or no sofa (bottom).</sub>
 
 </div>
 
@@ -58,7 +58,7 @@ docker run -i --rm -v "$PWD:/data:ro" ghcr.io/sunmodza/picgrep:latest
 Run your first queries immediately:
 
 ```bash
-# Exact counts, positions, and guaranteed exclusions
+# Object counts, positions, and exclusions
 picgrep -r "cat{2} on sofa -dog" ./photos
 
 # QA screenshots: sharp, light-mode pages with "Error 500" near the top
@@ -67,7 +67,7 @@ picgrep -r -l '-dark text:/Error 500/ @top' ./screenshots
 # Receipts & invoices: sharp photos with a person and an invoice number
 picgrep -r '-blur person text:/INV-\d+/' ./invoices
 
-# Open-ended CLIP search combined with strict filters
+# Open-ended CLIP search combined with object/quality filters
 picgrep -r --top 10 '-blur clip:"wild animals in nature" -person' ./photos
 
 # Find visually similar or near-duplicate photos (works offline, zero models needed)
@@ -81,7 +81,7 @@ picgrep -r --limit 16 --contact-sheet review.jpg '-blur person text:/INV-\d+/' .
 
 ## Built for AI Coding Agents
 
-Vision models hit image limits and burn millions of tokens when asked to inspect folders of screenshots, UI diffs, or photo datasets. `picgrep` lets your agent **filter locally in milliseconds**, return exact file paths or JSON, or hand back **one labeled contact sheet** instead of opening 50 raw images.
+Vision models hit image limits and burn millions of tokens when asked to inspect folders of screenshots, UI diffs, or photo datasets. `picgrep` lets your agent **filter locally in milliseconds**, return matching file paths or JSON, or hand back **one labeled contact sheet** instead of opening 50 raw images.
 
 ### Real Coding Agent Results (`AgenticBench-V1`)
 
@@ -97,7 +97,7 @@ Measured on unmodified **`@mariozechner/pi-coding-agent`** across **3 labs** (Cl
 | **Agent + `rclip` Skill** | `0.918` | `100%` | `3.93M` | `270` | `$0.128` | `66.5 s` |
 | **Vanilla Agent (Python/PIL)** | `0.787` | `86.7%` | `5.09M` | `390` | `$0.154` | `83.6 s` |
 
-> On strict exclusion queries (*"people with zero cars, buses, or trucks"*), `picgrep` used **26.5× fewer tokens** and opened **0 raw images** while beating both baseline and `rclip` in accuracy.
+> On exclusion queries (*"people with no cars, buses, or trucks"*), `picgrep` used **26.5× fewer tokens** and opened **0 raw images** while beating both baseline and `rclip` in accuracy.
 
 ### Connect to Your Agent in One Command
 
@@ -122,7 +122,7 @@ Published on the **[Official MCP Registry](https://registry.modelcontextprotocol
 }
 ```
 
-<sub>**Using an offline sandbox?** Run `picgrep setup --with-clip` once outside the sandbox to preload verified models, then pass `--no-auto-install` for guaranteed zero network access.</sub>
+<sub>**Using an offline sandbox?** Run `picgrep setup --with-clip` once outside the sandbox to preload verified models, then pass `--no-auto-install` for offline execution with zero network calls.</sub>
 
 ---
 
@@ -130,9 +130,9 @@ Published on the **[Official MCP Registry](https://registry.modelcontextprotocol
 
 | What you need | `picgrep` | CLIP search (`rclip`) | Sending images to a VLM | Dataset UIs (`FiftyOne`) |
 |---------------|-----------|-----------------------|-------------------------|--------------------------|
-| **Exact object counts (`cat{2}`)** | **Yes** | No | Often miscounts | Python script |
+| **Object counting (`cat{2}`)** | **Yes** | No | Often miscounts | Python script |
 | **Positions & regions (`on`, `left-of`, `@top`)** | **Yes** | No | Slow & pricey | Python script |
-| **Strict exclusions (`-dog`)** | **Yes (0 guaranteed)** | Weak | Pricey | Python script |
+| **Exclusions (`-dog`)** | **Yes (detector-based)** | Weak | Pricey | Python script |
 | **OCR & regex (`text:/INV-\d+/`)** | **Yes (built-in)** | No | Slow & pricey | Extra plugin |
 | **Open-ended concepts & duplicates** | **Yes (`clip:` + `--similar`)** | Yes | Yes | Plugin |
 | **Custom `.onnx` models** | **Drop-in YAML (no Python)** | No | No | Python SDK |
@@ -160,9 +160,9 @@ Tested on CPU-only **Intel Core Ultra 7 270K Plus** (`picgrep v0.2.1` vs `rclip 
 
 | Benchmark | `picgrep` | `rclip` *(top-K)* | `czkawka` | Highlights |
 |-----------|-----------|-------------------|-----------|------------|
-| **Exact Counting** (`person{2}`) | **F1 `0.667`** · `34 ms` cached | F1 `0.300` · `245 ms` | — | **2.2× higher F1**, **7.2× faster** cached |
-| **Strict Exclusion** (`person -car -bus -truck`) | **F1 `0.946`** · `57 ms` cached | F1 `0.630` · `267 ms` | — | **+50% F1**, **4.7× faster** cached |
-| **UI Screenshot OCR + Position** (`-dark text:/Error 500/ @top`) | **F1 `1.000`** · `54 ms` cached | F1 `0.500` · `244 ms` | — | **100% exact** (ignores `@bottom` decoys) |
+| **Object Counting** (`person{2}`) | **F1 `0.667`** · `34 ms` cached | F1 `0.300` · `245 ms` | — | **2.2× higher F1**, **7.2× faster** cached |
+| **Exclusion Filtering** (`person -car -bus -truck`) | **F1 `0.946`** · `57 ms` cached | F1 `0.630` · `267 ms` | — | **+50% F1**, **4.7× faster** cached |
+| **UI Screenshot OCR + Position** (`-dark text:/Error 500/ @top`) | **F1 `1.000`** · `54 ms` cached | F1 `0.500` · `244 ms` | — | **F1 `1.000`** (ignores `@bottom` decoys) |
 | **Invoice Regex + Object QA** (`-blur person text:/INV-\d+/`) | **F1 `1.000`** · `54 ms` cached | F1 `0.417` · `243 ms` | — | **2.4× higher F1** (skips 50% YOLO & 75% OCR) |
 | **Similar / Near-Duplicate Photos** (`--similar`) | **F1 `1.000`** · `55 ms` (`29 MB`) | F1 `0.833` · `1.16 s` (`414 MB`) | F1 `0.800` · `137 ms` | **21× faster & 14× less RAM** than `rclip` |
 | **Open-Concept CLIP** (`clip:"wild animals..."`) | **F1 `1.000`** · `3.09 s` (`259 MB`) | F1 `0.909` · `2.97 s` (`492 MB`) | — | **1.9× less RAM**; `rclip` is faster on warm CLIP (`240 ms` vs `508 ms`) |
@@ -176,8 +176,8 @@ Tested on CPU-only **Intel Core Ultra 7 270K Plus** (`picgrep v0.2.1` vs `rclip 
 
 | Feature | Examples |
 |---------|----------|
-| **Exact counts** | `cat?` (0–1) · `cat+` (1+) · `cat{2}` (exact 2) · `cat{1,3}` · `cat{2,}` |
-| **Logic & exclusions** | `cat \| dog` (OR) · `cat dog` (AND) · `-dog` (strictly 0) · `-(cat \| dog)` |
+| **Object counts** | `cat?` (0–1) · `cat+` (1+) · `cat{2}` (2 detected) · `cat{1,3}` · `cat{2,}` |
+| **Logic & exclusions** | `cat \| dog` (OR) · `cat dog` (AND) · `-dog` (exclude `dog`) · `-(cat \| dog)` |
 | **Positions** | `on` · `in` · `inside` · `near` · `left-of` · `right-of` · `above` · `below` |
 | **Frame regions** | `@top` · `@bottom` · `@left` · `@right` · `@center` · `@top-left` · `@bottom-right` |
 | **Quality & color** | `-blur` · `-dark` · `overexposed` · `landscape` · `hd` · `red mug` |

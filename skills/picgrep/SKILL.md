@@ -1,6 +1,6 @@
 ---
 name: picgrep
-description: Search, count, and filter local images, screenshots, and photo folders with exact object counts, spatial relations, OCR regex, strict negation, segmentation, pose, depth, emotion, multilingual CLIP/SigLIP 2, duplicate/similar search, and labeled contact sheets — saves 3x-26x vision tokens and prevents >100-image VLM limits.
+description: Search, count, and filter local images, screenshots, and photo folders with object counting, spatial relations, OCR regex, negation, segmentation, pose, depth, emotion, multilingual CLIP/SigLIP 2, duplicate/similar search, and labeled contact sheets — saves 3x-26x vision tokens and prevents >100-image VLM limits.
 ---
 
 # `picgrep` — Vision Grep CLI for Coding Agents
@@ -17,7 +17,7 @@ Use `picgrep` whenever a user asks to search, count, filter, audit, or inspect l
 ## Essential Commands
 
 ```bash
-# 1. Exact counts, strict exclusions, OCR & frame anchors (default: `-l` for filenames)
+# 1. Object counts, exclusions, OCR & frame anchors (default: `-l` for filenames)
 picgrep -r -l '-dark text:/Error 500/ @top' ./screenshots
 picgrep -r -l 'cat{2} on sofa -dog' ./photos
 
@@ -28,7 +28,7 @@ picgrep -r --limit 16 --contact-sheet candidates.jpg '-blur person text:/INV-\d+
 # 3. Segmentation, pose, attributes, depth & aesthetic quality
 picgrep -r -l 'sky~0.3 hands_up smiling:person shallow_depth high_quality~0.8' ./photos
 
-# 4. Open-vocabulary CLIP / Multilingual SigLIP 2 (EN, Thai, ZH, JA, KO) + strict filters
+# 4. Open-vocabulary CLIP / Multilingual SigLIP 2 (EN, Thai, ZH, JA, KO) + object/quality filters
 picgrep -r -l --top 10 '-blur clip:"wild animals in nature" -person' ./photos
 
 # 5. Visual similarity / near-duplicates (0 ML weights, works 100% offline)

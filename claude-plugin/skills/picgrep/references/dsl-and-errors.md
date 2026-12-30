@@ -4,8 +4,8 @@
 
 | Feature | Examples | Notes |
 |---------|----------|-------|
-| Quantifiers | `cat?` (0-1), `cat+` (1+), `cat*` (0+), `cat{2}`, `cat{1,3}`, `cat{2,}` | Exact instance count over detector or OCR boxes |
-| Logic and Negation | `a \| b` (OR), `a b` (AND), `-dog` (strict 0), `-(a \| b)` | Evaluated with 3-valued short-circuiting |
+| Quantifiers | `cat?` (0-1), `cat+` (1+), `cat*` (0+), `cat{2}`, `cat{1,3}`, `cat{2,}` | Instance count over detected or OCR boxes |
+| Logic and Negation | `a \| b` (OR), `a b` (AND), `-dog` (exclude `dog`), `-(a \| b)` | Evaluated with 3-valued short-circuiting |
 | Spatial Relations | `on`, `in`, `inside`, `near`, `left-of`, `right-of`, `above`, `below` | Applies only to detector or OCR boxes; right-hand side must be a single term |
 | Frame Anchors | `@top`, `@bottom`, `@left`, `@right`, `@center`, `@top-left`, `@top-right`, `@bottom-left`, `@bottom-right` | In `A rel B @anchor`, the anchor binds to `B` unless parenthesized |
 | Zero-ML Tags and Color | `red mug`, `smiling:person`, `-blur`, `-dark`, `overexposed`, `landscape`, `portrait`, `hd` | Built-in quality and color work offline with zero weights; `face/emotion` enriches object crops |

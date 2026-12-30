@@ -1,6 +1,6 @@
 ---
 name: picgrep
-description: Deterministic, pluggable-model vision grep CLI & MCP server for filtering local image datasets with exact counts, spatial geometry, negation, OCR, attributes, and contact sheets before passing narrowed candidates to a VLM.
+description: Pluggable-model vision grep CLI & MCP server for filtering local image datasets with object counts, spatial geometry, negation, OCR, attributes, and contact sheets before passing narrowed candidates to a VLM.
 ---
 
 # Using `picgrep` as an AI Coding Agent

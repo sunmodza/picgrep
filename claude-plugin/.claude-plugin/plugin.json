@@ -1,7 +1,7 @@
 {
   "name": "picgrep",
-  "version": "0.3.1",
-  "description": "Search, count, and filter local images, screenshots, and photo folders with exact object counts, spatial relations, OCR regex, strict negation, visual similarity, open-vocabulary CLIP, and labeled contact sheets.",
+  "version": "0.2.2",
+  "description": "Search, count, and filter local images, screenshots, and photo folders with object counting, spatial relations, OCR regex, negation, visual similarity, open-vocabulary CLIP/SigLIP 2, and labeled contact sheets.",
   "author": {
     "name": "sunmodza",
     "url": "https://github.com/sunmodza"

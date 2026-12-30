@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>picgrep — ripgrep for images | Vision Grep CLI in Rust</title>
-  <meta name="description" content="picgrep is ripgrep for images: a fast, pluggable Rust CLI to search local images with exact counts (cat{2}), spatial queries (on, left-of), OCR regex, 22 zero-code ONNX packs, SQLite WAL caching, and hybrid vLLM/MCP pre-filtering." />
+  <meta name="description" content="picgrep is ripgrep for images: a fast, pluggable Rust CLI to search local images with object counting (cat{2}), spatial queries (on, left-of), OCR regex, 35 zero-code ONNX packs, SQLite WAL caching, and hybrid vLLM/MCP pre-filtering." />
   <meta name="keywords" content="picgrep, vision grep, image search cli, rust cli, ripgrep for images, yolo cli, onnx runtime, rapidocr, ocr grep, rclip alternative, mcp vision tool, vllm pre-filter, dataset curation" />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="https://sunmodza.github.io/picgrep/" />
@@ -16,14 +16,14 @@
   <meta property="og:url" content="https://sunmodza.github.io/picgrep/" />
   <meta property="og:site_name" content="picgrep" />
   <meta property="og:title" content="picgrep — ripgrep for images (Rust Vision Grep CLI)" />
-  <meta property="og:description" content="Exact object counts (cat{2} on sofa -dog), spatial relations, OCR regex, 22 zero-code ONNX packs, 35ms warm cache & hybrid vLLM/MCP pre-filtering." />
+  <meta property="og:description" content="Object counting (cat{2} on sofa -dog), spatial relations, OCR regex, 35 zero-code ONNX packs, 35ms warm cache & hybrid vLLM/MCP pre-filtering." />
   <meta property="og:image" content="https://sunmodza.github.io/picgrep/assets/og-card.jpg" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
 
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="picgrep — ripgrep for images (Rust Vision Grep CLI)" />
-  <meta name="twitter:description" content="Exact counts, spatial relations, OCR regex, 22 ONNX packs & vLLM pre-filtering in a single Rust binary." />
+  <meta name="twitter:description" content="Object counting, spatial relations, OCR regex, 35 ONNX packs & vLLM pre-filtering in a single Rust binary." />
   <meta name="twitter:image" content="https://sunmodza.github.io/picgrep/assets/og-card.jpg" />
 
   <script type="application/ld+json">
@@ -78,7 +78,7 @@
             for Local Images &amp; AI Agents.
           </h1>
           <p class="hero-sub">
-            Search image folders with exact counts (<code>cat{2}</code>), spatial queries (<code>on</code>, <code>left-of</code>),
+            Search image folders with object counts (<code>cat{2}</code>), spatial queries (<code>on</code>, <code>left-of</code>),
             OCR regex, and 22 zero-code ONNX packs.
           </p>
 
@@ -123,8 +123,8 @@
         <div class="grid-3">
           <div class="card">
             <span class="pill pill-ready" style="margin-bottom:10px">Scene Query DSL</span>
-            <h3>Exact Counts, Spatial &amp; OCR</h3>
-            <p>Count <code>cat{2}</code>, enforce strict negation <code>-dog</code>, join spatial boxes (<code>left-of</code>, <code>on</code>, <code>@top-right</code>), and match <code>text:/INV-\d+/</code>.</p>
+            <h3>Object Counts, Spatial &amp; OCR</h3>
+            <p>Count <code>cat{2}</code>, filter exclusions <code>-dog</code>, join spatial boxes (<code>left-of</code>, <code>on</code>, <code>@top-right</code>), and match <code>text:/INV-\d+/</code>.</p>
           </div>
           <div class="card">
             <span class="pill pill-info" style="margin-bottom:10px">22 Packs · 8 Bundles</span>

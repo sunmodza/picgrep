@@ -1791,7 +1791,7 @@ window.PICGREP_CATALOG = {
                                           "sofa"
                                       ],
                          "note":  "Skips blurry/dark images at ~0.3ms before YOLOX-S runs.",
-                         "title":  "ML Dataset Curation \u0026 Exact Counting",
+                         "title":  "ML Dataset Curation \u0026 Object Counting",
                          "install_cmd":  "picgrep install @bundle/starter",
                          "packs":  [
                                        "core/quality",

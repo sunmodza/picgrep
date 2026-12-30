@@ -1,6 +1,6 @@
 # picgrep Plugin for Claude
 
-`picgrep` is a fast, local, read-only Vision Grep CLI in Rust that helps Claude search, count, and filter local image folders, Playwright screenshots, and photo datasets using exact object counts, spatial relations, strict negation, OCR regex, visual similarity, open-vocabulary CLIP, and labeled contact sheets.
+`picgrep` is a fast, local, read-only Vision Grep CLI in Rust that helps Claude search, count, and filter local image folders, Playwright screenshots, and photo datasets using object counts, spatial relations, exclusions, OCR regex, visual similarity, open-vocabulary CLIP/SigLIP 2, and labeled contact sheets.
 
 ## Prerequisites
 
