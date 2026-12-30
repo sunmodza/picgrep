@@ -58,7 +58,7 @@
     <text x="108" y="11" class="mono">person{2} (10/128 COCO128)</text>
     <rect x="148" y="18" width="227" height="11" rx="3" fill="url(#pgBar)"/>
     <text x="0" y="28" class="mono">picgrep v0.2.1</text>
-    <text x="383" y="28" class="v-pg">0.667 F1 (+2.2x)</text>
+    <text x="383" y="28" class="v-pg">0.667 F1 (2.2x)</text>
     <rect x="148" y="33" width="102" height="11" rx="3" fill="url(#rcBar)"/>
     <text x="0" y="43" class="mono">rclip ("two people")</text>
     <text x="258" y="43" class="v-rc">0.300 F1</text>
