@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+image.workspace = true
 picgrep-cache.workspace = true
 picgrep-core.workspace = true
 picgrep-dsl.workspace = true
@@ -22,8 +23,15 @@ picgrep-tui.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-image.workspace = true
 tempfile.workspace = true
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/picgrep-{ target }.{ archive-format }"
+bin-dir = "picgrep{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
 
 [lints]
 workspace = true

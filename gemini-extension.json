@@ -1,0 +1,12 @@
+{
+  "name": "picgrep",
+  "version": "0.2.0",
+  "description": "ripgrep for images — Vision Grep CLI in Rust with exact counts, spatial relations, OCR regex, visual similarity, 22 ONNX packs & MCP server.",
+  "contextFileName": "skills/picgrep/SKILL.md",
+  "mcpServers": {
+    "picgrep": {
+      "command": "picgrep",
+      "args": ["mcp"]
+    }
+  }
+}

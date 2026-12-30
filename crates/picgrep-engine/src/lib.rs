@@ -20,6 +20,7 @@ pub use advisor::{
 pub use contact_sheet::{generate_contact_sheet, ContactSheetOptions};
 use crossbeam_channel::bounded;
 pub use error::EngineError;
+use ignore::overrides::OverrideBuilder;
 use ignore::WalkBuilder;
 use picgrep_cache::{CacheKey, CacheStore};
 use picgrep_core::{InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths};
@@ -27,7 +28,8 @@ use picgrep_dsl::{
     compile_query, evaluate_partial, EvalContext, EvalTraceNode, MatchedBox, ResolvedQuery, TriBool,
 };
 use picgrep_runners::{
-    build_runner, decode_image_bytes, is_supported_image_extension, DecodedImage, Runner,
+    build_runner, compute_visual_embedding, cosine_similarity, decode_image_bytes_with_limit,
+    is_raw_extension, is_supported_image_extension, DecodedImage, Runner,
 };
 pub use planner::{ExecutionPlan, PlanStage};
 use rayon::prelude::*;
@@ -52,6 +54,12 @@ pub struct SearchOptions {
     pub explain: bool,
     /// Bounded batch size for parallel chunk processing (keeps RAM constant even on 100k+ files).
     pub chunk_size: usize,
+    /// Glob/gitignore patterns passed via `--exclude` (supports `!pattern` to re-include).
+    pub exclude_patterns: Vec<String>,
+    /// Maximum allowed image size in megapixels before skipping (prevents OOM / decompression bombs).
+    pub max_megapixels: Option<f64>,
+    /// Optional reference visual embedding for `--similar <image>` scoring & ranking.
+    pub similarity_ref: Option<Vec<f32>>,
 }
 
 impl Default for SearchOptions {
@@ -63,8 +71,65 @@ impl Default for SearchOptions {
             no_cache: false,
             explain: false,
             chunk_size: 64,
+            exclude_patterns: Vec::new(),
+            max_megapixels: Some(100.0),
+            similarity_ref: None,
         }
     }
+}
+
+/// Default noisy system, dependency, and photo-library cache directories skipped during recursive scans.
+const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "bower_components",
+    "site-packages",
+    "dist-packages",
+    "__pycache__",
+    "$RECYCLE.BIN",
+    "System Volume Information",
+    "@eaDir",
+    "#recycle",
+    "#snapshot",
+    "@Recycle",
+    "@Recently-Snapshot",
+];
+
+fn is_default_excluded_dir(name: &str) -> bool {
+    if DEFAULT_EXCLUDED_DIRS
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".lrdata")
+        || lower.ends_with(".lrlibrary")
+        || lower.ends_with(".photoslibrary")
+        || lower.starts_with("appdata_")
+}
+
+/// Skips a camera RAW file when a sibling JPEG with the exact same stem exists in the same folder
+/// (prevents double-counting RAW+JPEG camera pairs unless `.jpg` files are excluded).
+fn has_sibling_jpeg(path: &Path, skip_jpg: bool) -> bool {
+    if skip_jpg || !is_raw_extension(path) {
+        return false;
+    }
+    let Some(stem) = path.file_stem() else {
+        return false;
+    };
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    for ext in ["jpg", "jpeg", "JPG", "JPEG"] {
+        let mut candidate = stem.to_os_string();
+        candidate.push(".");
+        candidate.push(ext);
+        if parent.join(candidate).is_file() {
+            return true;
+        }
+    }
+    false
 }
 
 /// Input targets for a query run: filesystem paths or piped stdin paths.
@@ -79,6 +144,8 @@ pub enum SearchInput {
 pub struct MatchRecord {
     pub path: PathBuf,
     pub blake3: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub similarity_score: Option<f32>,
     pub matched_boxes: Vec<MatchedBox>,
     pub outputs: BTreeMap<String, InferenceOutput>,
 }
@@ -255,6 +322,7 @@ impl SearchEngine {
         // Bounded discovery channel keeps memory constant even over 100k+ image trees.
         let (tx, rx) = bounded::<PathBuf>(512);
         let recursive = opts.recursive;
+        let exclude_patterns = opts.exclude_patterns.clone();
 
         let walker_handle = thread::spawn(move || match input {
             SearchInput::StdinPaths(paths) => {
@@ -270,6 +338,10 @@ impl SearchEngine {
                 } else {
                     roots
                 };
+                let skip_jpg = exclude_patterns
+                    .iter()
+                    .any(|p| p.to_ascii_lowercase().contains("*.jpg"));
+                let reinclude_hidden = exclude_patterns.iter().any(|p| p.starts_with('!'));
                 for root in targets {
                     if root.is_file() {
                         if tx.send(root).is_err() {
@@ -284,10 +356,36 @@ impl SearchEngine {
                     if !recursive {
                         wb.max_depth(Some(1));
                     }
+                    if !exclude_patterns.is_empty() {
+                        let mut ob = OverrideBuilder::new(&root);
+                        for pat in &exclude_patterns {
+                            if let Some(stripped) = pat.strip_prefix('!') {
+                                let _ = ob.add(stripped);
+                            } else {
+                                let _ = ob.add(&format!("!{pat}"));
+                            }
+                        }
+                        if let Ok(ov) = ob.build() {
+                            wb.overrides(ov);
+                        }
+                    }
+                    if !reinclude_hidden {
+                        wb.filter_entry(|e| {
+                            if e.depth() == 0 {
+                                return true;
+                            }
+                            if e.file_type().is_some_and(|ft| ft.is_dir()) {
+                                let name = e.file_name().to_string_lossy();
+                                return !is_default_excluded_dir(&name);
+                            }
+                            true
+                        });
+                    }
                     for entry in wb.build().flatten() {
                         let path = entry.path();
                         if path.is_file()
                             && is_supported_image_extension(path)
+                            && !has_sibling_jpeg(path, skip_jpg)
                             && tx.send(path.to_path_buf()).is_err()
                         {
                             return;
@@ -376,6 +474,161 @@ impl SearchEngine {
         })
     }
 
+    /// Standalone visual similarity search (`--similar <image>` without a DSL filter):
+    /// walks `input`, decodes images with the megapixel guard, scores every valid image against
+    /// `ref_embedding` via cosine similarity, and returns all scored `MatchRecord`s sorted descending.
+    pub fn execute_similarity_only(
+        &self,
+        ref_embedding: &[f32],
+        input: SearchInput,
+        opts: &SearchOptions,
+    ) -> Result<(Vec<MatchRecord>, u64, u64), EngineError> {
+        let (tx, rx) = bounded::<PathBuf>(512);
+        let recursive = opts.recursive;
+        let exclude_patterns = opts.exclude_patterns.clone();
+
+        let walker_handle = thread::spawn(move || match input {
+            SearchInput::StdinPaths(paths) => {
+                for p in paths {
+                    if tx.send(p).is_err() {
+                        break;
+                    }
+                }
+            }
+            SearchInput::Paths(roots) => {
+                let targets = if roots.is_empty() {
+                    vec![PathBuf::from(".")]
+                } else {
+                    roots
+                };
+                let skip_jpg = exclude_patterns
+                    .iter()
+                    .any(|p| p.to_ascii_lowercase().contains("*.jpg"));
+                let reinclude_hidden = exclude_patterns.iter().any(|p| p.starts_with('!'));
+                for root in targets {
+                    if root.is_file() {
+                        if tx.send(root).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    let mut wb = WalkBuilder::new(&root);
+                    wb.standard_filters(false)
+                        .hidden(false)
+                        .sort_by_file_name(|a, b| a.cmp(b));
+                    if !recursive {
+                        wb.max_depth(Some(1));
+                    }
+                    if !exclude_patterns.is_empty() {
+                        let mut ob = OverrideBuilder::new(&root);
+                        for pat in &exclude_patterns {
+                            if let Some(stripped) = pat.strip_prefix('!') {
+                                let _ = ob.add(stripped);
+                            } else {
+                                let _ = ob.add(&format!("!{pat}"));
+                            }
+                        }
+                        if let Ok(ov) = ob.build() {
+                            wb.overrides(ov);
+                        }
+                    }
+                    if !reinclude_hidden {
+                        wb.filter_entry(|e| {
+                            if e.depth() == 0 {
+                                return true;
+                            }
+                            if e.file_type().is_some_and(|ft| ft.is_dir()) {
+                                let name = e.file_name().to_string_lossy();
+                                return !is_default_excluded_dir(&name);
+                            }
+                            true
+                        });
+                    }
+                    for entry in wb.build().flatten() {
+                        let path = entry.path();
+                        if path.is_file()
+                            && is_supported_image_extension(path)
+                            && !has_sibling_jpeg(path, skip_jpg)
+                            && tx.send(path.to_path_buf()).is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+
+        let total_scanned = AtomicU64::new(0);
+        let corrupt_skipped = AtomicU64::new(0);
+        let mut records: Vec<MatchRecord> = Vec::new();
+        let chunk_size = opts.chunk_size.max(1);
+
+        loop {
+            let mut batch_paths = Vec::with_capacity(chunk_size);
+            while batch_paths.len() < chunk_size {
+                match rx.recv() {
+                    Ok(p) => batch_paths.push(p),
+                    Err(_) => break,
+                }
+            }
+            if batch_paths.is_empty() {
+                break;
+            }
+            let scored: Vec<Option<MatchRecord>> = batch_paths
+                .par_iter()
+                .map(|path| {
+                    total_scanned.fetch_add(1, Ordering::Relaxed);
+                    let bytes = match fs::read(path) {
+                        Ok(b) => b,
+                        Err(err) => {
+                            eprintln!(
+                                "warning: skipping unreadable file `{}`: {err}",
+                                path.display()
+                            );
+                            corrupt_skipped.fetch_add(1, Ordering::Relaxed);
+                            return None;
+                        }
+                    };
+                    let blake3_hash = blake3::hash(&bytes).to_hex().to_string();
+                    let img = match decode_image_bytes_with_limit(path, &bytes, opts.max_megapixels)
+                    {
+                        Ok(i) => i,
+                        Err(err) => {
+                            eprintln!("warning: skipping image `{}`: {err}", path.display());
+                            corrupt_skipped.fetch_add(1, Ordering::Relaxed);
+                            return None;
+                        }
+                    };
+                    let emb = compute_visual_embedding(&img);
+                    let score = cosine_similarity(ref_embedding, &emb);
+                    Some(MatchRecord {
+                        path: path.to_path_buf(),
+                        blake3: blake3_hash,
+                        similarity_score: Some(score),
+                        matched_boxes: Vec::new(),
+                        outputs: BTreeMap::new(),
+                    })
+                })
+                .collect();
+            records.extend(scored.into_iter().flatten());
+        }
+
+        drop(rx);
+        let _ = walker_handle.join();
+
+        records.sort_by(|a, b| {
+            let sb = b.similarity_score.unwrap_or(f32::NEG_INFINITY);
+            let sa = a.similarity_score.unwrap_or(f32::NEG_INFINITY);
+            sb.total_cmp(&sa).then_with(|| a.path.cmp(&b.path))
+        });
+
+        Ok((
+            records,
+            total_scanned.load(Ordering::Relaxed),
+            corrupt_skipped.load(Ordering::Relaxed),
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn process_single_image(
         &self,
@@ -428,13 +681,10 @@ impl SearchEngine {
             } else {
                 cache_misses.fetch_add(1, Ordering::Relaxed);
                 if decoded_cache.is_none() {
-                    match decode_image_bytes(path, &bytes) {
+                    match decode_image_bytes_with_limit(path, &bytes, opts.max_megapixels) {
                         Ok(img) => decoded_cache = Some(img),
                         Err(err) => {
-                            eprintln!(
-                                "warning: skipping corrupted image `{}`: {err}",
-                                path.display()
-                            );
+                            eprintln!("warning: skipping image `{}`: {err}", path.display());
                             corrupt_skipped.fetch_add(1, Ordering::Relaxed);
                             return Ok(None);
                         }
@@ -493,7 +743,9 @@ impl SearchEngine {
                     });
                     if needs_enrich {
                         if decoded_cache.is_none() {
-                            if let Ok(img) = decode_image_bytes(path, &bytes) {
+                            if let Ok(img) =
+                                decode_image_bytes_with_limit(path, &bytes, opts.max_megapixels)
+                            {
                                 decoded_cache = Some(img);
                             }
                         }
@@ -532,9 +784,25 @@ impl SearchEngine {
         };
 
         let matched_record = if final_matched {
+            let similarity_score = if let Some(ref_emb) = opts.similarity_ref.as_deref() {
+                if decoded_cache.is_none() {
+                    if let Ok(img) =
+                        decode_image_bytes_with_limit(path, &bytes, opts.max_megapixels)
+                    {
+                        decoded_cache = Some(img);
+                    }
+                }
+                decoded_cache.as_ref().map(|img| {
+                    let emb = compute_visual_embedding(img);
+                    cosine_similarity(ref_emb, &emb)
+                })
+            } else {
+                None
+            };
             Some(MatchRecord {
                 path: path.to_path_buf(),
                 blake3: blake3_hash,
+                similarity_score,
                 matched_boxes: eval.matched_boxes,
                 outputs: ctx.outputs,
             })

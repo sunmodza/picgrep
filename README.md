@@ -24,7 +24,7 @@ Exact object counts · Spatial relations · Strict negation · OCR regex · Zero
 
 ## Install in 10 Seconds
 
-The one-line installer sets up the `picgrep` binary **and** the verified `@bundle/starter` packs (`core/quality`, `core/color`, Megvii YOLOX-S, RapidOCR PP-OCRv4) automatically — ready to search right away.
+The one-line installer sets up the `picgrep` binary, **bundled ONNX Runtime v1.20.1**, and the verified **`@bundle/starter`** packs (`core/quality`, `core/color`, Megvii YOLOX-S, RapidOCR PP-OCRv4) automatically — zero extra setup on macOS, Linux, or Windows.
 
 **macOS / Linux:**
 ```bash
@@ -36,17 +36,27 @@ curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh
 irm https://sunmodza.github.io/picgrep/install.ps1 | iex
 ```
 
-**From source (Rust / Cargo):**
+**Scoop (Windows) / Homebrew / Cargo / `cargo-binstall`:**
 ```bash
-cargo install --git https://github.com/sunmodza/picgrep picgrep-cli
+scoop install https://raw.githubusercontent.com/sunmodza/picgrep/main/packaging/scoop/picgrep.json
+brew install --formula https://raw.githubusercontent.com/sunmodza/picgrep/main/packaging/homebrew/picgrep.rb
+cargo binstall picgrep-cli   # or: cargo install --git https://github.com/sunmodza/picgrep picgrep-cli
+```
+
+**AI Coding Agents (Claude Code · Gemini CLI · Agent Skills):**
+```bash
+npx skills add sunmodza/picgrep                               # agentskills.io (Claude / Codex / Gemini / Cursor)
+/plugin install picgrep --marketplace sunmodza/picgrep        # Claude Code (Skill + MCP server)
 ```
 
 <sub>Installed via Cargo or binary-only (`PICGREP_NO_STARTER=1`)? Built-ins (`core/quality`, `core/color`) work offline immediately, and missing starter ONNX packs auto-install on first query (disable in CI with `--no-auto-install` or `PICGREP_OFFLINE=1`).</sub>
 
 ```bash
-# Search immediately — no extra setup needed
+# Search immediately — exact counts, OCR, visual similarity & inline Kitty previews
 picgrep -r "cat{2} on sofa -dog" ./photos
 picgrep -r "-blur person text:/INV-\d+/" ./docs
+picgrep -r --similar ./ref.jpg --top 10 "-blur -dog" ./photos
+picgrep -r -0 "cat{2} on sofa" ./photos | xargs -0 -n 1 echo
 ```
 
 ---
@@ -132,7 +142,9 @@ Measured by `crates/picgrep-engine/tests/real_onnx_e2e.rs` using lightweight syn
 | **OCR** | `text:"Error 500"` · `text:/INV-\d+/` · `text:"Sale" @top-right` |
 | **Namespace & Conf** | `factory:box` · `yolo:orange` · `cat~0.7` |
 
-**Unix flags:** `-r` · `-l` · `-v` · `-c` · `--json` / `--jsonl` · `--limit N` · `--explain` · `--contact-sheet out.jpg` · `--no-cache` · `-i` (TUI) · Exit codes: `0` match, `1` no match, `2` error.
+**Unix flags:** `-r` · `-l` · `-0` (`--null` for `xargs -0`) · `-v` · `-c` · `--json` / `--jsonl` · `--limit N` · `-t` (`--top N`) · `--similar <img.jpg>` · `-p` (`--preview` Kitty/Ghostty/iTerm2/Konsole) · `--exclude <glob>` · `--max-image-megapixels <MP>` · `--explain` · `--contact-sheet out.jpg` · `--no-cache` · `--no-auto-install` · `-i` (TUI) · Exit codes: `0` match, `1` no match, `2` error.
+
+**Image formats:** JPEG, PNG, WebP, BMP, TIFF, GIF, PNM, HEIC/HEIF (system codec), plus **16 Camera RAW formats** (`DNG`, `CR2`, `CR3`, `NEF`, `ARW`, `ORF`, `RAF`, `RW2`, `PEF`, `SRW`, etc. via pure-Rust embedded preview extraction).
 
 ---
 

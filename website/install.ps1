@@ -1,4 +1,4 @@
-﻿# picgrep one-line installer for Windows (PowerShell) — includes @bundle/starter packs
+﻿# picgrep one-line installer for Windows (PowerShell) — includes bundled ONNX Runtime + @bundle/starter
 # Usage: irm https://sunmodza.github.io/picgrep/install.ps1 | iex
 # Set $env:PICGREP_NO_STARTER = "1" to skip downloading starter ONNX models.
 $ErrorActionPreference = "Stop"
@@ -8,6 +8,8 @@ $Target = "x86_64-pc-windows-msvc"
 $Archive = "picgrep-$Target.zip"
 $Url = "https://github.com/$Repo/releases/latest/download/$Archive"
 $InstallDir = if ($env:PICGREP_INSTALL_DIR) { $env:PICGREP_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "picgrep\bin" }
+$PicgrepHome = if ($env:PICGREP_HOME) { $env:PICGREP_HOME } else { Join-Path $env:USERPROFILE ".picgrep" }
+$RuntimeDir = Join-Path $PicgrepHome "runtime"
 
 Write-Host "Installing picgrep ($Target)..." -ForegroundColor Cyan
 $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("picgrep-install-" + [Guid]::NewGuid().ToString("N"))
@@ -26,7 +28,19 @@ try {
     Expand-Archive -Path $ZipPath -DestinationPath $TmpDir -Force
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     $BinPath = Join-Path $InstallDir "picgrep.exe"
-    Copy-Item (Join-Path $TmpDir "picgrep.exe") $BinPath -Force
+    $FoundBin = Get-ChildItem -Path $TmpDir -Recurse -Filter "picgrep.exe" | Select-Object -First 1
+    Copy-Item $FoundBin.FullName $BinPath -Force
+
+    # Install bundled ONNX Runtime DLLs (v1.20.1+) into ~/.picgrep/runtime/ and next to picgrep.exe
+    $OrtDlls = Get-ChildItem -Path $TmpDir -Recurse -Filter "onnxruntime*.dll"
+    if ($OrtDlls.Count -gt 0) {
+        New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null
+        foreach ($dll in $OrtDlls) {
+            Copy-Item $dll.FullName (Join-Path $RuntimeDir $dll.Name) -Force
+            Copy-Item $dll.FullName (Join-Path $InstallDir $dll.Name) -Force
+        }
+        Write-Host "Installed bundled ONNX Runtime ($($OrtDlls.Count) DLLs) to $RuntimeDir" -ForegroundColor Green
+    }
 
     # Add to User PATH if missing
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -59,6 +73,7 @@ try {
     Write-Host "Ready! Try:" -ForegroundColor Cyan
     Write-Host '  picgrep -r "cat{2} on sofa -dog" ./photos'
     Write-Host '  picgrep -r "-blur person text:/INV-\d+/" ./docs'
+    Write-Host '  picgrep -r --similar ./ref.jpg --top 10 ./photos'
 } finally {
     Remove-Item $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }

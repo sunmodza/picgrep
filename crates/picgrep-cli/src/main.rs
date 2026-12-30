@@ -1,5 +1,7 @@
 //! Unix-first CLI binary for `picgrep` (FR-5.1, FR-5.2, FR-5.3, FR-5.4, FR-2.1, FR-4.3).
 
+mod preview;
+
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,8 +14,9 @@ use picgrep_engine::{
     SearchInput, SearchOptions,
 };
 use picgrep_registry::{InstallOptions, PackageManager};
+use picgrep_runners::{compute_visual_embedding, decode_image_file_with_limit};
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Clone, Parser)]
 #[command(
     name = "picgrep",
     version,
@@ -29,6 +32,10 @@ struct Cli {
     /// Print only matching file paths
     #[arg(short = 'l', long = "files-with-matches")]
     files_with_matches: bool,
+
+    /// Terminate output paths with a NUL byte instead of newline (safe for `xargs -0`)
+    #[arg(short = '0', long = "null")]
+    null_terminated: bool,
 
     /// Invert match (select images that do NOT match the query)
     #[arg(short = 'v', long = "invert-match")]
@@ -49,6 +56,30 @@ struct Cli {
     /// Stop after matching at most N images
     #[arg(long = "limit")]
     limit: Option<usize>,
+
+    /// Return Top-N highest-scoring matches (for `--similar`) or limit results
+    #[arg(short = 't', long = "top")]
+    top: Option<usize>,
+
+    /// Rank matches by visual similarity to a reference image (standalone or combined with a DSL query)
+    #[arg(long = "similar", value_name = "IMAGE")]
+    similar: Option<PathBuf>,
+
+    /// Display inline terminal image previews via Kitty Graphics Protocol (Kitty/Ghostty/iTerm2/WezTerm/Konsole)
+    #[arg(short = 'p', long = "preview")]
+    preview: bool,
+
+    /// Preview thumbnail height in pixels when using `-p` / `--preview`
+    #[arg(short = 'H', long = "preview-height", default_value_t = 240)]
+    preview_height: u32,
+
+    /// Exclude files or directories matching a glob/gitignore pattern (repeatable, e.g. `--exclude '*.png'`)
+    #[arg(long = "exclude", value_name = "PATTERN")]
+    exclude: Vec<String>,
+
+    /// Skip images larger than this many megapixels to guard against OOM (pass `none` or `0` to disable)
+    #[arg(long = "max-image-megapixels", default_value = "100")]
+    max_image_megapixels: String,
 
     /// Show Dry-Run execution plan, cache hit ratio, and per-image predicate trace
     #[arg(long = "explain")]
@@ -86,7 +117,7 @@ struct Cli {
     command: Option<Commands>,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 enum Commands {
     /// Search available model packages in configured registries
     Search {
@@ -167,7 +198,7 @@ enum Commands {
     Mcp,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 enum RegistryCommands {
     /// Add and sync a private or third-party registry
     Add {
@@ -180,7 +211,7 @@ enum RegistryCommands {
     List,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 enum CacheCommands {
     /// Show cache entry counts, disk usage, and per-package breakdown
     Stats {
@@ -239,12 +270,181 @@ fn run() -> ExitCode {
         }
     }
 
+    if cli.similar.is_some() {
+        return run_similar_or_hybrid(&cli, paths);
+    }
+
     let Some(ref query) = cli.query else {
-        eprintln!("picgrep: missing <QUERY> (try `picgrep --help` or `picgrep -i`)");
+        eprintln!(
+            "picgrep: missing <QUERY> (try `picgrep --help`, `picgrep --similar <img.jpg>`, or `picgrep -i`)"
+        );
         return ExitCode::Error;
     };
 
     run_query(query, &cli, paths)
+}
+
+fn parse_max_megapixels(raw: &str) -> Result<Option<f64>, String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed == "none" || trimmed == "off" || trimmed == "0" {
+        return Ok(None);
+    }
+    let val: f64 = trimmed.parse().map_err(|_| {
+        format!("invalid --max-image-megapixels value `{raw}` (use a number or `none`)")
+    })?;
+    if !val.is_finite() || val < 0.0 {
+        return Err(format!("invalid --max-image-megapixels value `{raw}`"));
+    }
+    if val == 0.0 {
+        Ok(None)
+    } else {
+        Ok(Some(val))
+    }
+}
+
+fn run_similar_or_hybrid(cli: &Cli, paths: PicgrepPaths) -> ExitCode {
+    let ref_path = cli.similar.as_ref().expect("checked is_some");
+    let max_mp = match parse_max_megapixels(&cli.max_image_megapixels) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("picgrep: {e}");
+            return ExitCode::Error;
+        }
+    };
+    let ref_img = match decode_image_file_with_limit(ref_path, max_mp) {
+        Ok(img) => img,
+        Err(e) => {
+            eprintln!(
+                "picgrep: cannot decode --similar reference image `{}`: {e}",
+                ref_path.display()
+            );
+            return ExitCode::Error;
+        }
+    };
+    let ref_embedding = compute_visual_embedding(&ref_img);
+
+    // Disambiguate `picgrep --similar ref.jpg ./photos` (no DSL query) vs
+    // `picgrep --similar ref.jpg "-blur -dog" ./photos` (hybrid DSL + similarity ranking).
+    let mut effective_cli = cli.clone();
+    let dsl_query: Option<String> = match (&cli.query, cli.paths.is_empty()) {
+        (Some(q), true) if std::path::Path::new(q).exists() => {
+            effective_cli.paths = vec![PathBuf::from(q)];
+            effective_cli.query = None;
+            None
+        }
+        (Some(q), _) => Some(q.clone()),
+        (None, _) => None,
+    };
+
+    if let Some(q) = dsl_query {
+        return run_query_with_similarity(&q, &effective_cli, paths, Some(ref_embedding));
+    }
+
+    // Standalone image-to-image visual search (zero ML packs required!)
+    let read_stdin = (effective_cli.paths.len() == 1 && effective_cli.paths[0].as_os_str() == "-")
+        || (effective_cli.paths.is_empty() && !io::stdin().is_terminal());
+    let input = if read_stdin {
+        let stdin = io::stdin();
+        let stdin_paths: Vec<PathBuf> = stdin
+            .lock()
+            .lines()
+            .map_while(Result::ok)
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        SearchInput::StdinPaths(stdin_paths)
+    } else {
+        SearchInput::Paths(effective_cli.paths.clone())
+    };
+
+    let opts = SearchOptions {
+        recursive: effective_cli.recursive,
+        invert_match: false,
+        limit: None,
+        no_cache: effective_cli.no_cache,
+        explain: effective_cli.explain,
+        exclude_patterns: effective_cli.exclude.clone(),
+        max_megapixels: max_mp,
+        similarity_ref: Some(ref_embedding.clone()),
+        ..Default::default()
+    };
+
+    let cache = Arc::new(CacheStore::open_in_memory().expect("in-memory cache"));
+    let engine = SearchEngine::with_runners(Vec::new(), std::collections::BTreeMap::new(), cache);
+    let (mut records, _scanned, _corrupt) =
+        match engine.execute_similarity_only(&ref_embedding, input, &opts) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("picgrep: {e}");
+                return ExitCode::Error;
+            }
+        };
+
+    let top_n = effective_cli.top.or(effective_cli.limit).unwrap_or(10);
+    if records.len() > top_n {
+        records.truncate(top_n);
+    }
+    emit_ranked_records(&records, &effective_cli)
+}
+
+fn emit_ranked_records(records: &[MatchRecord], cli: &Cli) -> ExitCode {
+    if cli.count {
+        println!("{}", records.len());
+    } else if cli.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(records).unwrap_or_default()
+        );
+    } else {
+        let stdout = io::stdout();
+        let mut out = stdout.lock();
+        for rec in records {
+            if cli.jsonl {
+                if let Ok(line) = serde_json::to_string(rec) {
+                    let _ = writeln!(out, "{line}");
+                }
+            } else if cli.null_terminated {
+                let _ = write!(out, "{}\0", rec.path.display());
+            } else {
+                if cli.preview {
+                    let _ = preview::render_kitty_preview(
+                        &rec.path,
+                        &rec.matched_boxes,
+                        cli.preview_height,
+                        &mut out,
+                    );
+                }
+                if let Some(score) = rec.similarity_score {
+                    if cli.files_with_matches {
+                        let _ = writeln!(out, "{}", rec.path.display());
+                    } else {
+                        let _ = writeln!(out, "{score:.3}\t{}", rec.path.display());
+                    }
+                } else {
+                    let _ = writeln!(out, "{}", rec.path.display());
+                }
+            }
+        }
+        let _ = out.flush();
+    }
+
+    if let Some(sheet_path) = &cli.contact_sheet {
+        if !records.is_empty() {
+            if let Err(e) =
+                generate_contact_sheet(records, sheet_path, &ContactSheetOptions::default())
+            {
+                eprintln!("picgrep: {e}");
+                return ExitCode::Error;
+            }
+        }
+    }
+
+    if records.is_empty() {
+        ExitCode::NoMatch
+    } else {
+        ExitCode::Match
+    }
 }
 
 fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
@@ -719,6 +919,22 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
 }
 
 fn run_query(query: &str, cli: &Cli, paths: PicgrepPaths) -> ExitCode {
+    run_query_with_similarity(query, cli, paths, None)
+}
+
+fn run_query_with_similarity(
+    query: &str,
+    cli: &Cli,
+    paths: PicgrepPaths,
+    similarity_ref: Option<Vec<f32>>,
+) -> ExitCode {
+    let max_mp = match parse_max_megapixels(&cli.max_image_megapixels) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("picgrep: {e}");
+            return ExitCode::Error;
+        }
+    };
     let pm = match PackageManager::new(paths.clone()) {
         Ok(pm) => pm,
         Err(e) => {
@@ -808,30 +1024,49 @@ fn run_query(query: &str, cli: &Cli, paths: PicgrepPaths) -> ExitCode {
         SearchInput::Paths(cli.paths.clone())
     };
 
+    let ranking_mode = similarity_ref.is_some();
+    let effective_limit = if ranking_mode {
+        None
+    } else {
+        cli.limit.or(cli.top)
+    };
     let opts = SearchOptions {
         recursive: cli.recursive,
         invert_match: cli.invert_match,
-        limit: cli.limit,
+        limit: effective_limit,
         no_cache: cli.no_cache,
         explain: cli.explain,
+        exclude_patterns: cli.exclude.clone(),
+        max_megapixels: max_mp,
+        similarity_ref,
         ..Default::default()
     };
 
     let mut collected_matches: Vec<MatchRecord> = Vec::new();
-    let collect_needed = cli.json || cli.contact_sheet.is_some();
+    let collect_needed = cli.json || cli.contact_sheet.is_some() || ranking_mode;
     let stdout = io::stdout();
 
     let summary = match engine.execute(query, input, &opts, |rec| {
         if collect_needed {
             collected_matches.push(rec.clone());
         }
-        if !cli.count && !cli.json {
+        if !ranking_mode && !cli.count && !cli.json {
             let mut out = stdout.lock();
             if cli.jsonl {
                 if let Ok(line) = serde_json::to_string(rec) {
                     let _ = writeln!(out, "{line}");
                 }
+            } else if cli.null_terminated {
+                let _ = write!(out, "{}\0", rec.path.display());
             } else {
+                if cli.preview {
+                    let _ = preview::render_kitty_preview(
+                        &rec.path,
+                        &rec.matched_boxes,
+                        cli.preview_height,
+                        &mut out,
+                    );
+                }
                 // Both default and `-l` stream matching paths immediately to stdout (FR-5.2)
                 let _ = writeln!(out, "{}", rec.path.display());
             }
@@ -844,6 +1079,22 @@ fn run_query(query: &str, cli: &Cli, paths: PicgrepPaths) -> ExitCode {
             return ExitCode::Error;
         }
     };
+
+    if ranking_mode {
+        collected_matches.sort_by(|a, b| {
+            let sb = b.similarity_score.unwrap_or(f32::NEG_INFINITY);
+            let sa = a.similarity_score.unwrap_or(f32::NEG_INFINITY);
+            sb.total_cmp(&sa).then_with(|| a.path.cmp(&b.path))
+        });
+        let top_n = cli.top.or(cli.limit).unwrap_or(10);
+        if collected_matches.len() > top_n {
+            collected_matches.truncate(top_n);
+        }
+        if cli.explain {
+            eprint!("{}", summary.format_explain());
+        }
+        return emit_ranked_records(&collected_matches, cli);
+    }
 
     if cli.count {
         println!("{}", summary.total_matched);

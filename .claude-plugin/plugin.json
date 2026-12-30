@@ -1,0 +1,21 @@
+{
+  "name": "picgrep",
+  "version": "0.2.0",
+  "description": "ripgrep for images — fast, pluggable Vision Grep CLI in Rust with exact counts, spatial queries, OCR regex, visual similarity, 22 zero-code ONNX packs, and MCP server.",
+  "author": {
+    "name": "sunmodza",
+    "url": "https://github.com/sunmodza/picgrep"
+  },
+  "homepage": "https://sunmodza.github.io/picgrep/",
+  "repository": "https://github.com/sunmodza/picgrep",
+  "license": "MIT",
+  "skills": [
+    "./skills/picgrep"
+  ],
+  "mcpServers": {
+    "picgrep": {
+      "command": "picgrep",
+      "args": ["mcp"]
+    }
+  }
+}

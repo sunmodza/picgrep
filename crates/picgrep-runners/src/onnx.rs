@@ -83,11 +83,14 @@ pub fn detect_runtime_info(
         }
     }
     if let Some(p) = paths {
-        candidates.push(p.root().join("runtime").join(lib));
+        let rt_dir = p.root().join("runtime");
+        candidates.push(rt_dir.join(lib));
+        collect_versioned_ort_libs(&rt_dir, &mut candidates);
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join(lib));
+            collect_versioned_ort_libs(dir, &mut candidates);
         }
     }
 
@@ -116,6 +119,30 @@ pub fn detect_runtime_info(
         searched_paths: candidates,
         preferred_providers: execution_provider_order(ep_pref),
     }
+}
+
+fn collect_versioned_ort_libs(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let matches_lib = if cfg!(target_os = "macos") {
+            name_str.starts_with("libonnxruntime.") && name_str.ends_with(".dylib")
+        } else if cfg!(target_os = "windows") {
+            name_str.eq_ignore_ascii_case("onnxruntime.dll")
+        } else {
+            name_str.starts_with("libonnxruntime.so.")
+        };
+        if matches_lib {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    found.reverse();
+    out.extend(found);
 }
 
 /// Resolves ordered execution provider preference list (always terminating with CPU fallback).

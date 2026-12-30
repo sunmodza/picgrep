@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "picgrep: ripgrep for images — Fast, Pluggable Vision Grep CLI in Rust"
+message: "If you use picgrep in your research, dataset curation, or benchmarks, please cite it as below."
+type: software
+authors:
+  - alias: sunmodza
+repository-code: "https://github.com/sunmodza/picgrep"
+url: "https://sunmodza.github.io/picgrep/"
+license: MIT
+version: "0.2.0"
+keywords:
+  - computer-vision
+  - cli
+  - rust
+  - onnx-runtime
+  - object-detection
+  - ocr
+  - image-search
+  - mcp

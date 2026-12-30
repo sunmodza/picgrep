@@ -20,6 +20,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  ORT_VERSION: "1.20.1"
 
 jobs:
   prepare:
@@ -68,18 +69,30 @@ jobs:
             target: x86_64-unknown-linux-gnu
             ext: tar.gz
             bin: picgrep
+            ort_pkg: onnxruntime-linux-x64-1.20.1.tgz
+            ort_lib_glob: "lib/libonnxruntime.so*"
+            ort_dest: libonnxruntime.so
           - os: macos-latest
             target: aarch64-apple-darwin
             ext: tar.gz
             bin: picgrep
+            ort_pkg: onnxruntime-osx-arm64-1.20.1.tgz
+            ort_lib_glob: "lib/libonnxruntime.*.dylib"
+            ort_dest: libonnxruntime.dylib
           - os: macos-15-intel
             target: x86_64-apple-darwin
             ext: tar.gz
             bin: picgrep
+            ort_pkg: onnxruntime-osx-x86_64-1.20.1.tgz
+            ort_lib_glob: "lib/libonnxruntime.*.dylib"
+            ort_dest: libonnxruntime.dylib
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             ext: zip
             bin: picgrep.exe
+            ort_pkg: onnxruntime-win-x64-1.20.1.zip
+            ort_lib_glob: "lib/onnxruntime*.dll"
+            ort_dest: onnxruntime.dll
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -89,21 +102,51 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
         run: cargo build --release --locked -p picgrep-cli --target ${{ matrix.target }}
-      - name: Package Unix archive
+      - name: Package Unix archive with bundled ONNX Runtime & notices
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/${{ matrix.bin }} dist/
-          cp LICENSE README.md dist/
-          tar -C dist -czf picgrep-${{ matrix.target }}.tar.gz ${{ matrix.bin }} LICENSE README.md
-      - name: Package Windows archive
+          set -euo pipefail
+          mkdir -p dist ort_tmp
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist/
+          cp LICENSE README.md CITATION.cff dist/
+          curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/${{ matrix.ort_pkg }}" -o ort_tmp/ort.tgz
+          tar -xzf ort_tmp/ort.tgz -C ort_tmp
+          ORT_SRC="$(find ort_tmp -path "*/${{ matrix.ort_lib_glob }}" -type f | head -n 1)"
+          cp "$ORT_SRC" "dist/${{ matrix.ort_dest }}"
+          ORT_LICENSE="$(find ort_tmp -maxdepth 2 -name "LICENSE" -type f | head -n 1 || true)"
+          {
+            echo "picgrep Third-Party Notices"
+            echo "==========================="
+            echo ""
+            echo "Bundled ONNX Runtime v${ORT_VERSION} (MIT License — Copyright (c) Microsoft Corporation)"
+            [ -n "$ORT_LICENSE" ] && cat "$ORT_LICENSE"
+            echo ""
+            echo "Rust Crate Dependencies:"
+            cargo metadata --format-version 1 --locked | python3 -c "import json,sys; pkgs=json.load(sys.stdin)['packages']; print('\n'.join(sorted(set(f\"- {p['name']} {p['version']} ({p.get('license') or 'see repository'})\" for p in pkgs))))"
+          } > dist/THIRD_PARTY_NOTICES.txt
+          tar -C dist -czf "picgrep-${{ matrix.target }}.tar.gz" .
+      - name: Package Windows archive with bundled ONNX Runtime & notices
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist, ort_tmp | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist/
-          Copy-Item LICENSE, README.md dist/
+          Copy-Item LICENSE, README.md, CITATION.cff dist/
+          Invoke-WebRequest -Uri "https://github.com/microsoft/onnxruntime/releases/download/v$env:ORT_VERSION/${{ matrix.ort_pkg }}" -OutFile "ort_tmp/ort.zip" -UseBasicParsing
+          Expand-Archive -Path "ort_tmp/ort.zip" -DestinationPath ort_tmp -Force
+          Get-ChildItem -Path ort_tmp -Recurse -Filter "onnxruntime*.dll" | Copy-Item -Destination dist/
+          $meta = cargo metadata --format-version 1 --locked | ConvertFrom-Json
+          $deps = $meta.packages | ForEach-Object { "- $($_.name) $($_.version) ($($_.license))" } | Sort-Object -Unique
+          @(
+            "picgrep Third-Party Notices",
+            "===========================",
+            "",
+            "Bundled ONNX Runtime v$env:ORT_VERSION (MIT License - Copyright (c) Microsoft Corporation)",
+            "",
+            "Rust Crate Dependencies:"
+          ) + $deps | Set-Content -Path dist/THIRD_PARTY_NOTICES.txt -Encoding UTF8
           Compress-Archive -Path dist/* -DestinationPath "picgrep-${{ matrix.target }}.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
@@ -135,7 +178,7 @@ jobs:
             artifacts/picgrep-*
             artifacts/SHA256SUMS.txt
           body: |
-            ### One-Line Install (includes `@bundle/starter` packs automatically)
+            ### One-Line Install (Bundled ONNX Runtime v1.20.1 + `@bundle/starter` included)
 
             **macOS / Linux:**
             ```bash
@@ -147,10 +190,16 @@ jobs:
             irm https://sunmodza.github.io/picgrep/install.ps1 | iex
             ```
 
+            **AI Coding Agents (Claude Code / Gemini CLI / Agent Skills):**
+            ```bash
+            npx skills add sunmodza/picgrep
+            ```
+
             **Search immediately — zero extra setup needed:**
             ```bash
             picgrep -r "cat{2} on sofa -dog" ./photos
             picgrep -r "-blur person text:/INV-\d+/" ./docs
+            picgrep -r --similar ./ref.jpg --top 10 "-blur" ./catalog
             ```
 
-            > Set `PICGREP_NO_STARTER=1` during install for binary-only, or pass `--no-auto-install` / `PICGREP_OFFLINE=1` in air-gapped CI.
+            > Every archive bundles **ONNX Runtime v1.20.1** and `THIRD_PARTY_NOTICES.txt`. Set `PICGREP_NO_STARTER=1` for binary-only install, or `--no-auto-install` / `PICGREP_OFFLINE=1` in air-gapped CI.

@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 pub use builtin::{ColorRunner, QualityRunner};
 pub use decode::{
-    crop_rgb, decode_image_bytes, decode_image_file, is_supported_image_extension, letterbox_rgb,
+    compute_visual_embedding, crop_rgb, decode_image_bytes, decode_image_bytes_with_limit,
+    decode_image_file, decode_image_file_with_limit, extract_largest_embedded_jpeg,
+    is_heic_extension, is_raw_extension, is_supported_image_extension, letterbox_rgb,
     letterbox_rgb_with_options, resize_ocr_rec_crop, resize_pad_multiple_32, resize_rgb,
     DecodedImage, LetterboxInfo,
 };

@@ -264,3 +264,134 @@ fn cli_builtin_bootstrap_and_no_auto_install_guard() {
     assert!(offline_err.contains("E102"));
     assert!(!offline_err.contains("auto-installing"));
 }
+
+#[test]
+fn cli_null_exclude_megapixel_guard_similar_ranking_and_kitty_preview() {
+    let home = tempfile::tempdir().unwrap();
+    let imgs = tempfile::tempdir().unwrap();
+    let ignored_dir = imgs.path().join("node_modules");
+    fs::create_dir_all(&ignored_dir).unwrap();
+
+    let p_red = imgs.path().join("a_red.png");
+    let p_blue = imgs.path().join("b_blue.png");
+    let p_ignored = ignored_dir.join("ignored_red.png");
+    write_sharp_red_png(&p_red);
+    write_sharp_red_png(&p_ignored);
+    ImageBuffer::from_pixel(64, 64, Rgb([20u8, 40, 230]))
+        .save(&p_blue)
+        .unwrap();
+
+    // 1. Default junk dir skip (`node_modules`) + `-0` NUL-terminated output
+    let null_out = picgrep_bin()
+        .env("PICGREP_HOME", home.path())
+        .args([
+            "--no-auto-install",
+            "-r",
+            "-0",
+            "red",
+            imgs.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(null_out.status.code(), Some(0));
+    let parts: Vec<&[u8]> = null_out
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(parts.len(), 1);
+    let first = String::from_utf8_lossy(parts[0]);
+    assert!(first.contains("a_red.png"));
+    assert!(!first.contains("node_modules"));
+
+    // 2. `--exclude '*blue*'` skips `b_blue.png`
+    let exc_out = picgrep_bin()
+        .env("PICGREP_HOME", home.path())
+        .args([
+            "--no-auto-install",
+            "-r",
+            "-c",
+            "--exclude",
+            "*blue*",
+            "blue",
+            imgs.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(exc_out.status.code(), Some(1));
+
+    // 3. `--max-image-megapixels 0.001` skips 64x64 (0.004 MP) cleanly without crashing
+    let mp_out = picgrep_bin()
+        .env("PICGREP_HOME", home.path())
+        .args([
+            "--no-auto-install",
+            "--no-cache",
+            "--max-image-megapixels",
+            "0.001",
+            "red",
+            imgs.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(mp_out.status.code(), Some(1));
+
+    // 4. Standalone `--similar` ranks `a_red.png` #1 above `b_blue.png` with zero ML models!
+    let sim_out = picgrep_bin()
+        .env("PICGREP_HOME", home.path())
+        .args([
+            "--similar",
+            p_red.to_str().unwrap(),
+            "--top",
+            "2",
+            "--json",
+            imgs.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(sim_out.status.code(), Some(0));
+    let sim_arr: serde_json::Value = serde_json::from_slice(&sim_out.stdout).unwrap();
+    let items = sim_arr.as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items[0]["path"].as_str().unwrap().contains("a_red.png"));
+    assert!(
+        items[0]["similarity_score"].as_f64().unwrap()
+            > items[1]["similarity_score"].as_f64().unwrap()
+    );
+
+    // 5. Hybrid `--similar` + DSL filter (`-blur red`) returns ONLY filtered matches ranked by similarity
+    let hyb_out = picgrep_bin()
+        .env("PICGREP_HOME", home.path())
+        .args([
+            "--no-auto-install",
+            "--similar",
+            p_red.to_str().unwrap(),
+            "--top",
+            "5",
+            "-blur red",
+            imgs.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(hyb_out.status.code(), Some(0));
+    let hyb_txt = String::from_utf8_lossy(&hyb_out.stdout);
+    assert!(hyb_txt.contains("a_red.png"));
+    assert!(!hyb_txt.contains("b_blue.png"));
+
+    // 6. `-p` / `--preview` emits Kitty Graphics Protocol APC sequences + path
+    let prev_out = picgrep_bin()
+        .env("PICGREP_HOME", home.path())
+        .args([
+            "--no-auto-install",
+            "-p",
+            "-H",
+            "120",
+            "red",
+            imgs.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(prev_out.status.code(), Some(0));
+    let prev_txt = String::from_utf8_lossy(&prev_out.stdout);
+    assert!(prev_txt.contains("\x1b_Ga=T,f=100"));
+    assert!(prev_txt.contains("a_red.png"));
+}
