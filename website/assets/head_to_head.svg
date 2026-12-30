@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 540" width="1120" height="540" role="img" aria-label="VisionGrep-Bench v1.0 Head-to-Head Evaluation: picgrep v0.2.0 vs rclip v5.1.6 vs czkawka 12.0.2">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 540" width="1120" height="540" role="img" aria-label="VisionGrep-Bench v1.0 Head-to-Head Evaluation: picgrep v0.2.1 vs rclip v5.1.6 vs czkawka 12.0.2">
   <defs>
     <linearGradient id="hBg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0b1020"/>
@@ -40,7 +40,7 @@
   <!-- Legend -->
   <g transform="translate(715, 25)">
     <rect x="0" y="0" width="11" height="11" rx="2" fill="url(#pgBar)"/>
-    <text x="17" y="10" class="sub">picgrep v0.2.0</text>
+    <text x="17" y="10" class="sub">picgrep v0.2.1</text>
     <rect x="122" y="0" width="11" height="11" rx="2" fill="url(#rcBar)"/>
     <text x="139" y="10" class="sub">rclip v5.1.6 (CLIP)</text>
     <rect x="262" y="0" width="11" height="11" rx="2" fill="url(#czBar)"/>
@@ -50,14 +50,14 @@
   <!-- LEFT PANEL: Accuracy F1 Across T1-T7 -->
   <rect x="24" y="76" width="584" height="440" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
   <text x="42" y="104" class="ptitle">1. Ground-Truth Accuracy (F1-Score, Higher is Better)</text>
-  <text x="42" y="122" class="sub">T1–T6 test structured precision; T7 honestly tests free-form semantic concepts where CLIP shines</text>
+  <text x="42" y="122" class="sub">T1–T6 test structured precision; T7 tests open-ended CLIP concepts (both tools given Oracle-K)</text>
 
   <!-- T1 -->
   <g transform="translate(42, 138)">
     <text x="0" y="11" class="lbl">T1 · Exact Count</text>
     <text x="108" y="11" class="mono">person{2} (10/128 COCO128)</text>
     <rect x="148" y="18" width="227" height="11" rx="3" fill="url(#pgBar)"/>
-    <text x="0" y="28" class="mono">picgrep v0.2.0</text>
+    <text x="0" y="28" class="mono">picgrep v0.2.1</text>
     <text x="383" y="28" class="v-pg">0.667 F1 (+2.2x)</text>
     <rect x="148" y="33" width="102" height="11" rx="3" fill="url(#rcBar)"/>
     <text x="0" y="43" class="mono">rclip ("two people")</text>
@@ -69,7 +69,7 @@
     <text x="0" y="11" class="lbl">T2 · Strict Negation</text>
     <text x="128" y="11" class="mono">person -car -bus -truck (54/128)</text>
     <rect x="148" y="18" width="322" height="11" rx="3" fill="url(#pgBar)"/>
-    <text x="0" y="28" class="mono">picgrep v0.2.0</text>
+    <text x="0" y="28" class="mono">picgrep v0.2.1</text>
     <text x="478" y="28" class="v-pg">0.946 F1</text>
     <rect x="148" y="33" width="214" height="11" rx="3" fill="url(#rcBar)"/>
     <text x="0" y="43" class="mono">rclip (person - ...)</text>
@@ -81,7 +81,7 @@
     <text x="0" y="11" class="lbl">T3 · Spatial Anchor</text>
     <text x="126" y="11" class="mono">-dark text:/Error 500/ @top (24/120)</text>
     <rect x="148" y="18" width="340" height="11" rx="3" fill="url(#pgBar)"/>
-    <text x="0" y="28" class="mono">picgrep v0.2.0</text>
+    <text x="0" y="28" class="mono">picgrep v0.2.1</text>
     <text x="496" y="28" class="v-pg">1.000</text>
     <rect x="148" y="33" width="170" height="11" rx="3" fill="url(#rcBar)"/>
     <text x="0" y="43" class="mono">rclip (Oracle-K=24)</text>
@@ -93,7 +93,7 @@
     <text x="0" y="11" class="lbl">T4 · OCR vs Decoy</text>
     <text x="124" y="11" class="mono">INV-\d+ vs QUOTE-2026 (12/120)</text>
     <rect x="148" y="18" width="340" height="11" rx="3" fill="url(#pgBar)"/>
-    <text x="0" y="28" class="mono">picgrep v0.2.0</text>
+    <text x="0" y="28" class="mono">picgrep v0.2.1</text>
     <text x="496" y="28" class="v-pg">1.000</text>
     <rect x="148" y="33" width="142" height="11" rx="3" fill="url(#rcBar)"/>
     <text x="0" y="43" class="mono">rclip (Oracle-K=12)</text>
@@ -105,7 +105,7 @@
     <text x="0" y="11" class="lbl">T5 · Composite QA</text>
     <text x="122" y="11" class="mono">-blur -dark (bottle|cup) SALE-2026</text>
     <rect x="148" y="18" width="309" height="11" rx="3" fill="url(#pgBar)"/>
-    <text x="0" y="28" class="mono">picgrep v0.2.0</text>
+    <text x="0" y="28" class="mono">picgrep v0.2.1</text>
     <text x="465" y="28" class="v-pg">0.909 F1</text>
     <rect x="148" y="33" width="241" height="11" rx="3" fill="url(#rcBar)"/>
     <text x="0" y="43" class="mono">rclip (Oracle-K=24)</text>
@@ -127,15 +127,16 @@
     <text x="428" y="48" class="v-cz">0.800 (P=1.0)</text>
   </g>
 
-  <!-- T7 Honest CLIP win -->
+  <!-- T7 Open Concept (Real CLIP ViT-B/32 Q8 vs rclip) -->
   <g transform="translate(42, 464)">
     <text x="0" y="11" class="lbl">T7 · Open Concept</text>
-    <text x="122" y="11" class="mono">"wild animals in nature" (11/128)</text>
-    <rect x="148" y="18" width="309" height="11" rx="3" fill="url(#rcBar)"/>
-    <text x="0" y="28" class="mono">rclip (1 phrase)</text>
-    <text x="465" y="28" class="v-rc">0.909 (Wins!)</text>
-    <text x="0" y="43" class="mono">picgrep (YOLO-only)</text>
-    <text x="148" y="43" class="sub">Needs class list (1.000) or clip/open / vLLM</text>
+    <text x="122" y="11" class="mono">clip:"wild animals in nature" (11/128)</text>
+    <rect x="148" y="18" width="340" height="11" rx="3" fill="url(#pgBar)"/>
+    <text x="0" y="28" class="mono">picgrep (clip/open)</text>
+    <text x="496" y="28" class="v-pg">1.000 (3.1s)</text>
+    <rect x="148" y="33" width="309" height="11" rx="3" fill="url(#rcBar)"/>
+    <text x="0" y="43" class="mono">rclip (OpenCLIP)</text>
+    <text x="465" y="43" class="v-rc">0.909 (5.5s)</text>
   </g>
 
   <!-- RIGHT TOP PANEL: Warm Query Latency -->

@@ -52,9 +52,10 @@ npx skills add sunmodza/picgrep                               # agentskills.io (
 <sub>Installed via Cargo or binary-only (`PICGREP_NO_STARTER=1`)? Built-ins (`core/quality`, `core/color`) work offline immediately, and missing starter ONNX packs auto-install on first query (disable in CI with `--no-auto-install` or `PICGREP_OFFLINE=1`).</sub>
 
 ```bash
-# Search immediately — exact counts, OCR, visual similarity & inline Kitty previews
+# Search immediately — exact counts, OCR, visual similarity, open-vocab CLIP & hybrid queries
 picgrep -r "cat{2} on sofa -dog" ./photos
 picgrep -r "-blur person text:/INV-\d+/" ./docs
+picgrep -r --top 10 '-blur clip:"wild animals in nature" -person' ./photos
 picgrep -r --similar ./ref.jpg --top 10 "-blur -dog" ./photos
 picgrep -r -0 "cat{2} on sofa" ./photos | xargs -0 -n 1 echo
 ```
@@ -89,15 +90,15 @@ picgrep -r -0 "cat{2} on sofa" ./photos | xargs -0 -n 1 echo
 
 ## Real Benchmarks & Head-to-Head (`VisionGrep-Bench v1.0`)
 
-Measured on **Intel Core Ultra 7 270K Plus** (CPU-only, `picgrep v0.2.0 --release`, `rclip v5.1.6`, `czkawka 12.0.2`) using **official COCO128 ground-truth labels**, 720p UI screenshots, decoy-banner OCR sets, and controlled near-duplicates. Explore interactively at **[sunmodza.github.io/picgrep/benchmarks.html](https://sunmodza.github.io/picgrep/benchmarks.html)** or read **[docs/COMPARISON.md](docs/COMPARISON.md)** & **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
+Measured on **Intel Core Ultra 7 270K Plus** (CPU-only, `picgrep v0.2.1 --release`, `rclip v5.1.6`, `czkawka 12.0.2`) using **official COCO128 ground-truth labels**, 720p UI screenshots, decoy-banner OCR sets, and controlled near-duplicates. Explore interactively at **[sunmodza.github.io/picgrep/benchmarks.html](https://sunmodza.github.io/picgrep/benchmarks.html)** or read **[docs/COMPARISON.md](docs/COMPARISON.md)** & **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
 
 <p align="center">
-  <img src="docs/assets/head_to_head.svg" alt="VisionGrep-Bench v1.0 Head-to-Head: picgrep v0.2.0 vs rclip v5.1.6 vs czkawka 12.0.2" width="920" />
+  <img src="docs/assets/head_to_head.svg" alt="VisionGrep-Bench v1.0 Head-to-Head: picgrep v0.2.1 vs rclip v5.1.6 vs czkawka 12.0.2" width="920" />
 </p>
 
-### Head-to-Head Accuracy (F1) & Speed (`rclip` given Oracle-K `-t |GT|`)
+### Head-to-Head Accuracy (F1) & Speed (Ranked queries given Oracle-K)
 
-| Task | `picgrep v0.2.0` | `rclip v5.1.6` (Oracle-K) | `czkawka 12.0.2` | Takeaway |
+| Task | `picgrep v0.2.1` | `rclip v5.1.6` (Oracle-K) | `czkawka 12.0.2` | Takeaway |
 |------|------------------|---------------------------|------------------|----------|
 | **T1 · Exact Counting** (`person{2}`, COCO128) | **F1 `0.667`** · **`34 ms`** warm | F1 `0.300` · `245 ms` (`-n`) | N/A | **`picgrep` (+2.2× F1, 7.2× faster warm)** |
 | **T2 · Strict Negation** (`person -car -bus -truck`) | **F1 `0.946`** · **`57 ms`** warm | F1 `0.630` · `267 ms` (`-n`) | N/A | **`picgrep` (+50% F1, 4.7× faster warm)** |
@@ -105,7 +106,8 @@ Measured on **Intel Core Ultra 7 270K Plus** (CPU-only, `picgrep v0.2.0 --releas
 | **T4 · OCR Regex vs Decoy** (`INV-\d+` vs `QUOTE-2026`) | **F1 `1.000`** · **`54 ms`** warm | F1 `0.417` · `243 ms` (`-n`) | N/A | **`picgrep` (+2.4× F1; CLIP can't distinguish text)** |
 | **T5 · Composite Funnel** (`-blur -dark (bottle\|cup) SALE-2026`) | **F1 `0.909`** (P `1.00`) · **`42 ms`** | F1 `0.708` · `260 ms` (`-n`) | N/A | **`picgrep` (+28% F1, 0 false positives)** |
 | **T6 · Image Similarity & Near-Dupes** (65 photos) | **F1 `1.000`** · **`55 ms`** (`29 MB`) | F1 `0.833` · `1,161 ms` (`414 MB`) | F1 `0.800` (P `1.00`) · `137 ms` | **`picgrep --similar` (21× faster, 14× less RAM)** |
-| **T7 · Open-Ended Concept** (`"wild animals in nature"`) | Closed-vocab* (needs `clip/open` / `vLLM`) | **F1 `0.909`** · `240 ms` | N/A | **`rclip` wins** on free-form semantic vibes |
+| **T7a · Open Concept: Wildlife** (`clip:"wild animals in nature"`) | **F1 `1.000`** · **`3.09 s`** cold (`259 MB`) | F1 `0.909` · `5.47 s` cold (`648 MB`) · **`240 ms`** warm | N/A | **`picgrep` (100% F1, 1.8× faster cold, 2.5× less RAM)**; `rclip -n` faster warm |
+| **T7b · Unseen Concept (Warm Cache)** (`clip:"outdoor sports..."`) | **F1 `0.526`** · `508 ms` (`136 MB`, **0 vision calls**) | F1 `0.474` · **`244 ms`** (`-n`) | N/A | **`picgrep` (+11% F1, 100% vision cache hit + hybrid `-person`)** |
 | **1,000 Unique JPEGs (Cold / Warm / RAM)** | **`336 ms`** / **`73 ms`** · **`15.4 MB`** | `14.41 s` / `244 ms` · `195–490 MB` | **`367 ms`** cold · `51.2 MB` | **`picgrep` 3.3× faster warm, 12× lower RAM** |
 
 > See **[docs/COMPARISON.md](docs/COMPARISON.md)** for the complete **12-tool Pros & Cons matrix** (`picgrep`, `rclip`, `visiongrep`, `mgrep`, `local-image-search`, `imgrep`, `visgrep`, `ocrs`, `czkawka`, `FiftyOne`, `Pixeltable`, `Immich`).
@@ -159,6 +161,7 @@ Measured by `crates/picgrep-engine/tests/real_onnx_e2e.rs` using lightweight syn
 | **Frame Anchors** | `@top` · `@bottom` · `@left` · `@right` · `@center` · `@top-left` · `@top-right` · `@bottom-left` · `@bottom-right` |
 | **Attributes & Tags** | `red mug` · `smiling:person` · `-blur` · `-dark` · `landscape` · `hd` |
 | **OCR** | `text:"Error 500"` · `text:/INV-\d+/` · `text:"Sale" @top-right` |
+| **Open-Vocab CLIP** | `clip:"wild animals in nature"` · `semantic:"sunset beach"` · `-blur clip:"wildlife" -person --top 10` |
 | **Namespace & Conf** | `factory:box` · `yolo:orange` · `cat~0.7` |
 
 **Unix flags:** `-r` · `-l` · `-0` (`--null` for `xargs -0`) · `-v` · `-c` · `--json` / `--jsonl` · `--limit N` · `-t` (`--top N`) · `--similar <img.jpg>` · `-p` (`--preview` Kitty/Ghostty/iTerm2/Konsole) · `--exclude <glob>` · `--max-image-megapixels <MP>` · `--explain` · `--contact-sheet out.jpg` · `--no-cache` · `--no-auto-install` · `-i` (TUI) · Exit codes: `0` match, `1` no match, `2` error.

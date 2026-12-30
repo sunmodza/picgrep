@@ -60,6 +60,9 @@ pub struct SearchOptions {
     pub max_megapixels: Option<f64>,
     /// Optional reference visual embedding for `--similar <image>` scoring & ranking.
     pub similarity_ref: Option<Vec<f32>>,
+    /// When `true` (e.g., `picgrep --top N 'clip:"..."'`), open-vocabulary CLIP stages score all
+    /// candidates down to `0.0` so the CLI can rank surviving matches descending by cosine similarity.
+    pub open_vocab_rank_mode: bool,
 }
 
 impl Default for SearchOptions {
@@ -74,6 +77,7 @@ impl Default for SearchOptions {
             exclude_patterns: Vec::new(),
             max_megapixels: Some(100.0),
             similarity_ref: None,
+            open_vocab_rank_mode: false,
         }
     }
 }
@@ -317,7 +321,10 @@ impl SearchEngine {
         F: FnMut(&MatchRecord),
     {
         let start = Instant::now();
-        let (resolved, plan) = self.plan_query(query)?;
+        let (mut resolved, plan) = self.plan_query(query)?;
+        if opts.open_vocab_rank_mode {
+            lower_open_vocab_thresholds(&mut resolved.expr);
+        }
 
         // Bounded discovery channel keeps memory constant even over 100k+ image trees.
         let (tx, rx) = bounded::<PathBuf>(512);
@@ -661,11 +668,22 @@ impl SearchEngine {
         let mut did_short_circuit = false;
 
         for (stage_idx, stage) in plan.stages.iter().enumerate() {
+            let is_open_vocab_stage = !stage.open_vocab_prompts.is_empty();
+            let effective_conf_floor = if opts.open_vocab_rank_mode && is_open_vocab_stage {
+                0.0
+            } else {
+                stage.conf_floor
+            };
+            let cache_floor = if is_open_vocab_stage {
+                0.0
+            } else {
+                stage.conf_floor
+            };
             let cache_key = CacheKey::new(
                 &blake3_hash,
                 &stage.package_id,
                 &stage.package_version,
-                stage.conf_floor,
+                cache_floor,
             );
 
             let cached = if opts.no_cache {
@@ -674,9 +692,21 @@ impl SearchEngine {
                 self.cache.get(&cache_key)?
             };
 
-            let output = if let Some(hit) = cached {
+            let output = if let Some(mut hit) = cached {
                 cache_hits.fetch_add(1, Ordering::Relaxed);
                 stages_cached.push(stage.package_id.clone());
+                if is_open_vocab_stage {
+                    if let (Some(emb), Some(runner)) = (
+                        hit.embedding.as_deref(),
+                        self.runners.get(&stage.package_id),
+                    ) {
+                        hit.scene_tags = runner.score_cached_embedding(
+                            emb,
+                            effective_conf_floor,
+                            &stage.open_vocab_prompts,
+                        )?;
+                    }
+                }
                 hit
             } else {
                 cache_misses.fetch_add(1, Ordering::Relaxed);
@@ -698,7 +728,7 @@ impl SearchEngine {
                 let batch_slice = &[img];
                 let (mut batch_out, per_image_ms) = runner.infer_batch_timed(
                     batch_slice,
-                    stage.conf_floor,
+                    effective_conf_floor,
                     &stage.open_vocab_prompts,
                 )?;
                 if !opts.no_cache {
@@ -796,6 +826,12 @@ impl SearchEngine {
                     let emb = compute_visual_embedding(img);
                     cosine_similarity(ref_emb, &emb)
                 })
+            } else if opts.open_vocab_rank_mode {
+                ctx.outputs
+                    .values()
+                    .filter(|o| o.embedding.is_some())
+                    .flat_map(|o| o.scene_tags.iter().map(|t| t.conf))
+                    .reduce(f32::max)
             } else {
                 None
             };
@@ -827,6 +863,30 @@ impl SearchEngine {
 struct ImageOutcome {
     matched_record: Option<MatchRecord>,
     explain: ImageExplain,
+}
+
+fn lower_open_vocab_thresholds(expr: &mut picgrep_dsl::ResolvedExpr) {
+    use picgrep_dsl::ResolvedExpr;
+    match expr {
+        ResolvedExpr::Term(t) => {
+            if t.role == picgrep_core::Role::OpenVocab {
+                t.conf_threshold = 0.0;
+            }
+        }
+        ResolvedExpr::And { items } => {
+            for item in items {
+                lower_open_vocab_thresholds(item);
+            }
+        }
+        ResolvedExpr::Or { branches } => {
+            for b in branches {
+                lower_open_vocab_thresholds(b);
+            }
+        }
+        ResolvedExpr::Not { inner } => lower_open_vocab_thresholds(inner),
+        ResolvedExpr::Group { inner, .. } => lower_open_vocab_thresholds(inner),
+        ResolvedExpr::Ocr(_) | ResolvedExpr::Spatial { .. } => {}
+    }
 }
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use ndarray::Array4;
+use ndarray::{Array2, Array4};
 use ort::ep::{self, ExecutionProvider as OrtExecutionProvider};
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
@@ -12,6 +12,8 @@ use picgrep_core::{
     BoundingBox, ColorOrder, Detection, ExecutionProviderPref, InferenceOutput, InputScale,
     Manifest, OcrSpan, PicgrepPaths, PreprocessSpec, SceneTag,
 };
+
+use crate::clip_bpe::{ClipBpeTokenizer, CLIP_CONTEXT_LENGTH};
 
 use crate::decode::{
     crop_rgb, letterbox_rgb_with_options, resize_ocr_rec_crop, resize_pad_multiple_32, resize_rgb,
@@ -1055,12 +1057,18 @@ pub fn extract_dbnet_boxes_valid(
 }
 
 /// Tier-1 Zero-Code ONNX CLIP open-vocabulary runner (`onnx-clip`).
+/// Open-vocabulary CLIP runner (`onnx-clip`) supporting BOTH real dual-encoder ONNX inference
+/// (`vision_model_int8.onnx` + `text_model_int8.onnx` + OpenAI CLIP BPE tokenizer) AND cached
+/// 512-dim image embedding re-scoring across new text prompts with zero vision re-inference.
 pub struct OnnxClipRunner {
     manifest: Manifest,
     weight_paths: Vec<PathBuf>,
     picgrep_paths: Option<PicgrepPaths>,
     ep_pref: ExecutionProviderPref,
     visual_session: Mutex<Option<Session>>,
+    text_session: Mutex<Option<Session>>,
+    tokenizer: Mutex<Option<ClipBpeTokenizer>>,
+    text_embed_cache: Mutex<HashMap<String, Vec<f32>>>,
 }
 
 impl OnnxClipRunner {
@@ -1075,6 +1083,9 @@ impl OnnxClipRunner {
             picgrep_paths: None,
             ep_pref,
             visual_session: Mutex::new(None),
+            text_session: Mutex::new(None),
+            tokenizer: Mutex::new(None),
+            text_embed_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1082,6 +1093,179 @@ impl OnnxClipRunner {
         self.picgrep_paths = Some(paths);
         self
     }
+
+    /// Encodes a natural-language prompt into an L2-normalized CLIP text embedding using the real
+    /// `text_model` ONNX graph + BPE tokenizer (cached per prompt), falling back cleanly only when
+    /// no text model/vocab is present (e.g. lightweight synthetic unit tests).
+    fn encode_text_prompt(&self, prompt: &str, dim_hint: usize) -> Result<Vec<f32>, RunnerError> {
+        {
+            let cache = self
+                .text_embed_cache
+                .lock()
+                .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
+            if let Some(vec) = cache.get(prompt) {
+                return Ok(vec.clone());
+            }
+        }
+
+        let Some(text_path) = self.weight_paths.get(1) else {
+            return Ok(deterministic_prompt_embedding(prompt, dim_hint));
+        };
+        if !text_path.is_file() {
+            return Ok(deterministic_prompt_embedding(prompt, dim_hint));
+        }
+
+        // Load CLIP BPE tokenizer from package directory (`vocab.json` + `merges.txt`)
+        let (input_ids, attention_mask) = {
+            let mut tok_guard = self
+                .tokenizer
+                .lock()
+                .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
+            if tok_guard.is_none() {
+                if let Some(paths) = &self.picgrep_paths {
+                    let pkg_dir = paths.package_dir(&self.manifest.id);
+                    let vocab = pkg_dir.join("vocab.json");
+                    let merges = pkg_dir.join("merges.txt");
+                    if vocab.is_file() && merges.is_file() {
+                        *tok_guard = Some(ClipBpeTokenizer::from_files(&vocab, &merges)?);
+                    }
+                }
+            }
+            let Some(tok) = tok_guard.as_ref() else {
+                return Ok(deterministic_prompt_embedding(prompt, dim_hint));
+            };
+            tok.encode(prompt)
+        };
+
+        let mut sess_guard = self
+            .text_session
+            .lock()
+            .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
+        if sess_guard.is_none() {
+            *sess_guard = Some(load_onnx_session(
+                text_path,
+                self.picgrep_paths.as_ref(),
+                self.ep_pref,
+            )?);
+        }
+        let session = sess_guard.as_mut().unwrap();
+
+        let ids_arr = Array2::from_shape_vec((1, CLIP_CONTEXT_LENGTH), input_ids)
+            .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+        let mask_arr = Array2::from_shape_vec((1, CLIP_CONTEXT_LENGTH), attention_mask)
+            .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+
+        let input_names: Vec<String> = session
+            .inputs()
+            .iter()
+            .map(|i| i.name().to_string())
+            .collect();
+        let outputs = if input_names.len() >= 2 {
+            let id_t = Tensor::from_array(ids_arr).map_err(|e| RunnerError::Onnx(e.to_string()))?;
+            let mask_t =
+                Tensor::from_array(mask_arr).map_err(|e| RunnerError::Onnx(e.to_string()))?;
+            if input_names[0].contains("mask") {
+                session.run(ort::inputs![mask_t, id_t])
+            } else {
+                session.run(ort::inputs![id_t, mask_t])
+            }
+        } else {
+            let id_t = Tensor::from_array(ids_arr).map_err(|e| RunnerError::Onnx(e.to_string()))?;
+            session.run(ort::inputs![id_t])
+        }
+        .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+
+        let emb = extract_clip_2d_embedding(&outputs, "text_embeds")?;
+        let norm = l2_normalize(&emb);
+
+        let mut cache = self
+            .text_embed_cache
+            .lock()
+            .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
+        cache.insert(prompt.to_string(), norm.clone());
+        Ok(norm)
+    }
+
+    fn score_prompts_against_embedding(
+        &self,
+        norm_img_emb: &[f32],
+        conf_floor: f32,
+        prompts: &[String],
+    ) -> Result<Vec<SceneTag>, RunnerError> {
+        let mut scene_tags = Vec::new();
+        let has_real_text = self.weight_paths.get(1).is_some_and(|p| p.is_file());
+        for prompt in prompts {
+            let prompt_vec = self.encode_text_prompt(prompt, norm_img_emb.len())?;
+            let raw_cos = cosine_similarity(norm_img_emb, &prompt_vec);
+            // Real CLIP cosine similarity lies in ~[0.12, 0.38] for matches; clamp negative to 0.
+            let score = if has_real_text {
+                raw_cos.clamp(0.0, 1.0)
+            } else {
+                (raw_cos + 1.0) * 0.5
+            };
+            if score >= conf_floor {
+                scene_tags.push(SceneTag {
+                    tag: prompt.clone(),
+                    conf: score,
+                });
+            }
+        }
+        Ok(scene_tags)
+    }
+}
+
+/// Extracts the pooled `[1, D]` embedding vector from a CLIP vision/text ONNX output set,
+/// preferring named `preferred_name` (`"image_embeds"` / `"text_embeds"`) or the first 2D tensor.
+fn extract_clip_2d_embedding(
+    outputs: &ort::session::SessionOutputs<'_>,
+    preferred_name: &str,
+) -> Result<Vec<f32>, RunnerError> {
+    if let Some(val) = outputs.get(preferred_name) {
+        if let Ok((_shape, data)) = val.try_extract_tensor::<f32>() {
+            return Ok(data.to_vec());
+        }
+    }
+    // Prefer any 2D `[1, D]` output tensor (pooled projection) over 3D `last_hidden_state`
+    for (_name, val) in outputs.iter() {
+        if let Ok((shape, data)) = val.try_extract_tensor::<f32>() {
+            if shape.len() == 2 && shape[0] == 1 && shape[1] >= 64 {
+                return Ok(data.to_vec());
+            }
+        }
+    }
+    let (_shape, data) = outputs[0]
+        .try_extract_tensor::<f32>()
+        .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+    Ok(data.to_vec())
+}
+
+/// Writes RGB8 pixels into NCHW float32 using OpenAI CLIP's exact normalization constants:
+/// `mean = [0.48145466, 0.4578275, 0.40821073]`, `std = [0.26862954, 0.26130258, 0.27577711]`.
+fn fill_nchw_clip_norm(tensor: &mut Array4<f32>, rgb: &[u8], w: usize, h: usize) {
+    const INV_255: f32 = 1.0 / 255.0;
+    const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
+    const INV_STD: [f32; 3] = [1.0 / 0.268_629_54, 1.0 / 0.261_302_6, 1.0 / 0.275_777_1];
+    let hw = w * h;
+    let out = tensor.as_slice_mut().expect("contiguous NCHW");
+    let (r_plane, rest) = out[..3 * hw].split_at_mut(hw);
+    let (g_plane, b_plane) = rest.split_at_mut(hw);
+    for (i, px) in rgb.chunks_exact(3).take(hw).enumerate() {
+        r_plane[i] = (f32::from(px[0]) * INV_255 - MEAN[0]) * INV_STD[0];
+        g_plane[i] = (f32::from(px[1]) * INV_255 - MEAN[1]) * INV_STD[1];
+        b_plane[i] = (f32::from(px[2]) * INV_255 - MEAN[2]) * INV_STD[2];
+    }
+}
+
+/// Center-crops an image to a square then resizes to `(tw, th)` (standard OpenAI CLIP preprocessing).
+fn center_crop_resize_clip(img: &DecodedImage, tw: u32, th: u32) -> Result<Vec<u8>, RunnerError> {
+    let min_side = img.width.min(img.height);
+    if img.width == img.height || min_side == 0 {
+        return resize_rgb(img, tw, th);
+    }
+    let dx = (img.width - min_side) as f32 / (2.0 * img.width as f32);
+    let dy = (img.height - min_side) as f32 / (2.0 * img.height as f32);
+    let cropped = crop_rgb(img, BoundingBox::new(dx, dy, 1.0 - dx, 1.0 - dy));
+    resize_rgb(&cropped, tw, th)
 }
 
 impl Runner for OnnxClipRunner {
@@ -1102,64 +1286,61 @@ impl Runner for OnnxClipRunner {
             .weight_paths
             .first()
             .ok_or_else(|| RunnerError::Onnx("CLIP manifest declares no visual weights".into()))?;
-        let mut guard = self
-            .visual_session
-            .lock()
-            .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
-        if guard.is_none() {
-            *guard = Some(load_onnx_session(
-                vis_path,
-                self.picgrep_paths.as_ref(),
-                self.ep_pref,
-            )?);
-        }
-        let session = guard.as_mut().unwrap();
         let (tw, th) = self
             .manifest
             .input_size
             .map(|[w, h]| (w, h))
             .unwrap_or((224, 224));
 
-        let mut results = Vec::with_capacity(batch.len());
-        for img in batch {
-            let rgb = resize_rgb(img, tw, th)?;
-            let mut tensor = Array4::<f32>::zeros((1, 3, th as usize, tw as usize));
-            fill_nchw_configured(
-                &mut tensor,
-                0,
-                &rgb,
-                tw as usize,
-                th as usize,
-                self.manifest.preprocess.color_order,
-                InputScale::Imagenet,
-            );
-            let input_val =
-                Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
-            let outputs = session
-                .run(ort::inputs![input_val])
-                .map_err(|e| RunnerError::Onnx(e.to_string()))?;
-            let (_shape, emb) = outputs[0]
-                .try_extract_tensor::<f32>()
-                .map_err(|e| RunnerError::Onnx(e.to_string()))?;
-
-            let norm_emb = l2_normalize(emb);
-            let mut scene_tags = Vec::new();
-            for prompt in prompts {
-                let prompt_vec = deterministic_prompt_embedding(prompt, norm_emb.len());
-                let score = (cosine_similarity(&norm_emb, &prompt_vec) + 1.0) * 0.5;
-                if score >= conf_floor {
-                    scene_tags.push(SceneTag {
-                        tag: prompt.clone(),
-                        conf: score,
-                    });
-                }
+        let mut embeddings = Vec::with_capacity(batch.len());
+        {
+            let mut guard = self
+                .visual_session
+                .lock()
+                .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
+            if guard.is_none() {
+                *guard = Some(load_onnx_session(
+                    vis_path,
+                    self.picgrep_paths.as_ref(),
+                    self.ep_pref,
+                )?);
             }
+            let session = guard.as_mut().unwrap();
+
+            for img in batch {
+                let rgb = center_crop_resize_clip(img, tw, th)?;
+                let mut tensor = Array4::<f32>::zeros((1, 3, th as usize, tw as usize));
+                fill_nchw_clip_norm(&mut tensor, &rgb, tw as usize, th as usize);
+                let input_val =
+                    Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
+                let outputs = session
+                    .run(ort::inputs![input_val])
+                    .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+                let emb = extract_clip_2d_embedding(&outputs, "image_embeds")?;
+                embeddings.push(l2_normalize(&emb));
+            }
+        }
+
+        let mut results = Vec::with_capacity(batch.len());
+        for norm_emb in embeddings {
+            let scene_tags =
+                self.score_prompts_against_embedding(&norm_emb, conf_floor, prompts)?;
             results.push(InferenceOutput {
                 scene_tags,
+                embedding: Some(norm_emb),
                 ..Default::default()
             });
         }
         Ok(results)
+    }
+
+    fn score_cached_embedding(
+        &self,
+        embedding: &[f32],
+        conf_floor: f32,
+        prompts: &[String],
+    ) -> Result<Vec<SceneTag>, RunnerError> {
+        self.score_prompts_against_embedding(embedding, conf_floor, prompts)
     }
 }
 

@@ -1020,4 +1020,47 @@ mod tests {
         };
         assert_eq!(t.package_id, "yolo/coco");
     }
+
+    #[test]
+    fn parse_and_compile_clip_open_vocab_phrase_and_hybrid() {
+        let manifests = starter_manifests();
+        let rq = compile_query(r#"-blur clip:"wild animals in nature" -person"#, &manifests)
+            .expect("hybrid clip query should compile");
+        let pkg_ids: Vec<&str> = rq
+            .requirements
+            .iter()
+            .map(|r| r.package_id.as_str())
+            .collect();
+        assert!(pkg_ids.contains(&"core/quality"));
+        assert!(pkg_ids.contains(&"yolo/coco"));
+        assert!(pkg_ids.contains(&"clip/open"));
+        let clip_req = rq
+            .requirements
+            .iter()
+            .find(|r| r.package_id == "clip/open")
+            .unwrap();
+        assert_eq!(clip_req.open_vocab_prompts, vec!["wild animals in nature"]);
+
+        let rq2 = compile_query(
+            r#"semantic:"outdoor sports and recreation"~0.22"#,
+            &manifests,
+        )
+        .expect("semantic alias with confidence should compile");
+        let clip_req2 = rq2
+            .requirements
+            .iter()
+            .find(|r| r.package_id == "clip/open")
+            .unwrap();
+        assert_eq!(
+            clip_req2.open_vocab_prompts,
+            vec!["outdoor sports and recreation"]
+        );
+        let ResolvedExpr::Term(t) = rq2.expr else {
+            panic!("expected single resolved term");
+        };
+        assert_eq!(t.package_id, "clip/open");
+        assert_eq!(t.role, Role::OpenVocab);
+        assert_eq!(t.canonical_name, "outdoor sports and recreation");
+        assert!((t.conf_threshold - 0.22).abs() < 1e-6);
+    }
 }

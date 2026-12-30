@@ -20,7 +20,7 @@
       <a href="index.html" class="brand">
         <img src="assets/logo-icon.png" alt="picgrep logo" class="brand-logo" />
         <span>picgrep</span>
-        <span class="brand-ver">v0.2.0 · MIT</span>
+        <span class="brand-ver">v0.2.1 · MIT</span>
       </a>
       <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
@@ -56,7 +56,7 @@
         <div class="grid-4" style="margin-bottom:24px">
           <div class="stat-card">
             <div class="stat-val" style="color:var(--green)">1.000 F1</div>
-            <div class="stat-label">Spatial @top · OCR Regex · Near-Dup</div>
+            <div class="stat-label">Spatial @top · OCR · Near-Dup · CLIP</div>
           </div>
           <div class="stat-card">
             <div class="stat-val" style="color:var(--accent)">7.2&times;</div>
@@ -86,7 +86,7 @@
         <div data-bench-pane="h2h">
           <div class="showcase-card" style="margin-bottom:20px">
             <div class="sheet-preview">
-              <img src="assets/head_to_head.svg" alt="VisionGrep-Bench v1.0 Head-to-Head: picgrep v0.2.0 vs rclip v5.1.6 vs czkawka 12.0.2" />
+              <img src="assets/head_to_head.svg" alt="VisionGrep-Bench v1.0 Head-to-Head: picgrep v0.2.1 vs rclip v5.1.6 vs czkawka 12.0.2" />
             </div>
           </div>
 
@@ -95,7 +95,7 @@
               <thead>
                 <tr>
                   <th>Task (VisionGrep-Bench v1.0)</th>
-                  <th><code>picgrep v0.2.0</code></th>
+                  <th><code>picgrep v0.2.1</code></th>
                   <th><code>rclip v5.1.6</code> (Oracle-K)</th>
                   <th><code>czkawka 12.0.2</code></th>
                   <th>Winner &amp; Takeaway</th>
@@ -144,12 +144,19 @@
                   <td>0.800 F1 (P 1.00, 4/6)<br><code>136.5 ms</code> &middot; <code>45 MB</code></td>
                   <td><strong>picgrep --similar</strong> (21&times; faster &amp; 14&times; less RAM than rclip)</td>
                 </tr>
-                <tr style="background:rgba(167,139,250,0.08)">
-                  <td><strong>T7 &middot; Open-Ended Concept</strong><br><code>"wild animals in nature"</code> (11/128)</td>
-                  <td>Closed-vocab*<br>(explicit class list = <code>1.000</code>)</td>
-                  <td><strong style="color:var(--purple)">0.909 F1</strong> (10/11, 1 phrase!)<br><code>240.4 ms</code> (<code>-n</code>)</td>
+                <tr style="background:rgba(52,211,153,0.06)">
+                  <td><strong>T7a &middot; Open Concept (Wildlife)</strong><br><code>clip:"wild animals in nature"</code> (11/128)</td>
+                  <td><strong style="color:var(--green)">1.000 F1</strong> (11/11)<br><code>3.09 s</code> cold (<code>259 MB</code>) &middot; <code>499 ms</code> warm</td>
+                  <td>0.909 F1 (10/11)<br><code>5.47 s</code> cold (<code>648 MB</code>) &middot; <code>240 ms</code> (<code>-n</code>)</td>
                   <td>N/A</td>
-                  <td><strong>rclip WINS!</strong> Free-form natural language without listing classes</td>
+                  <td><strong>picgrep (clip/open)</strong> — 100% F1, 1.8&times; faster cold, 2.5&times; less RAM (<code>rclip -n</code> 2&times; faster warm)</td>
+                </tr>
+                <tr style="background:rgba(52,211,153,0.06)">
+                  <td><strong>T7b &middot; Unseen Prompt (Warm Cache)</strong><br><code>clip:"outdoor sports and recreation"</code> (19/128)</td>
+                  <td><strong style="color:var(--green)">0.526 F1</strong> (10/19)<br><code>508 ms</code> (<code>136 MB</code>, <strong>0 vision calls</strong>)</td>
+                  <td>0.474 F1 (9/19)<br><code>244 ms</code> (<code>-n</code>)</td>
+                  <td>N/A</td>
+                  <td><strong>picgrep (clip/open)</strong> — +11% F1, 100% vision cache hit + hybrid <code>-blur -person</code></td>
                 </tr>
                 <tr>
                   <td><strong>1,000 Unique JPEGs (Scale)</strong><br>Cold / Warm / Peak RAM</td>
@@ -161,7 +168,7 @@
               </tbody>
             </table>
           </div>
-          <p style="font-size:0.82rem;color:var(--text-dim)">Fairness note: <code>rclip</code> was evaluated with Oracle-K (<code>-t |GT|</code>) after pre-warming its model download. Cold 128-image indexing is faster on <code>rclip</code> (<code>2.50 s</code> @ 224px ViT-B/32) than <code>picgrep</code> YOLOX-S (<code>10.09 s</code> @ 640px; <code>~2.2 s</code> with <code>yolo/coco-nano</code>), while <code>picgrep</code> uses 3.5&times; less RAM and runs 4.5&times;–7.2&times; faster on warm queries.</p>
+          <p style="font-size:0.82rem;color:var(--text-dim)">Fairness note: Ranked queries were evaluated with Oracle-K (<code>--top |GT|</code> / <code>-t |GT|</code>) after pre-warming model downloads. On T7 open-vocabulary CLIP, <code>picgrep (clip/open)</code> runs 1.77&times; faster cold (<code>3.09 s</code> vs <code>5.47 s</code>) with 2.5&times;–4.7&times; less RAM (<code>136–259 MB</code> vs <code>648 MB</code>) and supports hybrid <code>-blur clip:"..." -person</code>, while <code>rclip -n</code> runs ~2&times; faster warm text queries (<code>240 ms</code> vs <code>499 ms</code>) via memory-mapped text weights.</p>
         </div>
 
         <!-- PANE E: All 12 Tools Pros & Cons -->
@@ -180,10 +187,10 @@
               <tbody>
                 <tr style="background:rgba(56,189,248,0.06)">
                   <td><strong><code>picgrep</code></strong></td>
-                  <td>Structured Vision Grep (Rust)</td>
-                  <td>Exact counts, spatial boxes, strict <code>-dog</code>, OCR regex, 22 zero-code ONNX packs, 3-valued funnel, <code>--similar</code>, <code>-p</code> preview, RAW/HEIC, MCP + vLLM, 15 MB warm RAM</td>
-                  <td>Needs <code>clip/open</code> or <code>vLLM</code> for abstract natural-language vibes; 640px YOLO cold pass slower than 224px CLIP</td>
-                  <td>ML datasets, QA/Playwright CI, e-commerce/CCTV audits, AI Agent pre-filtering</td>
+                  <td>Structured + Open-Vocab Vision Grep (Rust)</td>
+                  <td>Exact counts, spatial boxes, strict <code>-dog</code>, OCR regex, real CLIP ViT-B/32 (<code>clip:"..."</code>) + hybrid CLIP+YOLO, 22 zero-code ONNX packs, 3-valued funnel, <code>--similar</code>, <code>-p</code> preview, RAW/HEIC, MCP + vLLM, 15 MB structured warm RAM</td>
+                  <td>Warm CLIP text encoder load (~499 ms) slower than <code>rclip -n</code> (~240 ms); 640px YOLOX-S cold pass slower than 224px CLIP</td>
+                  <td>ML datasets, QA/Playwright CI, e-commerce/CCTV audits, hybrid semantic+structured search, AI Agent MCP</td>
                 </tr>
                 <tr>
                   <td><strong><code>rclip</code></strong></td>

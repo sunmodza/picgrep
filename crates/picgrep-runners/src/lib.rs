@@ -1,6 +1,7 @@
 //! Tier-1 built-in heuristic & ONNX Runtime runners plus Tier-2 isolated JSON-RPC plugin runner.
 
 pub mod builtin;
+pub mod clip_bpe;
 pub mod decode;
 pub mod error;
 pub mod onnx;
@@ -9,6 +10,7 @@ pub mod plugin;
 use std::sync::Arc;
 
 pub use builtin::{ColorRunner, QualityRunner};
+pub use clip_bpe::ClipBpeTokenizer;
 pub use decode::{
     compute_visual_embedding, crop_rgb, decode_image_bytes, decode_image_bytes_with_limit,
     decode_image_file, decode_image_file_with_limit, extract_largest_embedded_jpeg,
@@ -60,6 +62,17 @@ pub trait Runner: Send + Sync {
         _conf_floor: f32,
     ) -> Result<(), RunnerError> {
         Ok(())
+    }
+
+    /// Optional hook for `Role::OpenVocab` (CLIP) runners to score arbitrary text prompts against
+    /// a cached image embedding in SQLite WAL with zero vision inference.
+    fn score_cached_embedding(
+        &self,
+        _embedding: &[f32],
+        _conf_floor: f32,
+        _prompts: &[String],
+    ) -> Result<Vec<picgrep_core::SceneTag>, RunnerError> {
+        Ok(Vec::new())
     }
 }
 

@@ -38,11 +38,18 @@ pub struct InferenceOutput {
     pub scene_tags: Vec<SceneTag>,
     #[serde(default)]
     pub ocr_spans: Vec<OcrSpan>,
+    /// Optional L2-normalized image embedding (e.g. 512-dim CLIP vector) persisted in SQLite WAL
+    /// so subsequent open-vocabulary text queries re-score cached images with zero vision inference.
+    #[serde(default)]
+    pub embedding: Option<Vec<f32>>,
 }
 
 impl InferenceOutput {
     pub fn is_empty(&self) -> bool {
-        self.detections.is_empty() && self.scene_tags.is_empty() && self.ocr_spans.is_empty()
+        self.detections.is_empty()
+            && self.scene_tags.is_empty()
+            && self.ocr_spans.is_empty()
+            && self.embedding.is_none()
     }
 }
 
@@ -68,6 +75,7 @@ mod tests {
                 bbox: BoundingBox::new(0.05, 0.05, 0.4, 0.12),
                 conf: 0.95,
             }],
+            embedding: None,
         };
 
         let json = serde_json::to_string(&out).unwrap();

@@ -25,6 +25,11 @@ picgrep -r --limit 16 --contact-sheet candidates.jpg "<query>" ./images
 # 5. Visual similarity search (standalone OR combined with exact DSL filters!)
 picgrep -r --similar ./reference.jpg --top 10 ./images
 picgrep -r --similar ./reference.jpg --top 10 "-blur -dark bottle" ./catalog
+
+# 6. Open-vocabulary CLIP natural-language search (with cached 512-dim SQLite vectors + hybrid YOLO filters!)
+picgrep install clip/open
+picgrep -r --top 10 'clip:"wild animals in nature"' ./images
+picgrep -r --top 10 '-blur clip:"wild animals in nature" -person' ./images
 ```
 
 ## Scene Query DSL Quick Reference
@@ -37,6 +42,7 @@ picgrep -r --similar ./reference.jpg --top 10 "-blur -dark bottle" ./catalog
   - In `A rel B @anchor`, `@anchor` binds to `B` unless parenthesized.
 - **Attributes & Whole-Image Tags**: `red mug`, `-blur`, `-dark`, `landscape`, `portrait`, `hd`
 - **OCR**: `text:"Error 500"`, `text:/INV-\d+/`, `text:"Total" @bottom-right`
+- **Open-Vocab CLIP** (requires `clip/open`): `clip:"wild animals in nature"`, `semantic:"moody sunset"~0.24`; add `--top N` to rank matches by cosine similarity (cached 512-dim embeddings reuse across unseen prompts with zero vision re-inference)
 - **Namespace & Confidence**: `yolo:orange` (resolve class collisions), `person~0.75` (custom threshold; cached down to `0.15` so retuning hits 100% cache)
 
 ## Error Recovery Rules (Exit Code 2)

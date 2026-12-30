@@ -477,9 +477,22 @@ impl<'a> ScopeChecker<'a> {
             let matches_namespace = self
                 .manifests
                 .iter()
-                .any(|m| m.namespace() == prefix || m.id == *prefix);
+                .any(|m| m.namespace() == prefix || m.id == *prefix)
+                || (prefix == "semantic"
+                    && self.manifests.iter().any(|m| m.role == Role::OpenVocab));
             if matches_namespace {
                 explicit_namespace = Some(prefix.as_str());
+            } else if prefix == "clip" || prefix == "semantic" {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "E105",
+                        format!("open-vocabulary query `{prefix}:\"{}\"` requires `clip/open`, which is not installed", term.name),
+                        term.span,
+                        "no installed package has role `open_vocab`",
+                    )
+                    .with_help("install CLIP open-vocabulary support: `picgrep install clip/open`"),
+                );
+                return None;
             } else {
                 // Check if prefix is an enricher/attribute tag (e.g. `smiling:person` or `red:mug`).
                 let matches_attr = self.manifests.iter().any(|m| {
@@ -573,18 +586,26 @@ impl<'a> ScopeChecker<'a> {
             }
             (m, canonical, false)
         } else if let Some(ns) = explicit_namespace {
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "E105",
-                    format!("package namespace `{ns}` does not declare `{}`", term.name),
-                    term.span,
-                    "class/tag not found in specified namespace",
-                )
-                .with_help(format!(
-                    "run `picgrep vocab` to inspect terms provided by `{ns}`"
-                )),
-            );
-            return None;
+            if let Some(ov) = self
+                .manifests
+                .iter()
+                .find(|m| m.role == Role::OpenVocab && (m.namespace() == ns || ns == "semantic"))
+            {
+                (ov, term.name.clone(), true)
+            } else {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "E105",
+                        format!("package namespace `{ns}` does not declare `{}`", term.name),
+                        term.span,
+                        "class/tag not found in specified namespace",
+                    )
+                    .with_help(format!(
+                        "run `picgrep vocab` to inspect terms provided by `{ns}`"
+                    )),
+                );
+                return None;
+            }
         } else {
             // Try fallback to an installed `open_vocab` package (e.g., `clip/open`).
             if let Some(ov) = self.manifests.iter().find(|m| m.role == Role::OpenVocab) {

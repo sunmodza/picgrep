@@ -479,6 +479,16 @@ impl<'a> Parser<'a> {
                     };
                     (Some(first_name), second_name, second.span)
                 }
+                TokenKind::StringLit(_)
+                    if !self.peek().preceded_by_ws
+                        && (first_name == "clip" || first_name == "semantic") =>
+                {
+                    let second = self.advance();
+                    let TokenKind::StringLit(phrase) = second.kind else {
+                        unreachable!()
+                    };
+                    (Some(first_name), phrase, second.span)
+                }
                 _ => {
                     return Err(self.err(
                             Diagnostic::new(

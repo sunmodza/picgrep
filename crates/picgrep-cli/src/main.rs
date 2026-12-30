@@ -1024,7 +1024,13 @@ fn run_query_with_similarity(
         SearchInput::Paths(cli.paths.clone())
     };
 
-    let ranking_mode = similarity_ref.is_some();
+    let has_open_vocab_stage = engine
+        .plan_query(query)
+        .map(|(_r, p)| p.stages.iter().any(|s| !s.open_vocab_prompts.is_empty()))
+        .unwrap_or(false);
+    let open_vocab_rank_mode =
+        similarity_ref.is_none() && cli.top.is_some() && has_open_vocab_stage;
+    let ranking_mode = similarity_ref.is_some() || open_vocab_rank_mode;
     let effective_limit = if ranking_mode {
         None
     } else {
@@ -1039,6 +1045,7 @@ fn run_query_with_similarity(
         exclude_patterns: cli.exclude.clone(),
         max_megapixels: max_mp,
         similarity_ref,
+        open_vocab_rank_mode,
         ..Default::default()
     };
 
