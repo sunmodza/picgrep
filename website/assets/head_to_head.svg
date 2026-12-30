@@ -1,0 +1,194 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 540" width="1120" height="540" role="img" aria-label="VisionGrep-Bench v1.0 Head-to-Head Evaluation: picgrep v0.2.0 vs rclip v5.1.6 vs czkawka 12.0.2">
+  <defs>
+    <linearGradient id="hBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#0d1424"/>
+    </linearGradient>
+    <linearGradient id="pgBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="rcBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="czBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#fb923c"/>
+    </linearGradient>
+  </defs>
+
+  <style>
+    .title { font: 700 20px system-ui, -apple-system, Segoe UI, Roboto, sans-serif; fill: #f1f5f9; }
+    .sub { font: 400 12px system-ui, -apple-system, Segoe UI, Roboto, sans-serif; fill: #94a3b8; }
+    .ptitle { font: 700 14px system-ui, -apple-system, Segoe UI, Roboto, sans-serif; fill: #e2e8f0; }
+    .lbl { font: 600 12px system-ui, -apple-system, Segoe UI, Roboto, sans-serif; fill: #cbd5e1; }
+    .mono { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #94a3b8; }
+    .val { font: 700 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #f8fafc; }
+    .v-pg { font: 700 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #34d399; }
+    .v-rc { font: 700 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #c4b5fd; }
+    .v-cz { font: 700 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #fbbf24; }
+  </style>
+
+  <rect x="0" y="0" width="1120" height="540" rx="16" fill="url(#hBg)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="38" class="title">VisionGrep-Bench v1.0 — Head-to-Head Accuracy, Speed &amp; RAM</text>
+  <text x="28" y="58" class="sub">Real measured runs on Intel Core Ultra 7 270K Plus (CPU) · Official COCO128 GT + 720p UI + Decoy OCR + Near-Dupes · rclip given Oracle-K (-t |GT|)</text>
+
+  <!-- Legend -->
+  <g transform="translate(715, 25)">
+    <rect x="0" y="0" width="11" height="11" rx="2" fill="url(#pgBar)"/>
+    <text x="17" y="10" class="sub">picgrep v0.2.0</text>
+    <rect x="122" y="0" width="11" height="11" rx="2" fill="url(#rcBar)"/>
+    <text x="139" y="10" class="sub">rclip v5.1.6 (CLIP)</text>
+    <rect x="262" y="0" width="11" height="11" rx="2" fill="url(#czBar)"/>
+    <text x="279" y="10" class="sub">czkawka 12.0.2</text>
+  </g>
+
+  <!-- LEFT PANEL: Accuracy F1 Across T1-T7 -->
+  <rect x="24" y="76" width="584" height="440" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="42" y="104" class="ptitle">1. Ground-Truth Accuracy (F1-Score, Higher is Better)</text>
+  <text x="42" y="122" class="sub">T1–T6 test structured precision; T7 honestly tests free-form semantic concepts where CLIP shines</text>
+
+  <!-- T1 -->
+  <g transform="translate(42, 138)">
+    <text x="0" y="11" class="lbl">T1 · Exact Count</text>
+    <text x="108" y="11" class="mono">person{2} (10/128 COCO128)</text>
+    <rect x="148" y="18" width="227" height="11" rx="3" fill="url(#pgBar)"/>
+    <text x="0" y="28" class="mono">picgrep v0.2.0</text>
+    <text x="383" y="28" class="v-pg">0.667 F1 (+2.2x)</text>
+    <rect x="148" y="33" width="102" height="11" rx="3" fill="url(#rcBar)"/>
+    <text x="0" y="43" class="mono">rclip ("two people")</text>
+    <text x="258" y="43" class="v-rc">0.300 F1</text>
+  </g>
+
+  <!-- T2 -->
+  <g transform="translate(42, 192)">
+    <text x="0" y="11" class="lbl">T2 · Strict Negation</text>
+    <text x="128" y="11" class="mono">person -car -bus -truck (54/128)</text>
+    <rect x="148" y="18" width="322" height="11" rx="3" fill="url(#pgBar)"/>
+    <text x="0" y="28" class="mono">picgrep v0.2.0</text>
+    <text x="478" y="28" class="v-pg">0.946 F1</text>
+    <rect x="148" y="33" width="214" height="11" rx="3" fill="url(#rcBar)"/>
+    <text x="0" y="43" class="mono">rclip (person - ...)</text>
+    <text x="370" y="43" class="v-rc">0.630 F1</text>
+  </g>
+
+  <!-- T3 -->
+  <g transform="translate(42, 246)">
+    <text x="0" y="11" class="lbl">T3 · Spatial Anchor</text>
+    <text x="126" y="11" class="mono">-dark text:/Error 500/ @top (24/120)</text>
+    <rect x="148" y="18" width="340" height="11" rx="3" fill="url(#pgBar)"/>
+    <text x="0" y="28" class="mono">picgrep v0.2.0</text>
+    <text x="496" y="28" class="v-pg">1.000</text>
+    <rect x="148" y="33" width="170" height="11" rx="3" fill="url(#rcBar)"/>
+    <text x="0" y="43" class="mono">rclip (Oracle-K=24)</text>
+    <text x="326" y="43" class="v-rc">0.500 F1</text>
+  </g>
+
+  <!-- T4 -->
+  <g transform="translate(42, 300)">
+    <text x="0" y="11" class="lbl">T4 · OCR vs Decoy</text>
+    <text x="124" y="11" class="mono">INV-\d+ vs QUOTE-2026 (12/120)</text>
+    <rect x="148" y="18" width="340" height="11" rx="3" fill="url(#pgBar)"/>
+    <text x="0" y="28" class="mono">picgrep v0.2.0</text>
+    <text x="496" y="28" class="v-pg">1.000</text>
+    <rect x="148" y="33" width="142" height="11" rx="3" fill="url(#rcBar)"/>
+    <text x="0" y="43" class="mono">rclip (Oracle-K=12)</text>
+    <text x="298" y="43" class="v-rc">0.417 F1</text>
+  </g>
+
+  <!-- T5 -->
+  <g transform="translate(42, 354)">
+    <text x="0" y="11" class="lbl">T5 · Composite QA</text>
+    <text x="122" y="11" class="mono">-blur -dark (bottle|cup) SALE-2026</text>
+    <rect x="148" y="18" width="309" height="11" rx="3" fill="url(#pgBar)"/>
+    <text x="0" y="28" class="mono">picgrep v0.2.0</text>
+    <text x="465" y="28" class="v-pg">0.909 F1</text>
+    <rect x="148" y="33" width="241" height="11" rx="3" fill="url(#rcBar)"/>
+    <text x="0" y="43" class="mono">rclip (Oracle-K=24)</text>
+    <text x="397" y="43" class="v-rc">0.708 F1</text>
+  </g>
+
+  <!-- T6 -->
+  <g transform="translate(42, 408)">
+    <text x="0" y="11" class="lbl">T6 · Near-Dupes</text>
+    <text x="114" y="11" class="mono">re-JPEG, crop, bright, watermark (6/65)</text>
+    <rect x="148" y="16" width="340" height="9" rx="3" fill="url(#pgBar)"/>
+    <text x="0" y="24" class="mono">picgrep --similar</text>
+    <text x="496" y="24" class="v-pg">1.000</text>
+    <rect x="148" y="28" width="283" height="9" rx="3" fill="url(#rcBar)"/>
+    <text x="0" y="36" class="mono">rclip ./img_000.jpg</text>
+    <text x="439" y="36" class="v-rc">0.833</text>
+    <rect x="148" y="40" width="272" height="9" rx="3" fill="url(#czBar)"/>
+    <text x="0" y="48" class="mono">czkawka pHash</text>
+    <text x="428" y="48" class="v-cz">0.800 (P=1.0)</text>
+  </g>
+
+  <!-- T7 Honest CLIP win -->
+  <g transform="translate(42, 464)">
+    <text x="0" y="11" class="lbl">T7 · Open Concept</text>
+    <text x="122" y="11" class="mono">"wild animals in nature" (11/128)</text>
+    <rect x="148" y="18" width="309" height="11" rx="3" fill="url(#rcBar)"/>
+    <text x="0" y="28" class="mono">rclip (1 phrase)</text>
+    <text x="465" y="28" class="v-rc">0.909 (Wins!)</text>
+    <text x="0" y="43" class="mono">picgrep (YOLO-only)</text>
+    <text x="148" y="43" class="sub">Needs class list (1.000) or clip/open / vLLM</text>
+  </g>
+
+  <!-- RIGHT TOP PANEL: Warm Query Latency -->
+  <rect x="624" y="76" width="472" height="212" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="642" y="104" class="ptitle">2. Warm Query Latency (Lower is Better)</text>
+  <text x="642" y="122" class="sub">picgrep evaluates Rust AST over SQLite WAL; rclip runs CLIP text encoder</text>
+
+  <g transform="translate(642, 140)">
+    <text x="0" y="12" class="mono">picgrep (T1 · 128 imgs)</text>
+    <rect x="172" y="2" width="32" height="12" rx="3" fill="url(#pgBar)"/>
+    <text x="212" y="12" class="v-pg">34.1 ms (7.2x faster)</text>
+
+    <text x="0" y="38" class="mono">picgrep (T4 · 120 OCR)</text>
+    <rect x="172" y="28" width="51" height="12" rx="3" fill="url(#pgBar)"/>
+    <text x="231" y="38" class="v-pg">54.4 ms (4.5x faster)</text>
+
+    <text x="0" y="64" class="mono">picgrep (1,000 imgs)</text>
+    <rect x="172" y="54" width="69" height="12" rx="3" fill="url(#pgBar)"/>
+    <text x="249" y="64" class="v-pg">73.3 ms (3.3x faster)</text>
+
+    <text x="0" y="90" class="mono">rclip -n (128 imgs)</text>
+    <rect x="172" y="80" width="230" height="12" rx="3" fill="url(#rcBar)"/>
+    <text x="410" y="90" class="v-rc">244.6 ms</text>
+
+    <text x="0" y="116" class="mono">rclip -n (1,000 imgs)</text>
+    <rect x="172" y="106" width="229" height="12" rx="3" fill="url(#rcBar)"/>
+    <text x="409" y="116" class="v-rc">243.8 ms</text>
+  </g>
+
+  <!-- RIGHT BOTTOM PANEL: Peak Memory & Cold 1K Speed -->
+  <rect x="624" y="304" width="472" height="212" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="642" y="332" class="ptitle">3. Peak RAM &amp; 1,000-Image Cold Throughput</text>
+  <text x="642" y="350" class="sub">Bounded Rust channels keep picgrep RAM 3.5x–12x lower than CLIP</text>
+
+  <g transform="translate(642, 370)">
+    <text x="0" y="11" class="mono">picgrep warm (1K)</text>
+    <rect x="152" y="1" width="10" height="12" rx="3" fill="url(#pgBar)"/>
+    <text x="170" y="11" class="v-pg">15.4 MB RAM · 73 ms</text>
+
+    <text x="0" y="37" class="mono">picgrep cold (1K)</text>
+    <rect x="152" y="27" width="28" height="12" rx="3" fill="url(#pgBar)"/>
+    <text x="188" y="37" class="v-pg">49.4 MB · 336 ms (2,979/s)</text>
+
+    <text x="0" y="63" class="mono">czkawka cold (1K)</text>
+    <rect x="152" y="53" width="29" height="12" rx="3" fill="url(#czBar)"/>
+    <text x="189" y="63" class="v-cz">51.2 MB · 367 ms (2,727/s)</text>
+
+    <text x="0" y="89" class="mono">picgrep YOLOX-S</text>
+    <rect x="152" y="79" width="76" height="12" rx="3" fill="url(#pgBar)"/>
+    <text x="236" y="89" class="val">137.7 MB (128 COCO128)</text>
+
+    <text x="0" y="115" class="mono">rclip CLIP (1K)</text>
+    <rect x="152" y="105" width="270" height="12" rx="3" fill="url(#rcBar)"/>
+    <text x="428" y="115" class="v-rc">489.5 MB</text>
+  </g>
+</svg>

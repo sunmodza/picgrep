@@ -87,9 +87,28 @@ picgrep -r -0 "cat{2} on sofa" ./photos | xargs -0 -n 1 echo
 
 ---
 
-## Real Benchmarks
+## Real Benchmarks & Head-to-Head (`VisionGrep-Bench v1.0`)
 
-Measured on **Intel Core Ultra 7 270K Plus** (Windows `onnxruntime.dll` v1.17 **CPU-only EP**, `picgrep v0.1.0 --release`) using **real pretrained weights** (`Megvii YOLOX-Nano / Tiny / S`, `RapidOCR PP-OCRv4`) on official **COCO128** photos & 720p UI screenshots. Explore all 6 interactive suites on **[sunmodza.github.io/picgrep/benchmarks.html](https://sunmodza.github.io/picgrep/benchmarks.html)** or read **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
+Measured on **Intel Core Ultra 7 270K Plus** (CPU-only, `picgrep v0.2.0 --release`, `rclip v5.1.6`, `czkawka 12.0.2`) using **official COCO128 ground-truth labels**, 720p UI screenshots, decoy-banner OCR sets, and controlled near-duplicates. Explore interactively at **[sunmodza.github.io/picgrep/benchmarks.html](https://sunmodza.github.io/picgrep/benchmarks.html)** or read **[docs/COMPARISON.md](docs/COMPARISON.md)** & **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
+
+<p align="center">
+  <img src="docs/assets/head_to_head.svg" alt="VisionGrep-Bench v1.0 Head-to-Head: picgrep v0.2.0 vs rclip v5.1.6 vs czkawka 12.0.2" width="920" />
+</p>
+
+### Head-to-Head Accuracy (F1) & Speed (`rclip` given Oracle-K `-t |GT|`)
+
+| Task | `picgrep v0.2.0` | `rclip v5.1.6` (Oracle-K) | `czkawka 12.0.2` | Takeaway |
+|------|------------------|---------------------------|------------------|----------|
+| **T1 · Exact Counting** (`person{2}`, COCO128) | **F1 `0.667`** · **`34 ms`** warm | F1 `0.300` · `245 ms` (`-n`) | N/A | **`picgrep` (+2.2× F1, 7.2× faster warm)** |
+| **T2 · Strict Negation** (`person -car -bus -truck`) | **F1 `0.946`** · **`57 ms`** warm | F1 `0.630` · `267 ms` (`-n`) | N/A | **`picgrep` (+50% F1, 4.7× faster warm)** |
+| **T3 · Spatial Anchor + OCR** (`-dark text:/Error 500/ @top`) | **F1 `1.000`** · **`54 ms`** warm | F1 `0.500` · `244 ms` (`-n`) | N/A | **`picgrep` (100% exact vs `@bottom` decoys)** |
+| **T4 · OCR Regex vs Decoy** (`INV-\d+` vs `QUOTE-2026`) | **F1 `1.000`** · **`54 ms`** warm | F1 `0.417` · `243 ms` (`-n`) | N/A | **`picgrep` (+2.4× F1; CLIP can't distinguish text)** |
+| **T5 · Composite Funnel** (`-blur -dark (bottle\|cup) SALE-2026`) | **F1 `0.909`** (P `1.00`) · **`42 ms`** | F1 `0.708` · `260 ms` (`-n`) | N/A | **`picgrep` (+28% F1, 0 false positives)** |
+| **T6 · Image Similarity & Near-Dupes** (65 photos) | **F1 `1.000`** · **`55 ms`** (`29 MB`) | F1 `0.833` · `1,161 ms` (`414 MB`) | F1 `0.800` (P `1.00`) · `137 ms` | **`picgrep --similar` (21× faster, 14× less RAM)** |
+| **T7 · Open-Ended Concept** (`"wild animals in nature"`) | Closed-vocab* (needs `clip/open` / `vLLM`) | **F1 `0.909`** · `240 ms` | N/A | **`rclip` wins** on free-form semantic vibes |
+| **1,000 Unique JPEGs (Cold / Warm / RAM)** | **`336 ms`** / **`73 ms`** · **`15.4 MB`** | `14.41 s` / `244 ms` · `195–490 MB` | **`367 ms`** cold · `51.2 MB` | **`picgrep` 3.3× faster warm, 12× lower RAM** |
+
+> See **[docs/COMPARISON.md](docs/COMPARISON.md)** for the complete **12-tool Pros & Cons matrix** (`picgrep`, `rclip`, `visiongrep`, `mgrep`, `local-image-search`, `imgrep`, `visgrep`, `ocrs`, `czkawka`, `FiftyOne`, `Pixeltable`, `Immich`).
 
 <p align="center">
   <img src="docs/assets/benchmarks.svg" alt="picgrep Real Pretrained ONNX and 5,000-Image SQLite WAL Cache Benchmarks on COCO128" width="920" />

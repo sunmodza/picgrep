@@ -43,7 +43,10 @@
           <h1>Real Pretrained Benchmarks</h1>
           <p>Measured with <code>picgrep v0.1.0 --release</code> and real ONNX weights (Megvii YOLOX + RapidOCR PP-OCRv4) on official <strong>COCO128</strong> &amp; 720p UI PNGs — <strong>Intel Core Ultra 7 270K Plus</strong> (CPU-only ORT v1.17).</p>
         </div>
-        <a href="https://github.com/sunmodza/picgrep/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener" class="btn btn-sm">Full Report (Markdown) &rarr;</a>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <a href="https://github.com/sunmodza/picgrep/blob/main/docs/COMPARISON.md" target="_blank" rel="noopener" class="btn btn-primary btn-sm">Head-to-Head Report &rarr;</a>
+          <a href="https://github.com/sunmodza/picgrep/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener" class="btn btn-sm">Engine Benchmarks &rarr;</a>
+        </div>
       </div>
     </div>
 
@@ -52,34 +55,220 @@
       <div class="container">
         <div class="grid-4" style="margin-bottom:24px">
           <div class="stat-card">
-            <div class="stat-val" style="color:var(--accent)">11.36&times;</div>
+            <div class="stat-val" style="color:var(--green)">1.000 F1</div>
+            <div class="stat-label">Spatial @top · OCR Regex · Near-Dup</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-val" style="color:var(--accent)">7.2&times;</div>
+            <div class="stat-label">Faster Warm Query vs rclip -n</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-val">15.4 MB</div>
+            <div class="stat-label">Warm RAM (12&times; less than rclip)</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-val" style="color:var(--purple)">11.36&times;</div>
             <div class="stat-label">Cold CCTV Speedup (Funnel + Nano)</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-val" style="color:var(--green)">28,736/s</div>
-            <div class="stat-label">Warm Cache (5K imgs · 174 ms)</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-val">18.1 MB</div>
-            <div class="stat-label">Peak RAM at 5,000 Images</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-val" style="color:var(--purple)">9–11 ms</div>
-            <div class="stat-label">COCO128 Retune (0 ONNX Calls)</div>
           </div>
         </div>
 
         <!-- Clean Interactive Category Tabs -->
         <div class="tabs" style="margin-bottom:22px" id="bench-tabs">
-          <button class="tab active" type="button" data-bench-tab="scenarios">1. End-to-End Scenarios (5)</button>
-          <button class="tab" type="button" data-bench-tab="tiers">2. Pack Speed Tiers (6)</button>
-          <button class="tab" type="button" data-bench-tab="scaling">3. Cache Scaling &amp; RAM (5K)</button>
-          <button class="tab" type="button" data-bench-tab="modes">4. Retuning &amp; Output Modes</button>
-          <button class="tab" type="button" data-bench-tab="chart">Visual Summary Chart</button>
+          <button class="tab active" type="button" data-bench-tab="h2h">1. Head-to-Head vs rclip &amp; czkawka</button>
+          <button class="tab" type="button" data-bench-tab="ecosystem">2. All 12 Tools (Pros &amp; Cons)</button>
+          <button class="tab" type="button" data-bench-tab="scenarios">3. Funnel Scenarios (5)</button>
+          <button class="tab" type="button" data-bench-tab="tiers">4. Pack Speed Tiers (6)</button>
+          <button class="tab" type="button" data-bench-tab="scaling">5. Cache Scaling (5K)</button>
+          <button class="tab" type="button" data-bench-tab="modes">6. Retuning &amp; Modes</button>
+        </div>
+
+        <!-- PANE 0 (Default): Head-to-Head VisionGrep-Bench v1.0 -->
+        <div data-bench-pane="h2h">
+          <div class="showcase-card" style="margin-bottom:20px">
+            <div class="sheet-preview">
+              <img src="assets/head_to_head.svg" alt="VisionGrep-Bench v1.0 Head-to-Head: picgrep v0.2.0 vs rclip v5.1.6 vs czkawka 12.0.2" />
+            </div>
+          </div>
+
+          <div class="table-wrap" style="margin-bottom:18px">
+            <table>
+              <thead>
+                <tr>
+                  <th>Task (VisionGrep-Bench v1.0)</th>
+                  <th><code>picgrep v0.2.0</code></th>
+                  <th><code>rclip v5.1.6</code> (Oracle-K)</th>
+                  <th><code>czkawka 12.0.2</code></th>
+                  <th>Winner &amp; Takeaway</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>T1 &middot; Exact Counting</strong><br><code>person{2}</code> (10/128 COCO128)</td>
+                  <td><strong style="color:var(--green)">0.667 F1</strong> (P 0.75, R 0.60)<br><code>34.1 ms</code> warm</td>
+                  <td>0.300 F1 (3/10)<br><code>244.6 ms</code> (<code>-n</code>)</td>
+                  <td>N/A</td>
+                  <td><strong>picgrep (+2.2&times; F1, 7.2&times; warm)</strong> — CLIP cannot count exact objects</td>
+                </tr>
+                <tr>
+                  <td><strong>T2 &middot; Strict Negation</strong><br><code>person -car -bus -truck</code> (54/128)</td>
+                  <td><strong style="color:var(--green)">0.946 F1</strong> (P 0.93, R 0.96)<br><code>57.0 ms</code> warm</td>
+                  <td>0.630 F1 (34/54)<br><code>267.0 ms</code> (<code>-n</code>)</td>
+                  <td>N/A</td>
+                  <td><strong>picgrep (+50% F1, 4.7&times; warm)</strong> — CLIP subtraction drops recall</td>
+                </tr>
+                <tr>
+                  <td><strong>T3 &middot; Spatial Anchor + OCR</strong><br><code>-dark text:/Error 500/ @top</code></td>
+                  <td><strong style="color:var(--green)">1.000 F1</strong> (24/24)<br><code>53.6 ms</code> warm</td>
+                  <td>0.500 F1 (12/24)<br><code>244.1 ms</code> (<code>-n</code>)</td>
+                  <td>N/A</td>
+                  <td><strong>picgrep (100% exact)</strong> — CLIP mixes <code>@top</code> and <code>@bottom</code> banners</td>
+                </tr>
+                <tr>
+                  <td><strong>T4 &middot; OCR Regex vs Decoy</strong><br><code>INV-\d+</code> vs <code>QUOTE-2026</code></td>
+                  <td><strong style="color:var(--green)">1.000 F1</strong> (12/12)<br><code>54.4 ms</code> warm &middot; Nano <code>4.93 s</code></td>
+                  <td>0.417 F1 (5/12)<br><code>242.6 ms</code> (<code>-n</code>)</td>
+                  <td>N/A</td>
+                  <td><strong>picgrep (+2.4&times; F1)</strong> — CLIP sees text boxes but can't distinguish regex</td>
+                </tr>
+                <tr>
+                  <td><strong>T5 &middot; Composite QA Funnel</strong><br><code>-blur -dark (bottle|cup) SALE-2026</code></td>
+                  <td><strong style="color:var(--green)">0.909 F1</strong> (P 1.00, 20/24)<br><code>42.3 ms</code> warm</td>
+                  <td>0.708 F1 (17/24)<br><code>260.2 ms</code> (<code>-n</code>)</td>
+                  <td>N/A</td>
+                  <td><strong>picgrep (+28% F1, 0 false positives)</strong></td>
+                </tr>
+                <tr>
+                  <td><strong>T6 &middot; Image Similarity &amp; Near-Dupes</strong><br>re-JPEG, resize, crop, bright, watermark</td>
+                  <td><strong style="color:var(--green)">1.000 F1</strong> (6/6)<br><code>55.0 ms</code> cold &middot; <code>29.1 MB</code></td>
+                  <td>0.833 F1 (5/6)<br><code>1,161 ms</code> &middot; <code>414 MB</code></td>
+                  <td>0.800 F1 (P 1.00, 4/6)<br><code>136.5 ms</code> &middot; <code>45 MB</code></td>
+                  <td><strong>picgrep --similar</strong> (21&times; faster &amp; 14&times; less RAM than rclip)</td>
+                </tr>
+                <tr style="background:rgba(167,139,250,0.08)">
+                  <td><strong>T7 &middot; Open-Ended Concept</strong><br><code>"wild animals in nature"</code> (11/128)</td>
+                  <td>Closed-vocab*<br>(explicit class list = <code>1.000</code>)</td>
+                  <td><strong style="color:var(--purple)">0.909 F1</strong> (10/11, 1 phrase!)<br><code>240.4 ms</code> (<code>-n</code>)</td>
+                  <td>N/A</td>
+                  <td><strong>rclip WINS!</strong> Free-form natural language without listing classes</td>
+                </tr>
+                <tr>
+                  <td><strong>1,000 Unique JPEGs (Scale)</strong><br>Cold / Warm / Peak RAM</td>
+                  <td><strong style="color:var(--green)">336 ms / 73 ms</strong><br><code>49.4 MB</code> cold &middot; <code>15.4 MB</code> warm</td>
+                  <td>14.41 s / 244 ms<br><code>489.5 MB</code> cold &middot; <code>195 MB</code> warm</td>
+                  <td><strong>367 ms</strong> cold<br><code>51.2 MB</code> peak</td>
+                  <td><strong>picgrep</strong> (3.3&times; faster warm, 12&times; less RAM than rclip)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p style="font-size:0.82rem;color:var(--text-dim)">Fairness note: <code>rclip</code> was evaluated with Oracle-K (<code>-t |GT|</code>) after pre-warming its model download. Cold 128-image indexing is faster on <code>rclip</code> (<code>2.50 s</code> @ 224px ViT-B/32) than <code>picgrep</code> YOLOX-S (<code>10.09 s</code> @ 640px; <code>~2.2 s</code> with <code>yolo/coco-nano</code>), while <code>picgrep</code> uses 3.5&times; less RAM and runs 4.5&times;–7.2&times; faster on warm queries.</p>
+        </div>
+
+        <!-- PANE E: All 12 Tools Pros & Cons -->
+        <div data-bench-pane="ecosystem" style="display:none">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Tool</th>
+                  <th>Family</th>
+                  <th>Strengths (Pros)</th>
+                  <th>Limitations (Cons)</th>
+                  <th>Best Used For</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr style="background:rgba(56,189,248,0.06)">
+                  <td><strong><code>picgrep</code></strong></td>
+                  <td>Structured Vision Grep (Rust)</td>
+                  <td>Exact counts, spatial boxes, strict <code>-dog</code>, OCR regex, 22 zero-code ONNX packs, 3-valued funnel, <code>--similar</code>, <code>-p</code> preview, RAW/HEIC, MCP + vLLM, 15 MB warm RAM</td>
+                  <td>Needs <code>clip/open</code> or <code>vLLM</code> for abstract natural-language vibes; 640px YOLO cold pass slower than 224px CLIP</td>
+                  <td>ML datasets, QA/Playwright CI, e-commerce/CCTV audits, AI Agent pre-filtering</td>
+                </tr>
+                <tr>
+                  <td><strong><code>rclip</code></strong></td>
+                  <td>Semantic CLIP CLI (Rust)</td>
+                  <td>Best free-form natural language search, image+text vector math, Kitty Grid TUI, RAW/HEIC, brew/scoop/apt/MSI</td>
+                  <td>Cannot count exact objects (0.30 F1), weak negation, no spatial boxes, no OCR regex, ~244 ms / 195 MB warm floor, no custom <code>.onnx</code></td>
+                  <td>Personal photo libraries &amp; conceptual semantic search</td>
+                </tr>
+                <tr>
+                  <td><strong><code>visiongrep</code></strong></td>
+                  <td>Agent CLIP CLI (Rust)</td>
+                  <td>Lightweight CLIP CLI designed for Claude Code / Codex</td>
+                  <td>Same CLIP limits (no counts/spatial/OCR/packs); no Windows prebuilt release</td>
+                  <td>Quick semantic image search on macOS / Linux agents</td>
+                </tr>
+                <tr>
+                  <td><strong><code>mgrep</code></strong></td>
+                  <td>Multimodal Semantic Grep</td>
+                  <td>Single semantic index across code, text, PDFs, and images</td>
+                  <td>Semantic-only; no bounding boxes, counting, spatial relations, or custom ONNX</td>
+                  <td>Unified repo-wide semantic search</td>
+                </tr>
+                <tr>
+                  <td><strong><code>local-image-search</code></strong></td>
+                  <td>MLX CLIP + MCP (Python)</td>
+                  <td>Fast on Apple Silicon (MLX), LanceDB, built-in MCP server</td>
+                  <td>Python + Apple Silicon focused; CLIP-only</td>
+                  <td>macOS Apple Silicon semantic MCP search</td>
+                </tr>
+                <tr>
+                  <td><strong><code>imgrep</code></strong></td>
+                  <td>OCR Grep (Go + Tesseract)</td>
+                  <td>Classic Unix grep over OCR text with SQLite index</td>
+                  <td>Requires system Tesseract/Leptonica, no release binaries, OCR-only</td>
+                  <td>Text-only screenshot &amp; meme search</td>
+                </tr>
+                <tr>
+                  <td><strong><code>visgrep</code></strong></td>
+                  <td>Visual Document Grep</td>
+                  <td>Zero-OCR multi-vector search over scanned PDFs, charts, slides</td>
+                  <td>Document-specific; not for object detection or photos</td>
+                  <td>Searching slide decks, financial charts &amp; scanned PDFs</td>
+                </tr>
+                <tr>
+                  <td><strong><code>ocrs</code></strong></td>
+                  <td>Neural OCR CLI (Rust)</td>
+                  <td>Fast pure-Rust OCR text extraction (RTen engine)</td>
+                  <td>Single-file OCR extractor (no query DSL, caching, or object detection)</td>
+                  <td>Shell-piped OCR extraction</td>
+                </tr>
+                <tr>
+                  <td><strong><code>czkawka</code></strong></td>
+                  <td>Duplicate Finder (Rust)</td>
+                  <td>Very fast pHash (367 ms / 1K), 1.00 precision, safe trash/hardlink cleanup, GUI+CLI</td>
+                  <td>Deduplication only (no text, objects, OCR, or spatial filters)</td>
+                  <td>Bulk duplicate &amp; near-duplicate cleanup</td>
+                </tr>
+                <tr>
+                  <td><strong><code>FiftyOne</code></strong></td>
+                  <td>Dataset Platform (Python)</td>
+                  <td>Rich web UI, label error analysis, full Python ML ecosystem</td>
+                  <td>Heavy MongoDB + web server; not a CLI pipe or fast CI binary</td>
+                  <td>Interactive ML dataset curation &amp; model debugging</td>
+                </tr>
+                <tr>
+                  <td><strong><code>Pixeltable</code></strong></td>
+                  <td>Multimodal DB (Python)</td>
+                  <td>Declarative SQL-like tables running YOLO, CLIP &amp; VLMs incrementally</td>
+                  <td>Python framework — not a zero-setup single-binary terminal grep</td>
+                  <td>Production multimodal Python ETL pipelines</td>
+                </tr>
+                <tr>
+                  <td><strong><code>Immich</code> / <code>PhotoPrism</code></strong></td>
+                  <td>Self-Hosted Photo Apps</td>
+                  <td>Polished web/mobile apps, face clustering, map &amp; CLIP search</td>
+                  <td>Requires daemon/Docker + library import; not for CLI/CI/pipes</td>
+                  <td>Self-hosted Google Photos replacement</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <!-- PANE 1: End-to-End Scenarios -->
-        <div data-bench-pane="scenarios">
+        <div data-bench-pane="scenarios" style="display:none">
           <div class="grid-2" style="margin-bottom:18px">
             <!-- Scenario 1 -->
             <div class="card bench-card">
