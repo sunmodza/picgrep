@@ -1,4 +1,4 @@
-﻿# picgrep one-line installer & updater for Windows (PowerShell)
+# picgrep one-line installer & updater for Windows (PowerShell)
 # Usage: irm https://sunmodza.github.io/picgrep/install.ps1 | iex
 # Optional env vars:
 #   $env:PICGREP_VERSION    = "v0.2.1"  (pin a specific release tag)
