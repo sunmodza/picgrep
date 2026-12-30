@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.sunmodza/picgrep",
   "title": "picgrep — Vision Grep CLI & MCP Server",
-  "description": "Local, offline, read-only Vision Grep MCP server for AI coding agents: exact object counts, spatial relations, OCR regex, strict negation, visual similarity, open-vocabulary CLIP, and labeled contact sheets (saves 3x-26x vision tokens).",
+  "description": "Local Vision Grep MCP: object counts, spatial relations, OCR regex, CLIP, and contact sheets.",
   "version": "0.2.1",
   "repository": {
     "url": "https://github.com/sunmodza/picgrep",
@@ -13,6 +13,7 @@
     {
       "registryType": "oci",
       "identifier": "ghcr.io/sunmodza/picgrep:0.2.1",
+      "runtimeHint": "docker",
       "transport": {
         "type": "stdio"
       }
