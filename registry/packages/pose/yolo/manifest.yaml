@@ -1,0 +1,32 @@
+id: pose/yolo
+version: 1.0.0
+license: AGPL-3.0
+commercial_use: false
+description: Multi-person 17-keypoint YOLO26-Nano Pose (12.1 MB ONNX) — detects multiple people with skeleton-derived pose attributes (hands_up, standing, sitting, facing_camera, full_body).
+role: detector
+cost: medium
+runner: onnx-pose
+default_conf: 0.35
+cache_conf_floor: 0.15
+est_ms: 15.0
+input_size: [640, 640]
+preprocess:
+  color_order: rgb
+  scale: unit
+classes:
+  - person
+tags:
+  - hands_up
+  - arms_raised
+  - standing
+  - sitting
+  - lying
+  - facing_camera
+  - full_body
+  - close_up
+aliases: {}
+weights:
+  - name: yolo26n_pose.onnx
+    url: https://huggingface.co/onnx-community/yolo26n-pose-ONNX/resolve/main/onnx/model.onnx
+    sha256: 6ca5dc9681e0305708085715427f50779c761d5abfddaa0c38ac7c2d89b56085
+    size_bytes: 12081961

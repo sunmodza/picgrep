@@ -1,0 +1,27 @@
+id: depth/anything-v2
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Depth Anything V2 Small (27 MB quantized ONNX) — monocular depth estimation emitting close_subject, shallow_depth (bokeh/portrait), and deep_scene (landscape) tags.
+role: classifier
+cost: medium
+runner: onnx-score
+default_conf: 0.45
+cache_conf_floor: 0.15
+est_ms: 45.0
+input_size: [518, 518]
+preprocess:
+  color_order: rgb
+  scale: imagenet
+tags:
+  - close_subject
+  - shallow_depth
+  - deep_scene
+aliases:
+  bokeh: shallow_depth
+  macro: close_subject
+weights:
+  - name: depth_anything_v2_small_q8.onnx
+    url: https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx
+    sha256: fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d
+    size_bytes: 27258801

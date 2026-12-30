@@ -31,6 +31,13 @@ pub struct LetterboxInfo {
 }
 
 impl LetterboxInfo {
+    /// Maps a pixel point `(x, y)` in letterboxed target coordinates back to normalized original `[0, 1]` coordinates.
+    pub fn unmap_point(&self, x: f32, y: f32) -> (f32, f32) {
+        let ox = (x - self.pad_x) / self.scale / self.orig_w.max(1) as f32;
+        let oy = (y - self.pad_y) / self.scale / self.orig_h.max(1) as f32;
+        (ox, oy)
+    }
+
     /// Maps a pixel box `[x1, y1, x2, y2]` in letterboxed target coordinates back to normalized original `[0, 1]` coordinates.
     pub fn unletterbox(&self, x1: f32, y1: f32, x2: f32, y2: f32) -> BoundingBox {
         let ox1 = (x1 - self.pad_x) / self.scale / self.orig_w.max(1) as f32;

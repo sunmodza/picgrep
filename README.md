@@ -193,17 +193,19 @@ Tested on CPU-only **Intel Core Ultra 7 270K Plus** (`picgrep v0.2.1` vs `rclip 
 
 ## Model Packs & Custom Models
 
-`picgrep` ships with **22 verified packs and 8 curated bundles** — browse them in the **[Pack Hub](https://sunmodza.github.io/picgrep/packs.html)** or test any query online in the **[Query Planner](https://sunmodza.github.io/picgrep/planner.html)**:
+`picgrep` ships with **35 verified packs and 11 curated bundles** across 11 native Rust ONNX runners — browse them in the **[Pack Hub](https://sunmodza.github.io/picgrep/packs.html)** or test any query online in the **[Query Planner](https://sunmodza.github.io/picgrep/planner.html)**:
 
 | Category | Included Packs |
 |----------|----------------|
 | **Built-In (0 MB, instant)** | `core/quality` (blur, dark, aspect, resolution), `core/color` (whole-image & per-object colors) |
-| **Object Detection** | `yolo/coco-nano` (3.5 MB) up to `yolo/coco-l` (80 COCO classes, Apache-2.0) |
-| **Specialized Detection** | `face/yolo` (faces), `plate/anpr` (license plates), `doc/layout` (PDF tables/figures), `safety/fire-smoke` |
-| **OCR** | `ocr/english` (fast UI/screenshot OCR), `ocr/rapid` (multilingual), `ocr/server` (high accuracy) |
-| **Moderation & Forensics** | `safety/nsfw`, `forensics/ai-detect` (AI-generated images), `forensics/deepfake` |
-| **Open-Vocab & VLM Bridges** | `clip/open` (CLIP ViT-B/32), `grounding/dino`, `ollama/vision`, `vllm/qwen25-vl`, `vllm/gemma3-vision` |
-| **One-Command Bundles** | `@bundle/starter`, `@bundle/lite`, `@bundle/qa`, `@bundle/ecommerce`, `@bundle/cctv`, `@bundle/moderation`, `@bundle/docs`, `@bundle/pro` |
+| **Object Detection (YOLO & DETR)** | `yolo/coco-nano` (3.5 MB) to `yolo/coco-l`, `detr/rtdetr-v2` (RT-DETR v2), `detr/rfdetr` (RF-DETR) |
+| **Segmentation & MediaPipe** | `seg/segformer` (150 ADE20K classes, 4.4 MB), `seg/mediapipe-selfie` (MediaPipe Selfie, 462 KB) |
+| **Pose, Face & Attributes** | `pose/movenet` (2.6 MB), `pose/yolo` (multi-person pose), `face/yolo`, `face/emotion` (`smiling:person`), `face/arcface` |
+| **Specialized Detection & OCR** | `plate/anpr`, `doc/layout`, `safety/fire-smoke`, `ocr/english`, `ocr/rapid`, `ocr/server` |
+| **Quality, Depth & Taggers** | `depth/anything-v2` (`shallow_depth`, `deep_scene`), `score/image-quality` (IQA), `tags/wd14` (multi-label), `embed/dinov2` |
+| **Moderation & Forensics** | `safety/nsfw`, `forensics/ai-detect`, `forensics/deepfake` |
+| **Open-Vocab & VLM Bridges** | `clip/open` (CLIP ViT-B/32), `clip/siglip2` (Multilingual SigLIP 2: Thai/EN/ZH/JA/KO), `grounding/dino`, `ollama/vision`, `vllm/*` |
+| **One-Command Bundles** | `@bundle/starter`, `@bundle/lite`, `@bundle/qa`, `@bundle/ecommerce`, `@bundle/cctv`, `@bundle/portraits`, `@bundle/multilingual`, `@bundle/vision-pro`, `@bundle/moderation`, `@bundle/docs`, `@bundle/pro` |
 
 **Bring your own model (Hugging Face or local `.onnx` — no Python):**
 ```bash

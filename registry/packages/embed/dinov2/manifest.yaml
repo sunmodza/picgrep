@@ -1,0 +1,23 @@
+id: embed/dinov2
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Meta DINOv2 Small (24 MB quantized ONNX) — extracts L2-normalized 384-dim semantic visual embeddings cached in SQLite for near-duplicate and conceptual similarity search.
+role: classifier
+cost: medium
+runner: onnx-embed
+default_conf: 0.50
+cache_conf_floor: 0.15
+est_ms: 28.0
+input_size: [224, 224]
+preprocess:
+  color_order: rgb
+  scale: imagenet
+tags:
+  - dinov2_embedded
+aliases: {}
+weights:
+  - name: dinov2_small_q8.onnx
+    url: https://huggingface.co/onnx-community/dinov2-small-ONNX/resolve/main/onnx/model_quantized.onnx
+    sha256: 7cfc69bd1874d20b9dbecdab057f21aeac7b90c2f560bd0fb66af86c78024f62
+    size_bytes: 24427763

@@ -1,0 +1,10 @@
+name: portraits
+description: Portrait, selfie & human curation bundle (quality + color + face detection + MediaPipe selfie mask + MoveNet pose + facial emotion + image quality).
+packages:
+  - core/quality
+  - core/color
+  - face/yolo
+  - seg/mediapipe-selfie
+  - pose/movenet
+  - face/emotion
+  - score/image-quality

@@ -5,6 +5,7 @@ pub mod clip_bpe;
 pub mod decode;
 pub mod error;
 pub mod onnx;
+pub mod onnx_extra;
 pub mod plugin;
 
 use std::sync::Arc;
@@ -22,9 +23,16 @@ pub use error::RunnerError;
 pub use onnx::{
     cosine_similarity, ctc_greedy_decode, decode_yolo_output, decode_yolo_output_with_options,
     detect_runtime_info, execution_provider_order, extract_dbnet_boxes, extract_dbnet_boxes_valid,
-    fill_nchw_configured, get_or_init_ort_env, greedy_nms, l2_normalize, onnxruntime_lib_name,
-    probe_runtime_diagnostics, softmax, CtcDictionary, ExecutionProvider, OnnxClassifierRunner,
-    OnnxClipRunner, OnnxOcrRunner, OnnxYoloRunner, RuntimeDiagnostics, RuntimeInfo,
+    fill_nchw_configured, fill_nchw_preprocess, get_or_init_ort_env, greedy_nms, l2_normalize,
+    onnxruntime_lib_name, probe_runtime_diagnostics, sigmoid, softmax, CtcDictionary,
+    ExecutionProvider, OnnxClassifierRunner, OnnxClipRunner, OnnxOcrRunner, OnnxYoloRunner,
+    RuntimeDiagnostics, RuntimeInfo,
+};
+pub use onnx_extra::{
+    decode_depth_map_tags, decode_detr_outputs, decode_movenet_keypoints, decode_score_tags,
+    decode_semantic_seg_map, decode_yolo_pose_outputs, decode_yolo_seg_outputs,
+    derive_pose_attributes, HfJsonTokenizer, OnnxDetrRunner, OnnxEmbedRunner, OnnxEnricherRunner,
+    OnnxPoseRunner, OnnxScoreRunner, OnnxSegRunner, OnnxSiglipRunner,
 };
 use picgrep_core::{Detection, InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths};
 pub use plugin::PluginRunner;
@@ -131,6 +139,74 @@ pub fn build_runner(
             OnnxClipRunner::new(manifest.clone(), weight_paths, config.execution_provider)
                 .with_paths(paths.clone()),
         )),
+        "onnx-detr" => {
+            let weight = weight_paths.into_iter().next().ok_or_else(|| {
+                RunnerError::Onnx(format!("package `{}` declares no ONNX weight", manifest.id))
+            })?;
+            Ok(Arc::new(
+                OnnxDetrRunner::new(
+                    manifest.clone(),
+                    weight,
+                    config.execution_provider,
+                    config.batch_size,
+                )
+                .with_paths(paths.clone()),
+            ))
+        }
+        "onnx-enricher" => {
+            let weight = weight_paths.into_iter().next().ok_or_else(|| {
+                RunnerError::Onnx(format!("package `{}` declares no ONNX weight", manifest.id))
+            })?;
+            Ok(Arc::new(
+                OnnxEnricherRunner::new(manifest.clone(), weight, config.execution_provider)
+                    .with_paths(paths.clone()),
+            ))
+        }
+        "onnx-seg" => {
+            let weight = weight_paths.into_iter().next().ok_or_else(|| {
+                RunnerError::Onnx(format!("package `{}` declares no ONNX weight", manifest.id))
+            })?;
+            Ok(Arc::new(
+                OnnxSegRunner::new(manifest.clone(), weight, config.execution_provider)
+                    .with_paths(paths.clone()),
+            ))
+        }
+        "onnx-pose" => {
+            let weight = weight_paths.into_iter().next().ok_or_else(|| {
+                RunnerError::Onnx(format!("package `{}` declares no ONNX weight", manifest.id))
+            })?;
+            Ok(Arc::new(
+                OnnxPoseRunner::new(manifest.clone(), weight, config.execution_provider)
+                    .with_paths(paths.clone()),
+            ))
+        }
+        "onnx-siglip" => Ok(Arc::new(
+            OnnxSiglipRunner::new(manifest.clone(), weight_paths, config.execution_provider)
+                .with_paths(paths.clone()),
+        )),
+        "onnx-embed" => {
+            let weight = weight_paths.into_iter().next().ok_or_else(|| {
+                RunnerError::Onnx(format!("package `{}` declares no ONNX weight", manifest.id))
+            })?;
+            Ok(Arc::new(
+                OnnxEmbedRunner::new(
+                    manifest.clone(),
+                    weight,
+                    config.execution_provider,
+                    config.batch_size,
+                )
+                .with_paths(paths.clone()),
+            ))
+        }
+        "onnx-score" => {
+            let weight = weight_paths.into_iter().next().ok_or_else(|| {
+                RunnerError::Onnx(format!("package `{}` declares no ONNX weight", manifest.id))
+            })?;
+            Ok(Arc::new(
+                OnnxScoreRunner::new(manifest.clone(), weight, config.execution_provider)
+                    .with_paths(paths.clone()),
+            ))
+        }
         other => Err(RunnerError::UnsupportedRunner(other.to_string())),
     }
 }

@@ -131,7 +131,7 @@ pub enum LetterboxAlign {
 }
 
 /// Manifest-configurable pre/post-processing specification for Tier-1 Zero-Code ONNX models.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PreprocessSpec {
     #[serde(default)]
     pub color_order: ColorOrder,
@@ -151,6 +151,24 @@ pub struct PreprocessSpec {
     /// Whether CTC decoding appends a space (`' '`) at index `dict_len + 1` (PaddleOCR/RapidOCR `use_space_char`).
     #[serde(default = "default_true")]
     pub use_space_char: bool,
+    /// Output activation for classifiers/DETR: `"softmax"` (default single-label) or `"sigmoid"` (multi-label).
+    #[serde(default)]
+    pub activation: Option<String>,
+    /// Box coordinate layout for DETR/RT-DETR runners: `"cxcywh"` (default) or `"xyxy"`.
+    #[serde(default)]
+    pub box_format: Option<String>,
+    /// Optional score divisor for regression/aesthetic runners (e.g. `10.0` normalizes 0..10 to 0..1).
+    #[serde(default)]
+    pub score_scale: Option<f32>,
+    /// Optional Hugging Face `tokenizer.json` asset filename (for SigLIP / multilingual open-vocab runners).
+    #[serde(default)]
+    pub tokenizer_file: Option<String>,
+    /// Optional per-channel mean override (in `[0, 1]` scale) for custom normalization.
+    #[serde(default)]
+    pub mean: Option<[f32; 3]>,
+    /// Optional per-channel std override (in `[0, 1]` scale) for custom normalization.
+    #[serde(default)]
+    pub std: Option<[f32; 3]>,
 }
 
 fn default_pad_value() -> u8 {
@@ -171,6 +189,12 @@ impl Default for PreprocessSpec {
             decode_grid: false,
             dict_file: None,
             use_space_char: true,
+            activation: None,
+            box_format: None,
+            score_scale: None,
+            tokenizer_file: None,
+            mean: None,
+            std: None,
         }
     }
 }

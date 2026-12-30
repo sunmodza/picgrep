@@ -1,0 +1,33 @@
+id: pose/movenet
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Google MoveNet Lightning (2.6 MB INT8 ONNX) — 17-keypoint human pose detector emitting standing, sitting, lying, hands_up, arms_raised, facing_camera, full_body, close_up.
+role: detector
+cost: low
+runner: onnx-pose
+default_conf: 0.30
+cache_conf_floor: 0.15
+est_ms: 8.0
+input_size: [192, 192]
+preprocess:
+  color_order: rgb
+  scale: raw255
+classes:
+  - person
+tags:
+  - hands_up
+  - arms_raised
+  - standing
+  - sitting
+  - lying
+  - facing_camera
+  - full_body
+  - close_up
+aliases:
+  raised_hands: hands_up
+weights:
+  - name: movenet_lightning_q8.onnx
+    url: https://huggingface.co/onnx-community/movenet-lightning-web/resolve/main/onnx/model_quantized.onnx
+    sha256: 59793d91e0a4f0937f0a12db12f9f92a92c93cdc8380d42173bcd6fad8c6c4d6
+    size_bytes: 2598282

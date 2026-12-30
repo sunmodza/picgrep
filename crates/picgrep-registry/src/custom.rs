@@ -21,7 +21,19 @@ use sha2::{Digest, Sha256};
 use crate::{stream_and_hash, InstallOptions, InstallReport, PackageManager, RegistryError};
 
 /// Allowed Tier-1 zero-code ONNX runners for `add_custom_pack`.
-pub const TIER1_ONNX_RUNNERS: &[&str] = &["onnx-yolo", "onnx-classifier", "onnx-ocr", "onnx-clip"];
+pub const TIER1_ONNX_RUNNERS: &[&str] = &[
+    "onnx-yolo",
+    "onnx-detr",
+    "onnx-classifier",
+    "onnx-enricher",
+    "onnx-seg",
+    "onnx-pose",
+    "onnx-ocr",
+    "onnx-clip",
+    "onnx-siglip",
+    "onnx-embed",
+    "onnx-score",
+];
 
 /// Specification for registering a custom ONNX model pack.
 #[derive(Debug, Clone)]

@@ -75,6 +75,62 @@ pub const EMBEDDED_MANIFESTS: &[(&str, &str)] = &[
         "forensics/deepfake",
         include_str!("../../../registry/packages/forensics/deepfake/manifest.yaml"),
     ),
+    // Transformer object detectors (DETR / RT-DETR v2 / RF-DETR)
+    (
+        "detr/rtdetr-v2",
+        include_str!("../../../registry/packages/detr/rtdetr-v2/manifest.yaml"),
+    ),
+    (
+        "detr/rfdetr",
+        include_str!("../../../registry/packages/detr/rfdetr/manifest.yaml"),
+    ),
+    // Segmentation & MediaPipe masks
+    (
+        "seg/segformer",
+        include_str!("../../../registry/packages/seg/segformer/manifest.yaml"),
+    ),
+    (
+        "seg/mediapipe-selfie",
+        include_str!("../../../registry/packages/seg/mediapipe-selfie/manifest.yaml"),
+    ),
+    // Human pose & keypoints (MoveNet Lightning & YOLO26-Pose)
+    (
+        "pose/movenet",
+        include_str!("../../../registry/packages/pose/movenet/manifest.yaml"),
+    ),
+    (
+        "pose/yolo",
+        include_str!("../../../registry/packages/pose/yolo/manifest.yaml"),
+    ),
+    // Multilingual SigLIP 2, DINOv2 / ArcFace embeddings, Facial Emotion enricher, Depth & IQA, Multi-Label Tagger
+    (
+        "clip/siglip2",
+        include_str!("../../../registry/packages/clip/siglip2/manifest.yaml"),
+    ),
+    (
+        "embed/dinov2",
+        include_str!("../../../registry/packages/embed/dinov2/manifest.yaml"),
+    ),
+    (
+        "face/arcface",
+        include_str!("../../../registry/packages/face/arcface/manifest.yaml"),
+    ),
+    (
+        "face/emotion",
+        include_str!("../../../registry/packages/face/emotion/manifest.yaml"),
+    ),
+    (
+        "depth/anything-v2",
+        include_str!("../../../registry/packages/depth/anything-v2/manifest.yaml"),
+    ),
+    (
+        "score/image-quality",
+        include_str!("../../../registry/packages/score/image-quality/manifest.yaml"),
+    ),
+    (
+        "tags/wd14",
+        include_str!("../../../registry/packages/tags/wd14/manifest.yaml"),
+    ),
     // Open-vocab CLIP & Tier-2 VLM / Grounding plugins
     (
         "clip/open",
@@ -117,6 +173,18 @@ pub const EMBEDDED_BUNDLES: &[(&str, &str)] = &[
     ),
     ("docs", include_str!("../../../registry/bundles/docs.yaml")),
     ("pro", include_str!("../../../registry/bundles/pro.yaml")),
+    (
+        "portraits",
+        include_str!("../../../registry/bundles/portraits.yaml"),
+    ),
+    (
+        "multilingual",
+        include_str!("../../../registry/bundles/multilingual.yaml"),
+    ),
+    (
+        "vision-pro",
+        include_str!("../../../registry/bundles/vision-pro.yaml"),
+    ),
 ];
 
 pub fn load_embedded_manifests() -> Vec<Manifest> {

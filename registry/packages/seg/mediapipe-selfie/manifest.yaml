@@ -1,0 +1,28 @@
+id: seg/mediapipe-selfie
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Google MediaPipe Selfie Segmentation (462 KB ONNX) — ultra-fast foreground person vs background area coverage mask.
+role: detector
+cost: very_low
+runner: onnx-seg
+default_conf: 0.15
+cache_conf_floor: 0.05
+est_ms: 4.0
+input_size: [256, 256]
+preprocess:
+  color_order: rgb
+  scale: unit
+classes:
+  - selfie_person
+  - background
+tags:
+  - selfie_person
+  - background
+aliases:
+  foreground: selfie_person
+weights:
+  - name: mediapipe_selfie_segmentation.onnx
+    url: https://huggingface.co/onnx-community/mediapipe_selfie_segmentation/resolve/main/onnx/model.onnx
+    sha256: 3241ac4ad8aa35bdaf33946776db29f7c283a413aa0b0dacb9483594b4531aad
+    size_bytes: 462352

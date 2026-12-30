@@ -1,0 +1,23 @@
+id: face/arcface
+version: 1.0.0
+license: Research-Only
+commercial_use: false
+description: InsightFace Buffalo-S ArcFace MobileFaceNet (13.6 MB ONNX) — extracts 512-dim L2-normalized face identity embeddings cached in SQLite.
+role: classifier
+cost: low
+runner: onnx-embed
+default_conf: 0.50
+cache_conf_floor: 0.15
+est_ms: 14.0
+input_size: [112, 112]
+preprocess:
+  color_order: bgr
+  scale: symmetric
+tags:
+  - face_embedded
+aliases: {}
+weights:
+  - name: arcface_buffalo_s.onnx
+    url: https://huggingface.co/immich-app/buffalo_s/resolve/main/recognition/model.onnx
+    sha256: 9cc6e4a75f0e2bf0b1aed94578f144d15175f357bdc05e815e5c4a02b319eb4f
+    size_bytes: 13616099

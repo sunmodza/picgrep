@@ -1,0 +1,8 @@
+name: multilingual
+description: Multilingual visual search bundle (quality + color + YOLOX-S + RapidOCR + Google SigLIP 2 for Thai/EN/ZH/JA/KO open-vocab queries).
+packages:
+  - core/quality
+  - core/color
+  - yolo/coco
+  - ocr/rapid
+  - clip/siglip2

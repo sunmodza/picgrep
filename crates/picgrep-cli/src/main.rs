@@ -251,7 +251,7 @@ enum PackCommands {
         /// Capability role: `detector`, `classifier`, `ocr`, or `open_vocab`
         #[arg(long = "role", default_value = "detector")]
         role: String,
-        /// Optional Tier-1 ONNX runner (`onnx-yolo`, `onnx-classifier`, `onnx-ocr`, `onnx-clip`)
+        /// Optional Tier-1 ONNX runner (`onnx-yolo`, `onnx-detr`, `onnx-classifier`, `onnx-enricher`, `onnx-seg`, `onnx-pose`, `onnx-ocr`, `onnx-clip`, `onnx-siglip`, `onnx-embed`, `onnx-score`)
         #[arg(long = "runner")]
         runner: Option<String>,
         /// Comma-separated class names for detectors (auto-fetched from HF `config.json` if omitted)

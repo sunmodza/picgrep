@@ -246,7 +246,7 @@ fn tool_definitions() -> Value {
                     "id": { "type": "string", "description": "Pack ID in `namespace/name` format (e.g. `my/helmet`)" },
                     "from": { "type": "string", "description": "Model source: `hf://owner/repo/model.onnx`, Hugging Face URL, HTTPS URL, or local `.onnx` path" },
                     "role": { "type": "string", "enum": ["detector", "classifier", "ocr", "open_vocab"], "default": "detector" },
-                    "runner": { "type": "string", "enum": ["onnx-yolo", "onnx-classifier", "onnx-ocr", "onnx-clip"], "description": "Optional Tier-1 ONNX runner (auto-selected from role if omitted)" },
+                    "runner": { "type": "string", "enum": ["onnx-yolo", "onnx-detr", "onnx-classifier", "onnx-enricher", "onnx-seg", "onnx-pose", "onnx-ocr", "onnx-clip", "onnx-siglip", "onnx-embed", "onnx-score"], "description": "Optional Tier-1 ONNX runner (auto-selected from role if omitted)" },
                     "classes": { "type": "array", "items": { "type": "string" }, "description": "Class names for detectors (optional if HF repo has config.json id2label)" },
                     "tags": { "type": "array", "items": { "type": "string" }, "description": "Tag names for classifiers (optional if HF repo has config.json id2label)" },
                     "sha256": { "type": "string", "description": "Optional expected SHA-256 hex digest (auto-computed if omitted)" },

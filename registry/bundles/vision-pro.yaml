@@ -1,0 +1,12 @@
+name: vision-pro
+description: Full next-gen ONNX vision suite (RT-DETR v2 + SegFormer ADE20K + MoveNet Pose + Depth Anything V2 + DINOv2 Embeddings + Swin IQA + RapidOCR).
+packages:
+  - core/quality
+  - core/color
+  - detr/rtdetr-v2
+  - seg/segformer
+  - pose/movenet
+  - depth/anything-v2
+  - embed/dinov2
+  - score/image-quality
+  - ocr/rapid

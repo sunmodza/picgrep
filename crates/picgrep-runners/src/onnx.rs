@@ -336,7 +336,7 @@ fn scan_pe_utf16_version(path: &Path) -> Option<String> {
     }
 }
 
-fn load_onnx_session(
+pub(crate) fn load_onnx_session(
     weight_path: &Path,
     paths: Option<&PicgrepPaths>,
     ep_pref: ExecutionProviderPref,
@@ -608,13 +608,13 @@ impl Runner for OnnxClassifierRunner {
             let mut tensor = Array4::<f32>::zeros((b, 3, th as usize, tw as usize));
             for (bi, img) in chunk.iter().enumerate() {
                 let rgb = resize_rgb(img, tw, th)?;
-                fill_nchw_configured(
+                fill_nchw_preprocess(
                     &mut tensor,
                     bi,
                     &rgb,
                     tw as usize,
                     th as usize,
-                    self.manifest.preprocess.color_order,
+                    &self.manifest.preprocess,
                     InputScale::Imagenet,
                 );
             }
@@ -628,9 +628,20 @@ impl Runner for OnnxClassifierRunner {
                 .map_err(|e| RunnerError::Onnx(e.to_string()))?;
 
             let num_classes = (*shape.last().unwrap_or(&0)) as usize;
+            let use_sigmoid = self
+                .manifest
+                .preprocess
+                .activation
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case("sigmoid"))
+                .unwrap_or(false);
             for bi in 0..b {
                 let slice = &data[bi * num_classes..(bi + 1) * num_classes];
-                let probs = softmax(slice);
+                let probs: Vec<f32> = if use_sigmoid {
+                    slice.iter().map(|&x| sigmoid(x)).collect()
+                } else {
+                    softmax(slice)
+                };
                 let mut scene_tags = Vec::new();
                 for (ci, &p) in probs.iter().enumerate() {
                     if p >= conf_floor {
@@ -1615,6 +1626,52 @@ pub fn greedy_nms(mut detections: Vec<Detection>, iou_threshold: f32) -> Vec<Det
         }
     }
     kept
+}
+
+/// Numerically stable logistic sigmoid.
+pub fn sigmoid(x: f32) -> f32 {
+    if x >= 0.0 {
+        let z = (-x).exp();
+        1.0 / (1.0 + z)
+    } else {
+        let z = x.exp();
+        z / (1.0 + z)
+    }
+}
+
+/// Fills an NCHW tensor using `PreprocessSpec` (custom mean/std if set, otherwise configured scale).
+pub fn fill_nchw_preprocess(
+    tensor: &mut Array4<f32>,
+    batch_idx: usize,
+    rgb: &[u8],
+    w: usize,
+    h: usize,
+    spec: &picgrep_core::PreprocessSpec,
+    default_scale: InputScale,
+) {
+    if let (Some(mean), Some(std)) = (spec.mean, spec.std) {
+        let bgr = spec.color_order == ColorOrder::Bgr;
+        for y in 0..h {
+            for x in 0..w {
+                let p = (y * w + x) * 3;
+                let (c0, c1, c2) = if bgr {
+                    (rgb[p + 2] as f32, rgb[p + 1] as f32, rgb[p] as f32)
+                } else {
+                    (rgb[p] as f32, rgb[p + 1] as f32, rgb[p + 2] as f32)
+                };
+                tensor[[batch_idx, 0, y, x]] = (c0 / 255.0 - mean[0]) / std[0];
+                tensor[[batch_idx, 1, y, x]] = (c1 / 255.0 - mean[1]) / std[1];
+                tensor[[batch_idx, 2, y, x]] = (c2 / 255.0 - mean[2]) / std[2];
+            }
+        }
+        return;
+    }
+    let scale = if spec.scale == InputScale::Unit && default_scale != InputScale::Unit {
+        default_scale
+    } else {
+        spec.scale
+    };
+    fill_nchw_configured(tensor, batch_idx, rgb, w, h, spec.color_order, scale);
 }
 
 pub fn softmax(logits: &[f32]) -> Vec<f32> {

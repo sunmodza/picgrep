@@ -1,0 +1,29 @@
+id: score/image-quality
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Swin-Tiny Image Quality Assessment / IQA (31 MB quantized ONNX) — scores perceptual image quality as high_quality/good vs low_quality/bad (supports threshold queries like `high_quality~0.8`).
+role: classifier
+cost: low
+runner: onnx-score
+default_conf: 0.50
+cache_conf_floor: 0.15
+est_ms: 18.0
+input_size: [224, 224]
+preprocess:
+  color_order: rgb
+  scale: imagenet
+tags:
+  - low_quality
+  - high_quality
+aliases:
+  bad_quality: low_quality
+  good_quality: high_quality
+  aesthetic: high_quality
+  hq: high_quality
+  lq: low_quality
+weights:
+  - name: swin_tiny_iqa_q8.onnx
+    url: https://huggingface.co/onnx-community/swin-tiny-patch4-window7-224-finetuned-image_quality-ONNX/resolve/main/onnx/model_quantized.onnx
+    sha256: 7da473c4df4602e604acbefcc18457aba40c2ff790dae56599f5ead2d0352cc8
+    size_bytes: 31331040

@@ -1,0 +1,39 @@
+id: clip/siglip2
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: Google SigLIP 2 Base (quantized ONNX) — multilingual open-vocabulary visual search supporting Thai, English, Chinese, Japanese, Korean, and 100+ languages with cached embeddings.
+role: open_vocab
+cost: high
+runner: onnx-siglip
+default_conf: 0.45
+cache_conf_floor: 0.15
+est_ms: 95.0
+input_size: [224, 224]
+preprocess:
+  color_order: rgb
+  scale: symmetric
+  tokenizer_file: tokenizer.json
+tags:
+  - indoor
+  - outdoor
+  - night
+  - daytime
+  - screenshot
+  - document
+  - product_photo
+aliases: {}
+weights:
+  - name: siglip2_vision_q8.onnx
+    url: https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/vision_model_quantized.onnx
+    sha256: 5f2b401c1a4fc095702a5d45348e17ad46c4f87064085365b43c6e8eaa5c0070
+    size_bytes: 94553333
+  - name: siglip2_text_q8.onnx
+    url: https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/text_model_quantized.onnx
+    sha256: 3a0603d3a00c05a80a6ded4743c16aaac7b1e62cdcc7e362e7ce418659b96400
+    size_bytes: 283438275
+assets:
+  - name: tokenizer.json
+    url: https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/tokenizer.json
+    sha256: cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322
+    size_bytes: 34363039

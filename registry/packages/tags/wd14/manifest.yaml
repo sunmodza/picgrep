@@ -1,0 +1,49 @@
+id: tags/wd14
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: WD14 ViT Tagger v3 (Apache-2.0 ONNX) — multi-label sigmoid image tagger emitting rich simultaneous visual/scene/character/style tags per image.
+role: classifier
+cost: high
+runner: onnx-classifier
+default_conf: 0.35
+cache_conf_floor: 0.15
+est_ms: 65.0
+input_size: [448, 448]
+preprocess:
+  color_order: bgr
+  scale: raw255
+  activation: sigmoid
+tags:
+  - rating_general
+  - rating_sensitive
+  - rating_questionable
+  - rating_explicit
+  - 1girl
+  - solo
+  - long_hair
+  - breasts
+  - looking_at_viewer
+  - blush
+  - smile
+  - open_mouth
+  - short_hair
+  - blue_eyes
+  - simple_background
+  - shirt
+  - white_background
+  - brown_hair
+  - monochrome
+  - outdoors
+  - sky
+  - cloud
+  - water
+  - night
+  - tree
+aliases:
+  anime_smile: smile
+weights:
+  - name: wd_vit_tagger_v3.onnx
+    url: https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/model.onnx
+    sha256: 35f23693620b668f4d53fd3c62bf65e40af739bc52c7eb0fbc49258b58d065b6
+    size_bytes: 378536310

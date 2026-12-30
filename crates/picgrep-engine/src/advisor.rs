@@ -860,7 +860,8 @@ impl<'a> AdvisorCtx<'a> {
             // Deduplicate size variants within the same namespace (e.g., `yolo/coco` vs `yolo/coco-nano`),
             // preferring the canonical default (`yolo/coco`) or shortest/fastest pack per namespace.
             let mut by_ns: BTreeMap<String, (&Manifest, String)> = BTreeMap::new();
-            let pool = if installed_cands.is_empty() {
+            let has_installed_cands = !installed_cands.is_empty();
+            let pool = if !has_installed_cands {
                 candidates.clone()
             } else {
                 installed_cands
@@ -886,31 +887,49 @@ impl<'a> AdvisorCtx<'a> {
             let active: Vec<(&Manifest, String)> = by_ns.into_values().collect();
 
             if active.len() > 1 {
-                let options: Vec<String> = active
-                    .iter()
-                    .map(|(m, _)| format!("`{}:{}` ({})", m.namespace(), term.name, m.id))
-                    .collect();
-                let msg = format!(
-                    "Term `{}` collides across multiple packs: {}. Prefix with a namespace to disambiguate.",
-                    term.name,
-                    options.join(" vs ")
-                );
-                self.warnings.push(msg.clone());
-                self.has_query_fix_issue = true;
-                self.clauses.push(ClauseAnalysis {
-                    expression: expr_str,
-                    coverage: ClauseCoverage::NeedsQueryFix,
-                    package_id: None,
-                    canonical_term: None,
-                    role: None,
-                    note: msg,
-                });
-                return AnalyzeOutcome {
-                    full_deterministic: false,
-                    prefilter_fragment: None,
-                };
+                if has_installed_cands {
+                    let options: Vec<String> = active
+                        .iter()
+                        .map(|(m, _)| format!("`{}:{}` ({})", m.namespace(), term.name, m.id))
+                        .collect();
+                    let msg = format!(
+                        "Term `{}` collides across multiple installed packs: {}. Prefix with a namespace to disambiguate.",
+                        term.name,
+                        options.join(" vs ")
+                    );
+                    self.warnings.push(msg.clone());
+                    self.has_query_fix_issue = true;
+                    self.clauses.push(ClauseAnalysis {
+                        expression: expr_str,
+                        coverage: ClauseCoverage::NeedsQueryFix,
+                        package_id: None,
+                        canonical_term: None,
+                        role: None,
+                        note: msg,
+                    });
+                    return AnalyzeOutcome {
+                        full_deterministic: false,
+                        prefilter_fragment: None,
+                    };
+                }
+                // Multiple uninstalled registry packs can satisfy this term: recommend the best default
+                // (prefer `yolo/coco`, then lowest cost, fastest estimated latency, shortest ID).
+                let best = active
+                    .into_iter()
+                    .min_by_key(|(m, _)| {
+                        (
+                            m.id != "yolo/coco",
+                            m.cost,
+                            (m.default_est_ms() * 10.0) as u32,
+                            m.id.len(),
+                            m.id.clone(),
+                        )
+                    })
+                    .unwrap();
+                candidates = vec![best];
+            } else {
+                candidates = active;
             }
-            candidates = active;
         }
 
         if let Some((m, canon)) = candidates.first() {
@@ -1189,10 +1208,21 @@ mod tests {
     fn plan_flags_vlm_requirements_and_builds_hybrid_prefilter_query() {
         let available = starter::load_embedded_manifests();
         let bundles = starter::load_embedded_bundles();
-        let installed = available.clone();
+        let starter_ids = [
+            "core/quality",
+            "core/color",
+            "yolo/coco",
+            "ocr/rapid",
+            "clip/open",
+        ];
+        let installed: Vec<Manifest> = available
+            .iter()
+            .filter(|m| starter_ids.contains(&m.id.as_str()))
+            .cloned()
+            .collect();
 
         let report = advise_query(
-            "-blur smiling:person near forklift",
+            "-blur wearing_helmet:person near forklift",
             &installed,
             &available,
             &bundles,
@@ -1204,7 +1234,7 @@ mod tests {
         assert!(report
             .vlm_requirements
             .iter()
-            .any(|v| v.term.contains("smiling:person")));
+            .any(|v| v.term.contains("wearing_helmet:person")));
         assert!(report
             .vlm_requirements
             .iter()
@@ -1213,6 +1243,15 @@ mod tests {
         assert!(prefilter.contains("-blur"));
         assert!(prefilter.contains("person"));
         assert!(report.format_human().contains("vLLM"));
+
+        // With `face/emotion` now in the built-in registry, `smiling:person` is natively covered!
+        let emo_report =
+            advise_query("-blur smiling:person", &installed, &available, &bundles).unwrap();
+        assert_eq!(emo_report.readiness, PlanReadiness::InstallRequired);
+        assert!(emo_report
+            .missing_packs_to_install
+            .iter()
+            .any(|p| p.id == "face/emotion"));
     }
 
     #[test]

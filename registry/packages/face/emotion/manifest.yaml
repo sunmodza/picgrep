@@ -1,0 +1,33 @@
+id: face/emotion
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: ViT Facial Emotion Crop Enricher (87 MB quantized ONNX) — enriches person/face detections with smiling/happy, neutral, sad, angry, surprise, fear, disgust attributes.
+role: enricher
+cost: medium
+runner: onnx-enricher
+default_conf: 0.40
+cache_conf_floor: 0.15
+est_ms: 25.0
+input_size: [224, 224]
+preprocess:
+  color_order: rgb
+  scale: imagenet
+  activation: softmax
+tags:
+  - sad
+  - disgust
+  - angry
+  - neutral
+  - fear
+  - surprise
+  - happy
+aliases:
+  smiling: happy
+  smile: happy
+  surprised: surprise
+weights:
+  - name: facial_emotions_q8.onnx
+    url: https://huggingface.co/Xenova/facial_emotions_image_detection/resolve/main/onnx/model_quantized.onnx
+    sha256: 539b7b281d5fa35315c0cd0e54f2d1d5434c9bddfcf824488f355ae1dd1921c3
+    size_bytes: 87485840
