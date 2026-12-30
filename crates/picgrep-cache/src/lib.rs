@@ -400,6 +400,7 @@ mod tests {
                 bbox: BoundingBox::new(0.05, 0.05, 0.3, 0.1),
                 conf: 0.88,
             }],
+            embedding: None,
         }
     }
 

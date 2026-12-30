@@ -11,12 +11,12 @@ use std::time::Instant;
 
 use image::{ImageBuffer, Rgb};
 use picgrep_cache::CacheStore;
-use picgrep_core::{BoundingBox, Detection, InferenceOutput, Manifest, OcrSpan, SceneTag};
+use picgrep_core::{BoundingBox, Detection, InferenceOutput, OcrSpan, SceneTag};
 use picgrep_engine::{
     generate_contact_sheet, ContactSheetOptions, MatchRecord, SearchEngine, SearchInput,
     SearchOptions,
 };
-use picgrep_registry::{starter::load_embedded_manifests, STARTER_PACKAGES};
+use picgrep_registry::starter::load_embedded_manifests;
 use picgrep_runners::{ColorRunner, DecodedImage, QualityRunner, Runner, RunnerError};
 
 /// Deterministic synthetic YOLO/COCO runner keyed by filename scenario tokens.
@@ -221,15 +221,6 @@ impl Runner for StressClipRunner {
     }
 }
 
-/// The Starter Pack manifests these tests provide runners for. Loading the whole embedded
-/// catalog would make shared class names such as `mug` ambiguous (E104) between YOLO sizes.
-fn starter_manifests() -> Vec<Manifest> {
-    load_embedded_manifests()
-        .into_iter()
-        .filter(|m| STARTER_PACKAGES.contains(&m.id.as_str()))
-        .collect()
-}
-
 fn build_starter_engine(
     cache: Arc<CacheStore>,
 ) -> (
@@ -238,7 +229,7 @@ fn build_starter_engine(
     Arc<AtomicUsize>,
     Arc<AtomicUsize>,
 ) {
-    let manifests = starter_manifests();
+    let manifests = load_embedded_manifests();
     let yolo_calls = Arc::new(AtomicUsize::new(0));
     let ocr_calls = Arc::new(AtomicUsize::new(0));
     let clip_calls = Arc::new(AtomicUsize::new(0));

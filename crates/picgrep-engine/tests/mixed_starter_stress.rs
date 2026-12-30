@@ -20,7 +20,7 @@ use picgrep_engine::{
     generate_contact_sheet, ContactSheetOptions, MatchRecord, SearchEngine, SearchInput,
     SearchOptions,
 };
-use picgrep_registry::{starter::load_embedded_manifests, STARTER_PACKAGES};
+use picgrep_registry::starter::load_embedded_manifests;
 use picgrep_runners::{ColorRunner, DecodedImage, QualityRunner, Runner, RunnerError};
 
 // ---- Deterministic Synthetic Multi-Scenario Runners ----
@@ -337,15 +337,6 @@ fn warehouse_manifest() -> Manifest {
     }
 }
 
-/// The Starter Pack manifests these tests provide runners for. Loading the whole embedded
-/// catalog would make shared class names such as `mug` ambiguous (E104) between YOLO sizes.
-fn starter_manifests() -> Vec<Manifest> {
-    load_embedded_manifests()
-        .into_iter()
-        .filter(|m| STARTER_PACKAGES.contains(&m.id.as_str()))
-        .collect()
-}
-
 struct MixedTestHarness {
     engine: SearchEngine,
     yolo_calls: Arc<AtomicUsize>,
@@ -355,7 +346,7 @@ struct MixedTestHarness {
 }
 
 fn build_mixed_harness(cache: Arc<CacheStore>, include_warehouse: bool) -> MixedTestHarness {
-    let mut manifests = starter_manifests();
+    let mut manifests = load_embedded_manifests();
     if include_warehouse {
         manifests.push(warehouse_manifest());
     }
@@ -891,7 +882,7 @@ fn mixed_usecase_d_threshold_tuning_zero_cache_miss_and_adaptive_planner_flip() 
     assert_eq!(plan_cpu.stages[1].package_id, "yolo/coco");
 
     let cuda_engine = SearchEngine::with_runners_and_provider(
-        starter_manifests(),
+        load_embedded_manifests(),
         BTreeMap::new(),
         Arc::clone(&cache),
         "cuda",
