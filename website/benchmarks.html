@@ -283,7 +283,7 @@
               </tbody>
             </table>
           </div>
-          <p style="font-size:0.82rem;color:var(--text-dim)">Executed on unmodified <code>@mariozechner/pi-coding-agent v0.73.1</code> with native default thinking enabled, identical <code>python3/PIL</code> in all 3 arms, and blind anonymized datasets (zero filename leakage). On Task A2 (<code>person -car -bus -truck</code>, 128 COCO128), <code>pi_picgrep</code> averaged <strong>27K tokens / 20.6s / 0 images read</strong> vs <code>pi_rclip</code> 489K / 97.7s and <code>pi_baseline</code> 717K / 194.1s (2/3 timed out). <a href="https://github.com/sunmodza/picgrep/blob/main/docs/AGENTIC_BENCHMARK.md" target="_blank" rel="noopener">Full 45-trial breakdown &rarr;</a></p>
+          <p style="font-size:0.82rem;color:var(--text-dim)">Executed on unmodified <code>@mariozechner/pi-coding-agent v0.73.1</code> with native default thinking enabled, identical <code>python3/PIL</code> in all 3 arms, blind anonymized datasets, and <strong>N = 1 live trial per (model &times; arm &times; task)</strong> across all 5 single-turn tasks applicable to every arm (<code>A1, A2, A4, A5, A7</code>; <code>A3</code> multi-turn and <code>A6</code> <code>picgrep</code>-only <code>E104</code> collision omitted for symmetry). Dollar totals reflect OpenRouter prompt-cache reads (<code>gpt-6-luna</code> 83% cached, <code>qwen4</code> 88% cached, <code>haiku-5.5</code> 0% cached); compare Total Tokens &amp; Images Read for provider-independent efficiency. <a href="https://github.com/sunmodza/picgrep/blob/main/docs/AGENTIC_BENCHMARK.md" target="_blank" rel="noopener">Full 45-trial breakdown &amp; verbatim prompts &rarr;</a></p>
         </div>
 
         <!-- PANE E: All 12 Tools Pros & Cons -->
