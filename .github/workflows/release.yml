@@ -1,6 +1,10 @@
 name: Release Binaries
 
 on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
   push:
     branches:
       - main
@@ -11,12 +15,18 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (leave empty to use Cargo.toml version)"
+        description: "Release tag (e.g. v0.2.3; leave empty to auto-bump patch)"
         required: false
         default: ""
 
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
 permissions:
   contents: write
+  packages: write
+  id-token: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,37 +34,134 @@ env:
 
 jobs:
   prepare:
-    name: Resolve Release Tag
+    name: Resolve & Auto-Bump Release Version
     runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion == 'success'
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      ref: ${{ steps.resolve.outputs.ref }}
       should_release: ${{ steps.resolve.outputs.should_release }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event_name == 'workflow_run' && 'main' || github.ref }}
           fetch-depth: 0
-      - name: Determine release tag
+      - name: Determine release tag (and auto-bump patch if crates/ changed)
         id: resolve
         shell: bash
         run: |
+          set -euo pipefail
+          git fetch --tags --force
+
+          HEAD_MSG="$(git log -1 --pretty=%s)"
+          echo "Event: ${GITHUB_EVENT_NAME} | HEAD: $(git rev-parse --short HEAD) | Msg: ${HEAD_MSG}"
+
           if [ -n "${{ inputs.tag }}" ]; then
             TAG="${{ inputs.tag }}"
+            [[ "$TAG" == v* ]] || TAG="v${TAG}"
             SHOULD="true"
+            REF="$(git rev-parse HEAD)"
           elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
             SHOULD="true"
+            REF="$(git rev-parse HEAD)"
           else
-            VER="$(grep -m1 '^version = "' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')"
-            TAG="v${VER}"
-            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-              echo "Tag ${TAG} already exists; skipping automatic release."
-              SHOULD="false"
-            else
-              echo "New workspace version ${TAG} detected on main — will build and publish release."
+            CUR_VER="$(grep -m1 '^version = "' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')"
+            CUR_TAG="v${CUR_VER}"
+
+            if ! git rev-parse -q --verify "refs/tags/${CUR_TAG}" >/dev/null; then
+              # Manual Cargo.toml version bump on main — release that exact version
+              TAG="${CUR_TAG}"
               SHOULD="true"
+              REF="$(git rev-parse HEAD)"
+              echo "Detected untagged Cargo.toml version ${TAG} — releasing."
+            elif [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
+              # Fully automatic patch release after CI passes on main when Rust code changed
+              if [[ "$HEAD_MSG" == chore\(release\):* ]]; then
+                echo "HEAD is already a release commit; skipping."
+                TAG="${CUR_TAG}"
+                SHOULD="false"
+                REF="$(git rev-parse HEAD)"
+              else
+                LATEST_TAG="$(git tag --list 'v*' --sort=-v:refname | head -n 1 || true)"
+                if [ -n "$LATEST_TAG" ] && git diff --quiet "${LATEST_TAG}..HEAD" -- crates/ Cargo.toml; then
+                  echo "No changes under crates/ or Cargo.toml since ${LATEST_TAG}; skipping auto-release."
+                  TAG="${CUR_TAG}"
+                  SHOULD="false"
+                  REF="$(git rev-parse HEAD)"
+                else
+                  # Auto-bump patch version (or minor if commit message contains [minor])
+                  IFS='.' read -r MAJ MIN PAT <<< "${CUR_VER%%-*}"
+                  if [[ "$HEAD_MSG" == *"[minor]"* ]]; then
+                    NEW_VER="${MAJ}.$((MIN + 1)).0"
+                  else
+                    NEW_VER="${MAJ}.${MIN}.$((PAT + 1))"
+                  fi
+                  TAG="v${NEW_VER}"
+                  echo "Auto-bumping ${CUR_VER} -> ${NEW_VER}..."
+
+                  python3 - "${CUR_VER}" "${NEW_VER}" <<'PY'
+          import pathlib, re, sys
+          old, new = sys.argv[1], sys.argv[2]
+
+          def sub_file(path, pattern, repl):
+              p = pathlib.Path(path)
+              if not p.exists():
+                  return
+              txt = p.read_text(encoding="utf-8")
+              updated = re.sub(pattern, repl, txt, count=1, flags=re.M)
+              if updated != txt:
+                  p.write_text(updated, encoding="utf-8")
+
+          sub_file("Cargo.toml", rf'^version = "{re.escape(old)}"', f'version = "{new}"')
+          sub_file("Dockerfile", rf'^ARG VERSION={re.escape(old)}', f'ARG VERSION={new}')
+          sub_file("CITATION.cff", rf'^version: "{re.escape(old)}"', f'version: "{new}"')
+          for jf in [
+              "server.json",
+              "package.json",
+              "gemini-extension.json",
+              ".claude-plugin/plugin.json",
+              "claude-plugin/.claude-plugin/plugin.json",
+          ]:
+              sub_file(jf, rf'"version": "{re.escape(old)}"', f'"version": "{new}"')
+          sub_file("server.json", rf'ghcr\.io/sunmodza/picgrep:{re.escape(old)}', f'ghcr.io/sunmodza/picgrep:{new}')
+
+          # Update workspace package versions in Cargo.lock deterministically (no toolchain needed)
+          lock = pathlib.Path("Cargo.lock")
+          if lock.exists():
+              ltxt = lock.read_text(encoding="utf-8")
+              ltxt = re.sub(
+                  rf'(name = "picgrep-[^"]+"\nversion = "){re.escape(old)}(")',
+                  rf'\g<1>{new}\g<2>',
+                  ltxt,
+              )
+              lock.write_text(ltxt, encoding="utf-8")
+          PY
+
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git add Cargo.toml Cargo.lock server.json Dockerfile package.json gemini-extension.json .claude-plugin/plugin.json claude-plugin/.claude-plugin/plugin.json CITATION.cff
+                  git commit -m "chore(release): bump version to ${TAG} [skip ci]"
+                  git push origin HEAD:main
+                  REF="$(git rev-parse HEAD)"
+                  SHOULD="true"
+                fi
+              fi
+            else
+              echo "Tag ${CUR_TAG} already exists; skipping."
+              TAG="${CUR_TAG}"
+              SHOULD="false"
+              REF="$(git rev-parse HEAD)"
             fi
           fi
+
+          VER="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "ref=${REF}" >> "$GITHUB_OUTPUT"
           echo "should_release=${SHOULD}" >> "$GITHUB_OUTPUT"
 
   build:
@@ -96,6 +203,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -177,6 +286,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ needs.prepare.outputs.ref }}
           name: picgrep ${{ needs.prepare.outputs.tag }}
           generate_release_notes: true
           files: |
@@ -184,28 +294,38 @@ jobs:
             artifacts/*.picgrep.*
             artifacts/SHA256SUMS.txt
           body: |
-            ### One-Line Install (Bundled ONNX Runtime v1.20.1 + `@bundle/starter` included)
+            ### One-Line Install or Update (Bundled ONNX Runtime v1.20.1 + `@bundle/starter` included)
 
-            **macOS / Linux:**
+            **Update existing install:**
+            ```bash
+            picgrep update
+            ```
+
+            **Fresh install — macOS / Linux:**
             ```bash
             curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh
             ```
 
-            **Windows (PowerShell):**
+            **Fresh install — Windows (PowerShell):**
             ```powershell
             irm https://sunmodza.github.io/picgrep/install.ps1 | iex
             ```
 
-            **AI Coding Agents (Claude Code / Gemini CLI / Agent Skills):**
+            **AI Coding Agents (Claude Code / Gemini CLI / Codex / Pi / 20+ Harnesses):**
             ```bash
             npx skills add sunmodza/picgrep
             ```
 
-            **Search immediately — zero extra setup needed:**
-            ```bash
-            picgrep -r "cat{2} on sofa -dog" ./photos
-            picgrep -r "-blur person text:/INV-\d+/" ./docs
-            picgrep -r --similar ./ref.jpg --top 10 "-blur" ./catalog
-            ```
-
             > Every archive bundles **ONNX Runtime v1.20.1** and `THIRD_PARTY_NOTICES.txt`. Set `PICGREP_NO_STARTER=1` for binary-only install, or `--no-auto-install` / `PICGREP_OFFLINE=1` in air-gapped CI.
+
+  publish-mcp:
+    name: Publish OCI & Official MCP Registry
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.should_release == 'true'
+    uses: ./.github/workflows/mcp-publish.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
