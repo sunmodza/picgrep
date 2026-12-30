@@ -1,6 +1,6 @@
 FROM ubuntu:24.04
 
-ARG VERSION=0.2.2
+ARG VERSION=0.2.3
 ARG REPO=sunmodza/picgrep
 
 LABEL org.opencontainers.image.title="picgrep" \
