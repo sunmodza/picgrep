@@ -24,6 +24,8 @@ Exact object counts · Spatial relations · Strict negation · OCR regex · Zero
 
 ## Install in 10 Seconds
 
+The one-line installer sets up the `picgrep` binary **and** the verified `@bundle/starter` packs (`core/quality`, `core/color`, Megvii YOLOX-S, RapidOCR PP-OCRv4) automatically — ready to search right away.
+
 **macOS / Linux:**
 ```bash
 curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh
@@ -39,10 +41,12 @@ irm https://sunmodza.github.io/picgrep/install.ps1 | iex
 cargo install --git https://github.com/sunmodza/picgrep picgrep-cli
 ```
 
-**Install starter models (`core/quality`, `core/color`, YOLOX-S, RapidOCR PP-OCRv4 — SHA-256 verified):**
+<sub>Installed via Cargo or binary-only (`PICGREP_NO_STARTER=1`)? Built-ins (`core/quality`, `core/color`) work offline immediately, and missing starter ONNX packs auto-install on first query (disable in CI with `--no-auto-install` or `PICGREP_OFFLINE=1`).</sub>
+
 ```bash
-picgrep install @bundle/starter
-picgrep doctor
+# Search immediately — no extra setup needed
+picgrep -r "cat{2} on sofa -dog" ./photos
+picgrep -r "-blur person text:/INV-\d+/" ./docs
 ```
 
 ---

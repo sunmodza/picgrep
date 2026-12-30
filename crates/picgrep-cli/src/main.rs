@@ -17,7 +17,7 @@ use picgrep_registry::{InstallOptions, PackageManager};
 #[command(
     name = "picgrep",
     version,
-    about = "Deterministic, pluggable-model vision grep CLI",
+    about = "ripgrep for images — fast, pluggable Vision Grep CLI in Rust",
     subcommand_negates_reqs = true,
     args_conflicts_with_subcommands = true
 )]
@@ -65,6 +65,10 @@ struct Cli {
     /// Restrict model packages to commercial-friendly licenses only
     #[arg(long = "commercial-only")]
     commercial_only: bool,
+
+    /// Disable automatic installation of missing starter ONNX packs on first use
+    #[arg(long = "no-auto-install")]
+    no_auto_install: bool,
 
     /// Launch interactive manifest-driven TUI (`picgrep -i`)
     #[arg(short = 'i', long = "interactive")]
@@ -739,6 +743,11 @@ fn run_query(query: &str, cli: &Cli, paths: PicgrepPaths) -> ExitCode {
         manifests.retain(|m| m.is_commercial_friendly());
     }
 
+    // Smart first-run auto-install: if the query needs a starter ONNX pack (`yolo/coco`, `ocr/rapid`,
+    // `core/quality`, `core/color`) that isn't installed yet, install only the needed starter pack(s)
+    // automatically unless disabled via `--no-auto-install`, `PICGREP_NO_AUTO_INSTALL`, or `PICGREP_OFFLINE`.
+    maybe_auto_install_starter_packs(query, cli, &pm, &mut manifests);
+
     let config = match pm.load_config() {
         Ok(c) => c,
         Err(e) => {
@@ -866,5 +875,96 @@ fn run_query(query: &str, cli: &Cli, paths: PicgrepPaths) -> ExitCode {
         ExitCode::Match
     } else {
         ExitCode::NoMatch
+    }
+}
+
+/// Starter pack IDs eligible for zero-friction first-run auto-installation.
+/// All are Tier-1 zero-code ONNX/built-in packs under permissive MIT / Apache-2.0 licenses.
+const AUTO_INSTALL_STARTER_IDS: &[&str] = &["core/quality", "core/color", "yolo/coco", "ocr/rapid"];
+
+fn auto_install_disabled(cli: &Cli) -> bool {
+    if cli.no_auto_install {
+        return true;
+    }
+    for key in ["PICGREP_NO_AUTO_INSTALL", "PICGREP_OFFLINE"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() && trimmed != "0" && trimmed != "false" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn maybe_auto_install_starter_packs(
+    query: &str,
+    cli: &Cli,
+    pm: &PackageManager,
+    manifests: &mut Vec<picgrep_core::Manifest>,
+) {
+    if auto_install_disabled(cli) {
+        return;
+    }
+    // Check if the query already resolves cleanly with installed packs.
+    if picgrep_dsl::compile_query(query, manifests).is_ok() {
+        return;
+    }
+
+    // Consult the query advisor to see which starter packs would satisfy the missing terms.
+    let Ok(available) = pm.available_manifests() else {
+        return;
+    };
+    let bundles = pm.available_bundles().unwrap_or_default();
+    let Ok(report) = advise_query(query, manifests, &available, &bundles) else {
+        return;
+    };
+
+    let needed: Vec<String> = report
+        .missing_packs_to_install
+        .iter()
+        .map(|p| p.id.clone())
+        .filter(|id| AUTO_INSTALL_STARTER_IDS.contains(&id.as_str()))
+        .collect();
+
+    if needed.is_empty() {
+        return;
+    }
+
+    let opts = InstallOptions {
+        commercial_only: cli.commercial_only,
+        manifest_only: false,
+        force: false,
+    };
+
+    let mut installed_any = false;
+    for pkg_id in &needed {
+        eprintln!(
+            "picgrep: auto-installing starter pack `{pkg_id}` for this query (disable with --no-auto-install)..."
+        );
+        match pm.install(pkg_id, &opts) {
+            Ok(reports) => {
+                for rep in reports {
+                    eprintln!(
+                        "picgrep: ready `{}`@{} [{} · {}] ({})",
+                        rep.package_id, rep.version, rep.role, rep.cost, rep.license
+                    );
+                }
+                installed_any = true;
+            }
+            Err(err) => {
+                eprintln!("picgrep: warning: auto-install of `{pkg_id}` failed: {err}");
+                eprintln!("picgrep: hint: run `picgrep install {pkg_id}` manually once online.");
+            }
+        }
+    }
+
+    if installed_any {
+        if let Ok(mut refreshed) = pm.list_installed() {
+            if cli.commercial_only {
+                refreshed.retain(|m| m.is_commercial_friendly());
+            }
+            *manifests = refreshed;
+        }
     }
 }

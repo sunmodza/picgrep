@@ -984,7 +984,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       unix: "curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh",
       windows: "irm https://sunmodza.github.io/picgrep/install.ps1 | iex",
       cargo: "cargo install --git https://github.com/sunmodza/picgrep picgrep-cli",
-      packs: "picgrep install @bundle/starter && picgrep doctor"
+      try: 'picgrep -r "cat{2} on sofa -dog" ./photos'
     };
     const heroCmdEl = document.getElementById("hero-install-cmd");
     const heroCopyEl = document.getElementById("hero-install-copy");
