@@ -1123,6 +1123,28 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       });
     });
 
+    // 6. Responsive mobile navigation drawer
+    const topbar = document.querySelector(".topbar");
+    const navToggle = document.querySelector(".nav-toggle");
+    if (topbar && navToggle) {
+      const closeNav = () => {
+        topbar.classList.remove("nav-open");
+        navToggle.setAttribute("aria-expanded", "false");
+      };
+      navToggle.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const open = topbar.classList.toggle("nav-open");
+        navToggle.setAttribute("aria-expanded", String(open));
+      });
+      topbar.querySelectorAll(".nav a").forEach((a) => a.addEventListener("click", closeNav));
+      document.addEventListener("click", (e) => {
+        if (topbar.classList.contains("nav-open") && !topbar.contains(e.target)) closeNav();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") closeNav();
+      });
+    }
+
     // Global delegated clicks (copy, deep-link to planner, inspect modal, toggles)
     document.addEventListener("click", (e) => {
       const copyBtn = e.target.closest("[data-copy]");
