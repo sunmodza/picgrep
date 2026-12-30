@@ -221,8 +221,13 @@ jobs:
           cp LICENSE README.md CITATION.cff dist/
           curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/${{ matrix.ort_pkg }}" -o ort_tmp/ort.tgz
           tar -xzf ort_tmp/ort.tgz -C ort_tmp
-          ORT_SRC="$(find ort_tmp -path "*/${{ matrix.ort_lib_glob }}" -type f | head -n 1)"
+          # The macOS packages also hold a debug file with the same name under *.dSYM: skip it.
+          ORT_SRC="$(find ort_tmp -path "*/${{ matrix.ort_lib_glob }}" ! -path "*.dSYM/*" -type f | head -n 1)"
           cp "$ORT_SRC" "dist/${{ matrix.ort_dest }}"
+          # Stop the release if the bundled file is not a loadable library.
+          ORT_KIND="$(file -b "dist/${{ matrix.ort_dest }}")"
+          echo "Bundled ONNX Runtime: ${ORT_KIND}"
+          [[ "$ORT_KIND" == *"shared library"* || "$ORT_KIND" == *"shared object"* ]]
           ORT_LICENSE="$(find ort_tmp -maxdepth 2 -name "LICENSE" -type f | head -n 1 || true)"
           {
             echo "picgrep Third-Party Notices"
