@@ -180,6 +180,24 @@ enum Commands {
         #[arg(long = "version")]
         version: Option<String>,
     },
+    /// Pre-download and SHA-256 verify starter packs for 100% offline/sandboxed AI agent sessions
+    Setup {
+        /// Bundle or package to pre-load (defaults to `@bundle/starter`)
+        #[arg(long = "bundle", default_value = "@bundle/starter")]
+        bundle: String,
+        /// Also pre-load `clip/open` (OpenAI CLIP ViT-B/32 Q8) for open-vocabulary `clip:"..."` queries
+        #[arg(long = "with-clip")]
+        with_clip: bool,
+        /// Refuse non-commercial licenses
+        #[arg(long = "commercial-only")]
+        commercial_only: bool,
+        /// Install manifests without downloading remote weights (for offline/test bootstrapping)
+        #[arg(long = "manifest-only")]
+        manifest_only: bool,
+        /// Output structured JSON readiness report
+        #[arg(long = "json")]
+        json: bool,
+    },
     /// Inspect ONNX Runtime library detection, execution providers, and installed model weights
     Doctor,
     /// Analyze any query to show required packs, install commands, execution funnel, and where VLM/vLLM is needed
@@ -771,6 +789,98 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
             println!("Trusted Tier-2 plugin `{package}@{ver}`.");
             ExitCode::Match
         }
+        Commands::Setup {
+            bundle,
+            with_clip,
+            commercial_only,
+            manifest_only,
+            json,
+        } => {
+            let pm = match PackageManager::new(paths.clone()) {
+                Ok(pm) => pm,
+                Err(e) => {
+                    eprintln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            let opts = InstallOptions {
+                commercial_only,
+                manifest_only,
+                force: false,
+            };
+            let mut installed_reports = Vec::new();
+            match pm.install(&bundle, &opts) {
+                Ok(reps) => installed_reports.extend(reps),
+                Err(e) => {
+                    eprintln!("picgrep setup: failed to install `{bundle}`: {e}");
+                    eprintln!(
+                        "picgrep setup: hint: if you are inside an offline sandbox, zero-ML filters (-blur, -dark, red/blue, --similar) already work without setup; run `picgrep setup` once with internet access to cache ONNX weights."
+                    );
+                    return ExitCode::Error;
+                }
+            }
+            if with_clip {
+                match pm.install("clip/open", &opts) {
+                    Ok(reps) => installed_reports.extend(reps),
+                    Err(e) => {
+                        eprintln!("picgrep setup: failed to install `clip/open`: {e}");
+                        return ExitCode::Error;
+                    }
+                }
+            }
+            let cfg = pm.load_config().unwrap_or_default();
+            let diag =
+                picgrep_runners::probe_runtime_diagnostics(Some(&paths), cfg.execution_provider);
+            if json {
+                let payload = serde_json::json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "picgrep_home": paths.root().display().to_string(),
+                    "offline_ready": diag.init_ok && !manifest_only,
+                    "zero_ml_ready": true,
+                    "onnx_runtime_ok": diag.init_ok,
+                    "onnx_runtime_version": diag.ort_version,
+                    "execution_providers": diag.available_providers,
+                    "installed": installed_reports,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "picgrep setup complete (v{}, home: {})",
+                    env!("CARGO_PKG_VERSION"),
+                    paths.root().display()
+                );
+                for r in &installed_reports {
+                    println!(
+                        "  [ok] {}@{} [{} · {}] ({}, weights verified: {}, reused: {})",
+                        r.package_id,
+                        r.version,
+                        r.role,
+                        r.cost,
+                        r.license,
+                        r.weights_verified,
+                        r.weights_reused_from_store
+                    );
+                }
+                println!(
+                    "  ONNX Runtime: {} | Providers: {}",
+                    if diag.init_ok {
+                        diag.ort_version.as_deref().unwrap_or("OK")
+                    } else {
+                        "NOT FOUND (zero-ML filters still work offline)"
+                    },
+                    if diag.available_providers.is_empty() {
+                        "none".to_string()
+                    } else {
+                        diag.available_providers.join(", ")
+                    }
+                );
+                println!("  Sandbox ready: run with `PICGREP_OFFLINE=1` or `--no-auto-install` for air-gapped sessions.");
+            }
+            ExitCode::Match
+        }
         Commands::Doctor => {
             let pm = match PackageManager::new(paths.clone()) {
                 Ok(pm) => pm,
@@ -1083,6 +1193,12 @@ fn run_query_with_similarity(
         Ok(s) => s,
         Err(e) => {
             eprintln!("{e}");
+            let msg = e.to_string();
+            if auto_install_disabled(cli) && (msg.contains("E102") || msg.contains("E105")) {
+                eprintln!(
+                    "picgrep: offline/sandbox note: automatic model downloads are disabled (`PICGREP_OFFLINE=1` / `--no-auto-install`). Run `picgrep setup` once with network access to preload weights, or use zero-ML offline filters (`-blur`, `-dark`, `red`/`blue`, `landscape`, `hd`, `--similar <img.jpg>`)."
+                );
+            }
             return ExitCode::Error;
         }
     };
@@ -1211,8 +1327,10 @@ fn maybe_auto_install_starter_packs(
                 installed_any = true;
             }
             Err(err) => {
-                eprintln!("picgrep: warning: auto-install of `{pkg_id}` failed: {err}");
-                eprintln!("picgrep: hint: run `picgrep install {pkg_id}` manually once online.");
+                eprintln!("picgrep: warning: auto-install of `{pkg_id}` failed (offline or sandboxed network?): {err}");
+                eprintln!(
+                    "picgrep: self-healing hint: run `picgrep setup` (or `picgrep install {pkg_id}`) once outside the sandbox to cache SHA-256 verified weights. Inside an offline sandbox right now, zero-ML filters (`-blur`, `-dark`, `red`/`blue`/colors, `landscape`, `hd`, `--similar <img.jpg>`) work with zero downloads."
+                );
             }
         }
     }

@@ -1,0 +1,26 @@
+{
+  "name": "@sunmodza/picgrep",
+  "version": "0.2.1",
+  "description": "ripgrep for images — Vision Grep CLI, Agent Skill, and MCP server for Claude Code, Codex, Gemini CLI, Pi, and OpenCode.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sunmodza/picgrep.git"
+  },
+  "homepage": "https://sunmodza.github.io/picgrep/",
+  "keywords": [
+    "pi-package",
+    "agent-skills",
+    "mcp",
+    "vision-grep",
+    "computer-vision",
+    "ocr",
+    "clip",
+    "yolo"
+  ],
+  "pi": {
+    "skills": [
+      "./skills/picgrep"
+    ]
+  }
+}

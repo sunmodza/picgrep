@@ -43,10 +43,15 @@ brew install --formula https://raw.githubusercontent.com/sunmodza/picgrep/main/p
 cargo binstall picgrep-cli   # or: cargo install --git https://github.com/sunmodza/picgrep picgrep-cli
 ```
 
-**AI Coding Agents (Claude Code · Gemini CLI · Agent Skills):**
+**AI Coding Agents (Claude Code · Codex CLI · Gemini CLI · Pi · OpenCode · Cursor · 20+ Harnesses):**
 ```bash
-npx skills add sunmodza/picgrep                               # agentskills.io (Claude / Codex / Gemini / Cursor)
+npx skills add sunmodza/picgrep                               # Universal skills.sh (20+ harnesses)
 /plugin install picgrep --marketplace sunmodza/picgrep        # Claude Code (Skill + MCP server)
+pi install git:github.com/sunmodza/picgrep                    # Pi Coding Agent
+gemini extensions install https://github.com/sunmodza/picgrep # Gemini CLI Extension
+# Codex CLI: $skill-installer https://github.com/sunmodza/picgrep
+# Preload verified ONNX weights once for air-gapped/sandboxed agent sessions:
+picgrep setup --with-clip
 ```
 
 <sub>Installed via Cargo or binary-only (`PICGREP_NO_STARTER=1`)? Built-ins (`core/quality`, `core/color`) work offline immediately, and missing starter ONNX packs auto-install on first query (disable in CI with `--no-auto-install` or `PICGREP_OFFLINE=1`).</sub>
@@ -228,7 +233,7 @@ picgrep -r --limit 24 --contact-sheet candidates.jpg "-blur person" ./cctv
 - **Tier 1 (Zero Python)**: Point `manifest.yaml` to any `.onnx` + SHA-256 (`preprocess`: `color_order`, `scale`, `pad_value`, `letterbox_align`, `decode_grid`, `dict_file`).
 - **Tier 2 (Isolated Plugins)**: Wrap PyTorch / Grounding DINO / vLLM over JSON-RPC 2.0 (`picgrep trust <pkg>`).
 - **Contribute a Pack in 30s**: Use the **[Web Pack Builder](https://sunmodza.github.io/picgrep/submit.html)** (pre-fills a GitHub PR with automatic CI validation) or read [`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md).
-- Docs: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/SKILL.md`](docs/SKILL.md)
+- Docs: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/AGENTIC_BENCHMARK.md`](docs/AGENTIC_BENCHMARK.md) · [`PRIVACY.md`](PRIVACY.md) · [`SECURITY.md`](SECURITY.md)
 
 ## License
 

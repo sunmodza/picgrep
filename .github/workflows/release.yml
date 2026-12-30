@@ -163,10 +163,15 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Generate SHA256SUMS
+      - name: Create Gemini CLI platform aliases and SHA256SUMS
         run: |
           cd artifacts
-          sha256sum picgrep-* > SHA256SUMS.txt
+          # Gemini CLI Extension Gallery platform naming: {platform}.{arch}.{name}.{ext}
+          [ -f picgrep-x86_64-unknown-linux-gnu.tar.gz ] && cp picgrep-x86_64-unknown-linux-gnu.tar.gz linux.x64.picgrep.tar.gz
+          [ -f picgrep-aarch64-apple-darwin.tar.gz ] && cp picgrep-aarch64-apple-darwin.tar.gz darwin.arm64.picgrep.tar.gz
+          [ -f picgrep-x86_64-apple-darwin.tar.gz ] && cp picgrep-x86_64-apple-darwin.tar.gz darwin.x64.picgrep.tar.gz
+          [ -f picgrep-x86_64-pc-windows-msvc.zip ] && cp picgrep-x86_64-pc-windows-msvc.zip win32.x64.picgrep.zip
+          sha256sum picgrep-* *.picgrep.* > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -176,6 +181,7 @@ jobs:
           generate_release_notes: true
           files: |
             artifacts/picgrep-*
+            artifacts/*.picgrep.*
             artifacts/SHA256SUMS.txt
           body: |
             ### One-Line Install (Bundled ONNX Runtime v1.20.1 + `@bundle/starter` included)

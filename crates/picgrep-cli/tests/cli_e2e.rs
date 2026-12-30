@@ -252,7 +252,7 @@ fn cli_builtin_bootstrap_and_no_auto_install_guard() {
     assert!(stderr.contains("E105"));
     assert!(!stderr.contains("auto-installing"));
 
-    // 3. `PICGREP_OFFLINE=1` also disables auto-install cleanly for air-gapped CI.
+    // 3. `PICGREP_OFFLINE=1` also disables auto-install cleanly for air-gapped CI and prints self-healing guidance.
     let offline = picgrep_bin()
         .env("PICGREP_HOME", home.path())
         .env("PICGREP_OFFLINE", "1")
@@ -262,7 +262,20 @@ fn cli_builtin_bootstrap_and_no_auto_install_guard() {
     assert_eq!(offline.status.code(), Some(2));
     let offline_err = String::from_utf8_lossy(&offline.stderr);
     assert!(offline_err.contains("E102"));
+    assert!(offline_err.contains("picgrep setup"));
     assert!(!offline_err.contains("auto-installing"));
+
+    // 4. `picgrep setup --manifest-only --json` bootstraps starter manifests for offline/sandboxed agents.
+    let setup = picgrep_bin()
+        .env("PICGREP_HOME", home.path())
+        .args(["setup", "--manifest-only", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(setup.status.code(), Some(0));
+    let setup_json: serde_json::Value =
+        serde_json::from_slice(&setup.stdout).expect("valid setup json");
+    assert_eq!(setup_json["zero_ml_ready"], true);
+    assert!(setup_json["installed"].as_array().unwrap().len() >= 4);
 }
 
 #[test]
