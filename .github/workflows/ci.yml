@@ -3,7 +3,34 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'website/**'
+      - 'benchmarks/**'
+      - 'skills/**'
+      - 'packaging/**'
+      - '.claude-plugin/**'
+      - '**.md'
+      - 'LICENSE'
+      - 'CITATION.cff'
+      - 'gemini-extension.json'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'website/**'
+      - 'benchmarks/**'
+      - 'skills/**'
+      - 'packaging/**'
+      - '.claude-plugin/**'
+      - '**.md'
+      - 'LICENSE'
+      - 'CITATION.cff'
+      - 'gemini-extension.json'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -11,6 +38,7 @@ env:
 jobs:
   check:
     name: Test & Lint (${{ matrix.os }})
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
