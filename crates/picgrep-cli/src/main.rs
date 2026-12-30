@@ -2,6 +2,8 @@
 
 mod preview;
 
+mod update;
+
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -200,6 +202,22 @@ enum Commands {
     },
     /// Inspect ONNX Runtime library detection, execution providers, and installed model weights
     Doctor,
+    /// Update picgrep (and bundled ONNX Runtime) to the latest GitHub release
+    #[command(visible_alias = "self-update")]
+    Update {
+        /// Check for updates without downloading or replacing files
+        #[arg(long = "check")]
+        check: bool,
+        /// Reinstall even if already on the latest version (or managed by Homebrew/Scoop)
+        #[arg(long = "force")]
+        force: bool,
+        /// Install a specific release tag (e.g. `v0.2.1`)
+        #[arg(long = "version")]
+        version: Option<String>,
+        /// Output structured JSON status
+        #[arg(long = "json")]
+        json: bool,
+    },
     /// Analyze any query to show required packs, install commands, execution funnel, and where VLM/vLLM is needed
     Plan {
         /// Scene query DSL expression (e.g. `-blur red mug left-of laptop` or `-blur person wearing_helmet`)
@@ -968,6 +986,26 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 Err(e) => println!("  Installed models: ERROR ({e})"),
             }
             ExitCode::Match
+        }
+        Commands::Update {
+            check,
+            force,
+            version,
+            json,
+        } => {
+            let opts = update::UpdateOptions {
+                check,
+                force,
+                version,
+                json,
+            };
+            match update::run_update(&paths, &opts) {
+                Ok(()) => ExitCode::Match,
+                Err(e) => {
+                    eprintln!("picgrep update: {e}");
+                    ExitCode::Error
+                }
+            }
         }
         Commands::Plan {
             query,

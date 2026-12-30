@@ -40,9 +40,13 @@ irm https://sunmodza.github.io/picgrep/install.ps1 | iex
 ```
 
 <details>
-<summary>Other install options (Homebrew, Scoop, Cargo, Docker)</summary>
+<summary>Other install & update options (Homebrew, Scoop, Cargo, Docker, self-update)</summary>
 
 ```bash
+# Update anytime (verifies SHA-256 and safely swaps binaries even on Windows)
+picgrep update              # update to latest release (or `picgrep update --check`)
+
+# Package managers
 brew install --formula https://raw.githubusercontent.com/sunmodza/picgrep/main/packaging/homebrew/picgrep.rb
 scoop install https://raw.githubusercontent.com/sunmodza/picgrep/main/packaging/scoop/picgrep.json
 cargo binstall picgrep-cli   # or: cargo install --git https://github.com/sunmodza/picgrep picgrep-cli
