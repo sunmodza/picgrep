@@ -146,10 +146,10 @@
                 </tr>
                 <tr style="background:rgba(52,211,153,0.06)">
                   <td><strong>T7a &middot; Open Concept (Wildlife)</strong><br><code>clip:"wild animals in nature"</code> (11/128)</td>
-                  <td><strong style="color:var(--green)">1.000 F1</strong> (11/11)<br><code>3.09 s</code> cold (<code>259 MB</code>) &middot; <code>499 ms</code> warm</td>
-                  <td>0.909 F1 (10/11)<br><code>5.47 s</code> cold (<code>648 MB</code>) &middot; <code>240 ms</code> (<code>-n</code>)</td>
+                  <td><strong style="color:var(--green)">1.000 F1</strong> (11/11)<br><code>3.09 s</code> cold (<strong style="color:var(--green)">259 MB</strong>) &middot; <code>499 ms</code> warm</td>
+                  <td>0.909 F1 (10/11)<br><strong>2.97 s</strong> cold (<code>492 MB</code>) &middot; <strong>240 ms</strong> (<code>-n</code>)</td>
                   <td>N/A</td>
-                  <td>OpenAI ViT-B/32 Q8 vs DataComp FP32 (&plusmn;9.1%/img at GT=11); <code>rclip -n</code> 2&times; faster warm</td>
+                  <td>OpenAI ViT-B/32 Q8 vs DataComp FP32 (&plusmn;9.1%/img at GT=11); <code>picgrep</code> 1.9&times; less RAM, <code>rclip</code> 2&times; faster warm</td>
                 </tr>
                 <tr style="background:rgba(52,211,153,0.06)">
                   <td><strong>T7b &middot; Unseen Prompt (Warm Cache)</strong><br><code>clip:"outdoor sports and recreation"</code> (19/128)</td>
@@ -173,16 +173,16 @@
                   <td>Same cold speed as <code>rclip</code>, <strong>6.5&times; less cold RAM</strong>, <strong>2.8&times; faster warm</strong></td>
                 </tr>
                 <tr>
-                  <td><strong>1K Scale &middot; Zero-ML Pre-Filter / pHash</strong><br><code>-blur -dark</code> vs Gradient pHash</td>
+                  <td><strong>1K Scale &middot; Zero-ML Pre-Filter / pHash</strong><br><code>-blur -dark</code> vs Gradient pHash (<code>-m 1 -s 16 -H</code>)</td>
                   <td><strong style="color:var(--green)">336 ms</strong> (<code>49.4 MB</code>)<br><strong style="color:var(--green)">73 ms</strong> warm (<code>15.4 MB</code>)</td>
                   <td>N/A</td>
-                  <td><strong>367 ms</strong> cold<br><code>51.2 MB</code> peak</td>
+                  <td><strong>340 ms</strong> cold<br><code>49.6 MB</code> peak</td>
                   <td>Sub-second pre-filter (2,979 img/s) before neural inference</td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p style="font-size:0.82rem;color:var(--text-dim);margin-bottom:12px"><strong>Methodology &amp; Fairness Notes:</strong> Ranked queries used Oracle-K (<code>--top |GT|</code> / <code>-t |GT|</code>), which represents an <strong>optimistic upper bound for ranked retrieval</strong> since real users do not know <code>|GT|</code> in advance. T7 compares two different ViT-B/32 checkpoints — <code>picgrep</code> uses OpenAI CLIP ViT-B/32 (WIT-400M, UINT8/Q8, 224px) while <code>rclip v5.1.6</code> uses OpenCLIP <code>ViT-B-32-256-datacomp_s34b_b86k</code> (DataComp-1B, FP32, 256px) — and at <code>N=128</code> (<code>GT=11</code>/<code>19</code>), a single image shifts F1 by &plusmn;9.1%/&plusmn;5.3%. <code>czkawka</code> was tested at its default precision-first threshold designed to avoid accidental deletion.</p>
+          <p style="font-size:0.82rem;color:var(--text-dim);margin-bottom:12px"><strong>Methodology &amp; Fairness Notes:</strong> Ranked queries used Oracle-K (<code>--top |GT|</code> / <code>-t |GT|</code>), which represents an <strong>optimistic upper bound for ranked retrieval</strong> since real users do not know <code>|GT|</code> in advance. T7 compares two different ViT-B/32 checkpoints — <code>picgrep</code> uses OpenAI CLIP ViT-B/32 (WIT-400M, UINT8/Q8, 224px) while <code>rclip v5.1.6</code> uses OpenCLIP <code>ViT-B-32-256-datacomp_s34b_b86k</code> (DataComp-1B, FP32, 256px) — and at <code>N=128</code> (<code>GT=11</code>/<code>19</code>), a single image shifts F1 by &plusmn;9.1%/&plusmn;5.3%. <code>czkawka v12.0.2</code> was tested with <code>-m 1 -s 16 -H</code> (<code>-s</code> = max-difference <code>0–40</code>, default hash size <code>-c 16</code>, cache disabled).</p>
           <details style="margin-bottom:8px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 14px">
             <summary style="cursor:pointer;font-weight:600;font-size:0.88rem;color:var(--text)">Show exact verbatim CLI commands run for picgrep, rclip &amp; czkawka</summary>
             <pre style="margin-top:10px;font-size:0.78rem;overflow-x:auto"><code># T1 Counting:  picgrep -r -l "person{2}" ./coco128  |  rclip --json -t 10 "two people"
@@ -191,8 +191,8 @@
 # T4 OCR+Obj:   picgrep -r -l "-blur person text:/INV-\d+/" ./qa120  |  rclip --json -t 12 "sharp photo of a person with INV-2026 text label" - "blurry"
 # T5 Funnel:    picgrep -r -l "-blur -dark (bottle | cup) text:/SALE-2026/" ./ec120  |  rclip --json -t 24 "sharp bright photo of bottle or cup with SALE-2026" - "blurry" - "dark"
 # T6 Near-Dup:  picgrep --similar ./img_000.jpg --top 6 -l ./sim65  |  rclip --json -t 6 ./img_000.jpg  |  czkawka_cli image -d ./sim65 -m 1 -s 16 -H -C out.json
-# T7 Open/Hyb:  picgrep --top 11 'clip:"wild animals in nature"' ./coco128  |  picgrep --top 10 '-blur clip:"wild animals in nature" -person' ./coco128  |  rclip --json -n -t 11 "wild animals in nature"
-# 1K Scaling:   picgrep -r --top 10 'clip:"wild animals in nature"' ./s1k  |  rclip --json -t 10 "photo"  |  picgrep -r -c "person" ./s1k  |  picgrep -r -c "-blur -dark" ./s1k  |  czkawka_cli image -d ./s1k -s VeryHigh -C out.json</code></pre>
+# T7 Open/Hyb:  picgrep --top 11 'clip:"wild animals in nature"' ./coco128  |  picgrep --top 10 '-blur clip:"wild animals in nature" -person' ./coco128  |  rclip --json -t 11 "wild animals in nature"
+# 1K Scaling:   picgrep -r --top 10 'clip:"wild animals in nature"' ./s1k  |  rclip --json -t 10 "photo"  |  picgrep -r -c "person" ./s1k  |  picgrep -r -c "-blur -dark" ./s1k  |  czkawka_cli image -d ./s1k -m 1 -s 16 -H -C out.json</code></pre>
           </details>
         </div>
 

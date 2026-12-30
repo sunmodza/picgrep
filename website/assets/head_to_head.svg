@@ -136,7 +136,7 @@
     <text x="496" y="28" class="v-pg">1.000 (3.1s)</text>
     <rect x="148" y="33" width="309" height="11" rx="3" fill="url(#rcBar)"/>
     <text x="0" y="43" class="mono">rclip (OpenCLIP)</text>
-    <text x="465" y="43" class="v-rc">0.909 (5.5s)</text>
+    <text x="465" y="43" class="v-rc">0.909 (3.0s)</text>
   </g>
 
   <!-- RIGHT TOP PANEL: Warm Query Latency -->
@@ -177,8 +177,8 @@
     <text x="187" y="11" class="v-pg">49.4 MB · 336 ms (2,979/s)</text>
 
     <text x="0" y="37" class="mono">czkawka pHash (0-ML)</text>
-    <rect x="152" y="27" width="28" height="12" rx="3" fill="url(#czBar)"/>
-    <text x="188" y="37" class="v-cz">51.2 MB · 367 ms (2,727/s)</text>
+    <rect x="152" y="27" width="27" height="12" rx="3" fill="url(#czBar)"/>
+    <text x="187" y="37" class="v-cz">49.6 MB · 340 ms (2,940/s)</text>
 
     <text x="0" y="63" class="mono">picgrep Nano (1K NN)</text>
     <rect x="152" y="53" width="42" height="12" rx="3" fill="url(#pgBar)"/>

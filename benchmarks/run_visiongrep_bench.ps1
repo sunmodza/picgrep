@@ -48,9 +48,10 @@ function Run-Proc([string]$Exe, [string[]]$ArgsList, [string]$WorkDir = "") {
 }
 
 function Clear-RclipDb {
-  $dbDir = Join-Path $env:LOCALAPPDATA "rclip"
-  if (Test-Path $dbDir) {
-    Get-ChildItem $dbDir -Filter "*.sqlite*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  foreach ($dbDir in @((Join-Path $env:APPDATA "rclip"), (Join-Path $env:LOCALAPPDATA "rclip"))) {
+    if (Test-Path $dbDir) {
+      Get-ChildItem $dbDir -Filter "*.sqlite*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
   }
 }
 
@@ -284,7 +285,7 @@ $rcT6Met = Eval-Metrics (Parse-NamesFromRclipJson $rcT6Cold.Stdout) $gtT6
 
 $czOutFile = Join-Path $scratch "cz_t6.json"
 if (Test-Path $czOutFile) { Remove-Item $czOutFile -Force }
-$czT6 = Run-Proc $czkawkaExe @("image", "-d", $t6Dir, "-s", "Medium", "-C", $czOutFile)
+$czT6 = Run-Proc $czkawkaExe @("image", "-d", $t6Dir, "-m", "1", "-s", "16", "-H", "-C", $czOutFile)
 $czNames = @()
 if (Test-Path $czOutFile) {
   $czData = Get-Content $czOutFile -Raw | ConvertFrom-Json
@@ -321,7 +322,7 @@ $rc1kWarmN = Run-Proc $rclipExe @("--json", "-n", "-t", "10", "photo") $s1000Dir
 
 $cz1kOut = Join-Path $scratch "cz_1k.json"
 if (Test-Path $cz1kOut) { Remove-Item $cz1kOut -Force }
-$cz1kCold = Run-Proc $czkawkaExe @("image", "-d", $s1000Dir, "-s", "VeryHigh", "-C", $cz1kOut)
+$cz1kCold = Run-Proc $czkawkaExe @("image", "-d", $s1000Dir, "-m", "1", "-s", "16", "-H", "-C", $cz1kOut)
 
 Write-Host "  picgrep (quality, 1K): Cold=$($pg1kCold.WallMs)ms ($($pg1kCold.PeakMb)MB) | Warm=$($pg1kWarm.WallMs)ms ($($pg1kWarm.PeakMb)MB)"
 Write-Host "  rclip   (CLIP, 1K)   : Cold=$($rc1kCold.WallMs)ms ($($rc1kCold.PeakMb)MB) | Warm=$($rc1kWarm.WallMs)ms | Warm(-n)=$($rc1kWarmN.WallMs)ms ($($rc1kWarmN.PeakMb)MB)"
