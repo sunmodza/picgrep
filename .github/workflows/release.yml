@@ -179,7 +179,7 @@ jobs:
             ort_pkg: onnxruntime-linux-x64-1.20.1.tgz
             ort_lib_glob: "lib/libonnxruntime.so*"
             ort_dest: libonnxruntime.so
-          - os: macos-latest
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             ext: tar.gz
             bin: picgrep
