@@ -129,28 +129,29 @@
     <rect x="92" y="70" width="200" height="14" rx="3" fill="url(#gBs)"/>
     <text x="300" y="81" class="v-bs">5.09M · 390 imgs · $0.154</text>
 
-    <text x="0" y="116" class="sub">Avg Wall: pi_picgrep 45.2s (1.85x faster) vs pi_rclip 66.5s vs baseline 83.6s</text>
+    <text x="0" y="116" class="sub">Strict exclusion task (A2): picgrep 27K tok · 0 imgs vs baseline 717K tok (26.5x fewer)</text>
   </g>
 
-  <!-- RIGHT BOTTOM PANEL: Task A2 Knockout (card x=572..1096, width=524) -->
+  <!-- RIGHT BOTTOM PANEL: Avg Wall-Clock Time (card x=572..1096, width=524) -->
   <rect x="572" y="324" width="524" height="208" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
-  <text x="590" y="352" class="ptitle">3. Task A2 Knockout: "person, ZERO car/bus/truck" (3-Model Avg)</text>
-  <text x="590" y="370" class="sub">26.5x fewer tokens vs baseline · 18.1x fewer vs rclip · 0 images read</text>
+  <text x="590" y="352" class="ptitle">3. Avg Time per Task (15 Trials/Arm)</text>
+  <text x="590" y="370" class="sub">Lower is better — picgrep finishes 1.85x faster than baseline, 1.47x faster than rclip</text>
 
   <!-- Max bar = 200px starting at x=92 (relative to 590 -> bar ends <= 882, leaving 214px for labels!) -->
   <g transform="translate(590, 394)">
     <text x="0" y="12" class="mono">pi_picgrep</text>
-    <rect x="92" y="2" width="10" height="14" rx="3" fill="url(#gPg)"/>
-    <text x="110" y="13" class="v-pg">27K · 20.6s · 0 imgs · 0.946 F1</text>
+    <rect x="92" y="2" width="108" height="14" rx="3" fill="url(#gPg)"/>
+    <text x="208" y="13" class="v-pg">45.2 s · 1.85x faster</text>
 
     <text x="0" y="46" class="mono">pi_rclip</text>
-    <rect x="92" y="36" width="136" height="14" rx="3" fill="url(#gRc)"/>
-    <text x="236" y="47" class="v-rc">489K · 97.7s · 0.892 F1</text>
+    <rect x="92" y="36" width="159" height="14" rx="3" fill="url(#gRc)"/>
+    <text x="259" y="47" class="v-rc">66.5 s · 1.26x faster</text>
 
     <text x="0" y="80" class="mono">pi_baseline</text>
     <rect x="92" y="70" width="200" height="14" rx="3" fill="url(#gBs)"/>
-    <text x="300" y="81" class="v-bs">717K · 194s (2/3 TO)</text>
+    <text x="300" y="81" class="v-bs">83.6 s</text>
 
-    <text x="0" y="116" class="sub">A7 Open Concept ("wild animals"): pi_picgrep 0.939 vs pi_rclip 0.879 vs base 0.818</text>
+    <text x="0" y="108" class="sub">Per model (picgrep / rclip / baseline): GPT-6 Luna 42.5 / 72.7 / 89.8s</text>
+    <text x="0" y="124" class="sub">Qwen4 40.1 / 74.1 / 81.9s · Haiku 5.5 53.1 / 52.8 / 79.0s (tie with rclip)</text>
   </g>
 </svg>
