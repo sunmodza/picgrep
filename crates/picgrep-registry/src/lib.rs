@@ -1,6 +1,12 @@
 //! Model package manager, pointer registry, manifest validation, and SHA-256 weight storage.
 
+pub mod custom;
 pub mod starter;
+
+pub use custom::{
+    fetch_hf_labels, normalize_label_token, parse_hf_id2label, resolve_model_source_url,
+    CustomPackReport, CustomPackSpec, ResolvedSource, TIER1_ONNX_RUNNERS,
+};
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -191,12 +197,22 @@ impl PackageManager {
             .collect())
     }
 
-    /// Installs either a single package (`yolo/coco`) or a bundle (`@bundle/starter`).
+    /// Installs a single package (`yolo/coco`), a bundle (`@bundle/starter`), or a local `manifest.yaml` file.
     pub fn install(
         &self,
         spec: &str,
         opts: &InstallOptions,
     ) -> Result<Vec<InstallReport>, RegistryError> {
+        let as_path = Path::new(spec);
+        if as_path.is_file()
+            && matches!(
+                as_path.extension().and_then(|e| e.to_str()),
+                Some("yaml" | "yml")
+            )
+        {
+            return Ok(vec![self.install_from_yaml_file(as_path, opts)?]);
+        }
+
         if let Some(bundle_name) = spec.strip_prefix("@bundle/") {
             let bundles = self.available_bundles()?;
             let bundle = bundles
@@ -515,42 +531,44 @@ fn download_and_verify_weight(weight: &WeightSource, dest: &Path) -> Result<(), 
     let mut hasher = Sha256::new();
     let mut out_file = File::create(&tmp_path)?;
 
-    let copy_res: Result<(), RegistryError> = if let Some(local) =
-        weight.url.strip_prefix("file://")
-    {
-        let mut src = File::open(local).map_err(|e| RegistryError::DownloadFailed {
-            url: weight.url.clone(),
-            reason: e.to_string(),
-        })?;
-        stream_and_hash(&mut src, &mut out_file, &mut hasher).map_err(RegistryError::Io)
-    } else if weight.url.starts_with("http://") || weight.url.starts_with("https://") {
-        let size_hint = weight
-            .size_bytes
-            .map(|b| format!(" ({:.1} MB)", b as f64 / (1024.0 * 1024.0)))
-            .unwrap_or_default();
-        eprintln!("  Downloading {}{} ...", weight.name, size_hint);
-        let agent = ureq::AgentBuilder::new()
-            .user_agent(concat!("picgrep/", env!("CARGO_PKG_VERSION")))
-            .timeout_connect(std::time::Duration::from_secs(30))
-            .timeout_read(std::time::Duration::from_secs(300))
-            .build();
-        let resp = agent
-            .get(&weight.url)
-            .call()
-            .map_err(|e| RegistryError::DownloadFailed {
+    let copy_res: Result<(), RegistryError> =
+        if let Some(local) = weight.url.strip_prefix("file://") {
+            let mut src = File::open(local).map_err(|e| RegistryError::DownloadFailed {
                 url: weight.url.clone(),
                 reason: e.to_string(),
             })?;
-        let mut reader = resp.into_reader();
-        stream_and_hash(&mut reader, &mut out_file, &mut hasher).map_err(RegistryError::Io)
-    } else {
-        // Allow direct local filesystem paths in private registries.
-        let mut src = File::open(&weight.url).map_err(|e| RegistryError::DownloadFailed {
-            url: weight.url.clone(),
-            reason: e.to_string(),
-        })?;
-        stream_and_hash(&mut src, &mut out_file, &mut hasher).map_err(RegistryError::Io)
-    };
+            stream_and_hash(&mut src, &mut out_file, &mut hasher).map_err(RegistryError::Io)
+        } else if weight.url.starts_with("http://") || weight.url.starts_with("https://") {
+            let size_hint = weight
+                .size_bytes
+                .map(|b| format!(" ({:.1} MB)", b as f64 / (1024.0 * 1024.0)))
+                .unwrap_or_default();
+            eprintln!("  Downloading {}{} ...", weight.name, size_hint);
+            let agent = ureq::AgentBuilder::new()
+                .user_agent(concat!("picgrep/", env!("CARGO_PKG_VERSION")))
+                .timeout_connect(std::time::Duration::from_secs(30))
+                .timeout_read(std::time::Duration::from_secs(300))
+                .build();
+            let mut req = agent.get(&weight.url);
+            if weight.url.starts_with("https://huggingface.co/") {
+                if let Some(tok) = custom::hf_token_from_env() {
+                    req = req.set("Authorization", &format!("Bearer {tok}"));
+                }
+            }
+            let resp = req.call().map_err(|e| RegistryError::DownloadFailed {
+                url: weight.url.clone(),
+                reason: e.to_string(),
+            })?;
+            let mut reader = resp.into_reader();
+            stream_and_hash(&mut reader, &mut out_file, &mut hasher).map_err(RegistryError::Io)
+        } else {
+            // Allow direct local filesystem paths in private registries.
+            let mut src = File::open(&weight.url).map_err(|e| RegistryError::DownloadFailed {
+                url: weight.url.clone(),
+                reason: e.to_string(),
+            })?;
+            stream_and_hash(&mut src, &mut out_file, &mut hasher).map_err(RegistryError::Io)
+        };
 
     if let Err(err) = copy_res {
         let _ = fs::remove_file(&tmp_path);

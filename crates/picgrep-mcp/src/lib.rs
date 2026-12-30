@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use picgrep_cache::CacheStore;
-use picgrep_core::{PicgrepConfig, PicgrepPaths};
+use picgrep_core::{ColorOrder, InputScale, PicgrepConfig, PicgrepPaths, PreprocessSpec, Role};
 use picgrep_engine::{
     advise_query, generate_contact_sheet, ContactSheetOptions, MatchRecord, SearchEngine,
     SearchInput, SearchOptions,
 };
-use picgrep_registry::{InstallOptions, PackageManager};
+use picgrep_registry::{CustomPackSpec, InstallOptions, PackageManager};
 use picgrep_runners::{compute_visual_embedding, decode_image_file_with_limit};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,6 +22,7 @@ pub const MCP_TOOLS: &[&str] = &[
     "picgrep_models",
     "picgrep_packs",
     "picgrep_install",
+    "picgrep_add_pack",
     "picgrep_vocab",
     "picgrep_plan",
     "picgrep_explain",
@@ -237,6 +238,30 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "picgrep_add_pack",
+            "description": "Register and install a personal Tier-1 ONNX model pack from Hugging Face (`hf://owner/repo/model.onnx` or `https://huggingface.co/...`), HTTPS, or a local `.onnx` file. Auto-computes SHA-256 and auto-discovers `id2label` from Hugging Face `config.json` when `classes`/`tags` are omitted.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Pack ID in `namespace/name` format (e.g. `my/helmet`)" },
+                    "from": { "type": "string", "description": "Model source: `hf://owner/repo/model.onnx`, Hugging Face URL, HTTPS URL, or local `.onnx` path" },
+                    "role": { "type": "string", "enum": ["detector", "classifier", "ocr", "open_vocab"], "default": "detector" },
+                    "runner": { "type": "string", "enum": ["onnx-yolo", "onnx-classifier", "onnx-ocr", "onnx-clip"], "description": "Optional Tier-1 ONNX runner (auto-selected from role if omitted)" },
+                    "classes": { "type": "array", "items": { "type": "string" }, "description": "Class names for detectors (optional if HF repo has config.json id2label)" },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Tag names for classifiers (optional if HF repo has config.json id2label)" },
+                    "sha256": { "type": "string", "description": "Optional expected SHA-256 hex digest (auto-computed if omitted)" },
+                    "license": { "type": "string", "default": "custom" },
+                    "description": { "type": "string" },
+                    "conf": { "type": "number", "default": 0.35 },
+                    "input_size": { "type": "integer", "description": "Square input size in pixels (e.g. 640 or 224)" },
+                    "color_order": { "type": "string", "enum": ["rgb", "bgr"], "default": "rgb" },
+                    "scale": { "type": "string", "enum": ["unit", "raw255", "symmetric", "imagenet"], "default": "unit" },
+                    "decode_grid": { "type": "boolean", "default": false }
+                },
+                "required": ["id", "from"]
+            }
+        },
+        {
             "name": "picgrep_vocab",
             "description": "List queryable vocabulary terms, provider packages, aliases, and collisions derived from installed model manifests.",
             "inputSchema": {
@@ -296,6 +321,7 @@ fn dispatch_tool(name: &str, args: &Value, paths: &PicgrepPaths) -> Value {
         "picgrep_models" => tool_models(paths),
         "picgrep_packs" => tool_packs(args, paths),
         "picgrep_install" => tool_install(args, paths),
+        "picgrep_add_pack" => tool_add_pack(args, paths),
         "picgrep_vocab" => tool_vocab(paths),
         "picgrep_plan" => tool_plan(args, paths),
         "picgrep_explain" => tool_explain(args, paths),
@@ -514,6 +540,117 @@ fn tool_install(args: &Value, paths: &PicgrepPaths) -> Value {
             "installed_count": reports.len(),
             "installed": reports
         })),
+        Err(e) => tool_err(e.to_string()),
+    }
+}
+
+fn tool_add_pack(args: &Value, paths: &PicgrepPaths) -> Value {
+    let Some(id) = args.get("id").and_then(Value::as_str) else {
+        return tool_err("missing required argument `id`".into());
+    };
+    let Some(from) = args.get("from").and_then(Value::as_str) else {
+        return tool_err("missing required argument `from`".into());
+    };
+    let role_str = args
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("detector");
+    let role = match role_str.to_ascii_lowercase().as_str() {
+        "detector" => Role::Detector,
+        "classifier" => Role::Classifier,
+        "enricher" => Role::Enricher,
+        "ocr" => Role::Ocr,
+        "open_vocab" | "open-vocab" | "clip" => Role::OpenVocab,
+        other => {
+            return tool_err(format!(
+                "invalid `role` `{other}` (expected detector, classifier, ocr, open_vocab)"
+            ));
+        }
+    };
+    let color_order = match args
+        .get("color_order")
+        .and_then(Value::as_str)
+        .unwrap_or("rgb")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "rgb" => ColorOrder::Rgb,
+        "bgr" => ColorOrder::Bgr,
+        other => {
+            return tool_err(format!(
+                "invalid `color_order` `{other}` (expected rgb or bgr)"
+            ))
+        }
+    };
+    let scale = match args
+        .get("scale")
+        .and_then(Value::as_str)
+        .unwrap_or("unit")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "unit" => InputScale::Unit,
+        "raw255" => InputScale::Raw255,
+        "symmetric" => InputScale::Symmetric,
+        "imagenet" => InputScale::Imagenet,
+        other => {
+            return tool_err(format!(
+                "invalid `scale` `{other}` (expected unit, raw255, symmetric, imagenet)"
+            ));
+        }
+    };
+    let decode_grid = args
+        .get("decode_grid")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let pm = match PackageManager::new(paths.clone()) {
+        Ok(pm) => pm,
+        Err(e) => return tool_err(e.to_string()),
+    };
+
+    let spec = CustomPackSpec {
+        id: id.to_string(),
+        from: from.to_string(),
+        role,
+        runner: args
+            .get("runner")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        classes: extract_string_array(args, "classes"),
+        tags: extract_string_array(args, "tags"),
+        sha256: args
+            .get("sha256")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        license: args
+            .get("license")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        description: args
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        default_conf: args.get("conf").and_then(Value::as_f64).map(|v| v as f32),
+        input_size: args
+            .get("input_size")
+            .and_then(Value::as_u64)
+            .map(|n| [n as u32, n as u32]),
+        cost: None,
+        preprocess: PreprocessSpec {
+            color_order,
+            scale,
+            decode_grid,
+            ..PreprocessSpec::default()
+        },
+        commercial_only: args
+            .get("commercial_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+
+    match pm.add_custom_pack(&spec) {
+        Ok(report) => tool_ok(json!(report)),
         Err(e) => tool_err(e.to_string()),
     }
 }
@@ -972,7 +1109,7 @@ mod tests {
 
     #[test]
     fn mcp_exposes_core_tools_and_handles_jsonrpc_lifecycle() {
-        assert_eq!(MCP_TOOLS.len(), 8);
+        assert_eq!(MCP_TOOLS.len(), 9);
         let tmp = tempfile::tempdir().unwrap();
         let paths = PicgrepPaths::from_root(tmp.path());
 
@@ -1009,7 +1146,7 @@ mod tests {
         assert_eq!(lines[0]["result"]["serverInfo"]["name"], "picgrep");
 
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
 
         assert_eq!(lines[2]["result"]["isError"], false);
         assert!(lines[2]["result"]["content"][0]["text"]

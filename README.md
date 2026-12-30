@@ -112,7 +112,7 @@ pi install git:github.com/sunmodza/picgrep                    # Pi Coding Agent
 
 **Option 2 — MCP Server (best for apps without a terminal: Claude Desktop, Cursor, Windsurf, Cline):**
 
-Published on the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sunmodza/picgrep)** (`io.github.sunmodza/picgrep`). Exposes 8 typed tools (`picgrep_search`, `picgrep_contact_sheet`, `picgrep_packs`, `picgrep_install`, `picgrep_plan`, `picgrep_explain`, `picgrep_models`, `picgrep_vocab`) over local stdio:
+Published on the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sunmodza/picgrep)** (`io.github.sunmodza/picgrep`). Exposes 9 typed tools (`picgrep_search`, `picgrep_contact_sheet`, `picgrep_packs`, `picgrep_install`, `picgrep_add_pack`, `picgrep_plan`, `picgrep_explain`, `picgrep_models`, `picgrep_vocab`) over local stdio:
 
 ```json
 {
@@ -205,10 +205,16 @@ Tested on CPU-only **Intel Core Ultra 7 270K Plus** (`picgrep v0.2.1` vs `rclip 
 | **Open-Vocab & VLM Bridges** | `clip/open` (CLIP ViT-B/32), `grounding/dino`, `ollama/vision`, `vllm/qwen25-vl`, `vllm/gemma3-vision` |
 | **One-Command Bundles** | `@bundle/starter`, `@bundle/lite`, `@bundle/qa`, `@bundle/ecommerce`, `@bundle/cctv`, `@bundle/moderation`, `@bundle/docs`, `@bundle/pro` |
 
-**Bring your own model:**
-- **Custom `.onnx` model (no Python):** Add a short `manifest.yaml` with your class names and SHA-256 hash — works natively in Rust.
-- **Custom Python / PyTorch / VLM plugin:** Connect any local script or server over JSON-RPC (`picgrep trust <pkg>`).
-- **Share a pack with the community:** Use the **[Web Pack Builder](https://sunmodza.github.io/picgrep/submit.html)** or see [`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md).
+**Bring your own model (Hugging Face or local `.onnx` — no Python):**
+```bash
+# Add any ONNX model directly from Hugging Face (auto-hashes SHA-256 & reads config.json id2label)
+picgrep pack add my/helmet --from hf://owner/repo/helmet.onnx --role detector --classes helmet,vest
+
+# Or add a local .onnx file or local manifest.yaml
+picgrep pack add factory/defect --from ./defect.onnx --role detector --classes scratch,dent
+picgrep install ./my-custom-pack.yaml
+```
+- Supports private Hugging Face repos via `HF_TOKEN`, custom Python/PyTorch/VLM plugins over JSON-RPC (`picgrep trust <pkg>`), and community submissions via the **[Web Pack Builder](https://sunmodza.github.io/picgrep/submit.html)** ([`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md)).
 
 ---
 

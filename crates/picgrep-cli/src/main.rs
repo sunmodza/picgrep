@@ -10,12 +10,12 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use picgrep_cache::CacheStore;
-use picgrep_core::PicgrepPaths;
+use picgrep_core::{ColorOrder, InputScale, PicgrepPaths, PreprocessSpec, Role};
 use picgrep_engine::{
     advise_query, generate_contact_sheet, ContactSheetOptions, ExitCode, MatchRecord, SearchEngine,
     SearchInput, SearchOptions,
 };
-use picgrep_registry::{InstallOptions, PackageManager};
+use picgrep_registry::{CustomPackSpec, InstallOptions, PackageManager};
 use picgrep_runners::{compute_visual_embedding, decode_image_file_with_limit};
 
 #[derive(Debug, Clone, Parser)]
@@ -164,6 +164,11 @@ enum Commands {
         #[arg(long = "json")]
         json: bool,
     },
+    /// Manage custom personal model packs (Hugging Face `.onnx` URLs or local `.onnx` files)
+    Pack {
+        #[command(subcommand)]
+        action: Box<PackCommands>,
+    },
     /// Manage model registries (central & private)
     Registry {
         #[command(subcommand)]
@@ -232,6 +237,60 @@ enum Commands {
     },
     /// Start the MCP JSON-RPC 2.0 stdio server for AI coding agents
     Mcp,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+enum PackCommands {
+    /// Register and install a personal ONNX model pack from Hugging Face (`hf://...`), HTTPS, or a local `.onnx` file
+    Add {
+        /// Pack ID in `namespace/name` format (e.g. `my/helmet` or `factory/defect`)
+        id: String,
+        /// Model source: `hf://owner/repo/model.onnx`, Hugging Face URL, HTTPS URL, or local `.onnx` path
+        #[arg(long = "from", value_name = "SOURCE")]
+        from: String,
+        /// Capability role: `detector`, `classifier`, `ocr`, or `open_vocab`
+        #[arg(long = "role", default_value = "detector")]
+        role: String,
+        /// Optional Tier-1 ONNX runner (`onnx-yolo`, `onnx-classifier`, `onnx-ocr`, `onnx-clip`)
+        #[arg(long = "runner")]
+        runner: Option<String>,
+        /// Comma-separated class names for detectors (auto-fetched from HF `config.json` if omitted)
+        #[arg(long = "classes", value_delimiter = ',')]
+        classes: Vec<String>,
+        /// Comma-separated tag names for classifiers (auto-fetched from HF `config.json` if omitted)
+        #[arg(long = "tags", value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Optional expected SHA-256 hex digest (auto-computed and pinned if omitted)
+        #[arg(long = "sha256")]
+        sha256: Option<String>,
+        /// License identifier (e.g. `MIT`, `Apache-2.0`, `custom`)
+        #[arg(long = "license")]
+        license: Option<String>,
+        /// Human-readable pack description
+        #[arg(long = "description")]
+        description: Option<String>,
+        /// Default confidence threshold (e.g. `0.35`)
+        #[arg(long = "conf")]
+        conf: Option<f32>,
+        /// Square input size in pixels (e.g. `640` for YOLO, `224` for ViT)
+        #[arg(long = "input-size")]
+        input_size: Option<u32>,
+        /// Input channel order: `rgb` (default) or `bgr` (YOLOX)
+        #[arg(long = "color-order", default_value = "rgb")]
+        color_order: String,
+        /// Input normalization: `unit` ([0,1], default), `raw255` (YOLOX), `symmetric` ([-1,1]), `imagenet`
+        #[arg(long = "scale", default_value = "unit")]
+        scale: String,
+        /// Enable anchor-free stride grid decoding (for raw YOLOX outputs)
+        #[arg(long = "decode-grid")]
+        decode_grid: bool,
+        /// Refuse non-commercial licenses
+        #[arg(long = "commercial-only")]
+        commercial_only: bool,
+        /// Output structured JSON report
+        #[arg(long = "json")]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -674,6 +733,122 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 }
             }
         }
+        Commands::Pack { action } => match *action {
+            PackCommands::Add {
+                id,
+                from,
+                role,
+                runner,
+                classes,
+                tags,
+                sha256,
+                license,
+                description,
+                conf,
+                input_size,
+                color_order,
+                scale,
+                decode_grid,
+                commercial_only,
+                json,
+            } => {
+                let parsed_role = match role.to_ascii_lowercase().as_str() {
+                    "detector" => Role::Detector,
+                    "classifier" => Role::Classifier,
+                    "enricher" => Role::Enricher,
+                    "ocr" => Role::Ocr,
+                    "open_vocab" | "open-vocab" | "clip" => Role::OpenVocab,
+                    other => {
+                        eprintln!("picgrep pack add: unknown role `{other}` (expected detector, classifier, ocr, open_vocab)");
+                        return ExitCode::Error;
+                    }
+                };
+                let parsed_color = match color_order.to_ascii_lowercase().as_str() {
+                    "rgb" => ColorOrder::Rgb,
+                    "bgr" => ColorOrder::Bgr,
+                    other => {
+                        eprintln!(
+                            "picgrep pack add: unknown color-order `{other}` (expected rgb or bgr)"
+                        );
+                        return ExitCode::Error;
+                    }
+                };
+                let parsed_scale = match scale.to_ascii_lowercase().as_str() {
+                    "unit" => InputScale::Unit,
+                    "raw255" => InputScale::Raw255,
+                    "symmetric" => InputScale::Symmetric,
+                    "imagenet" => InputScale::Imagenet,
+                    other => {
+                        eprintln!("picgrep pack add: unknown scale `{other}` (expected unit, raw255, symmetric, imagenet)");
+                        return ExitCode::Error;
+                    }
+                };
+                let pm = match PackageManager::new(paths) {
+                    Ok(pm) => pm,
+                    Err(e) => {
+                        eprintln!("picgrep: {e}");
+                        return ExitCode::Error;
+                    }
+                };
+                let spec = CustomPackSpec {
+                    id,
+                    from,
+                    role: parsed_role,
+                    runner,
+                    classes: classes
+                        .into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                    tags: tags
+                        .into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                    sha256,
+                    license,
+                    description,
+                    default_conf: conf,
+                    input_size: input_size.map(|n| [n, n]),
+                    cost: None,
+                    preprocess: PreprocessSpec {
+                        color_order: parsed_color,
+                        scale: parsed_scale,
+                        decode_grid,
+                        ..PreprocessSpec::default()
+                    },
+                    commercial_only,
+                };
+                match pm.add_custom_pack(&spec) {
+                    Ok(rep) => {
+                        if json {
+                            println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+                        } else {
+                            println!(
+                                "Added custom pack `{}` [{} · {}] ({} labels{})",
+                                rep.package_id,
+                                rep.role,
+                                rep.runner,
+                                rep.labels_count,
+                                if rep.labels_auto_discovered {
+                                    ", auto-discovered from Hugging Face config.json"
+                                } else {
+                                    ""
+                                }
+                            );
+                            println!("  Source:   {}", rep.resolved_url);
+                            println!("  SHA-256:  {}", rep.sha256);
+                            println!("  Manifest: {}", rep.manifest_path);
+                        }
+                        ExitCode::Match
+                    }
+                    Err(e) => {
+                        eprintln!("picgrep pack add: {e}");
+                        ExitCode::Error
+                    }
+                }
+            }
+        },
         Commands::Registry { action } => {
             let pm = match PackageManager::new(paths) {
                 Ok(pm) => pm,
