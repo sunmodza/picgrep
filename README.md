@@ -112,7 +112,7 @@ pi install git:github.com/sunmodza/picgrep                    # Pi Coding Agent
 
 **Option 2 — MCP Server (best for apps without a terminal: Claude Desktop, Cursor, Windsurf, Cline):**
 
-Published on the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sunmodza/picgrep)** (`io.github.sunmodza/picgrep`). Exposes 6 typed tools (`picgrep_search`, `picgrep_contact_sheet`, `picgrep_plan`, `picgrep_explain`, `picgrep_models`, `picgrep_vocab`) over local stdio:
+Published on the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sunmodza/picgrep)** (`io.github.sunmodza/picgrep`). Exposes 8 typed tools (`picgrep_search`, `picgrep_contact_sheet`, `picgrep_packs`, `picgrep_install`, `picgrep_plan`, `picgrep_explain`, `picgrep_models`, `picgrep_vocab`) over local stdio:
 
 ```json
 {

@@ -1,5 +1,6 @@
 //! Model Context Protocol (MCP) JSON-RPC 2.0 stdio server (`picgrep mcp`, FR-5.5).
 
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,7 +11,8 @@ use picgrep_engine::{
     advise_query, generate_contact_sheet, ContactSheetOptions, MatchRecord, SearchEngine,
     SearchInput, SearchOptions,
 };
-use picgrep_registry::PackageManager;
+use picgrep_registry::{InstallOptions, PackageManager};
+use picgrep_runners::{compute_visual_embedding, decode_image_file_with_limit};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -18,6 +20,8 @@ use serde_json::{json, Value};
 pub const MCP_TOOLS: &[&str] = &[
     "picgrep_search",
     "picgrep_models",
+    "picgrep_packs",
+    "picgrep_install",
     "picgrep_vocab",
     "picgrep_plan",
     "picgrep_explain",
@@ -180,19 +184,23 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "picgrep_search",
-            "description": "Search and filter local images using deterministic picgrep Scene Query DSL (quantifiers, negation, spatial relations, anchors, OCR, attributes). Returns structured JSON matches and optional contact sheet.",
+            "description": "Search and filter local images using picgrep Scene Query DSL (exact counts, strict negation, spatial relations, anchors, OCR regex, open-vocab CLIP) and/or visual similarity (`similar`). Set `paths_only: true` for compact token-saving results.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Scene query DSL expression (e.g. `cat{2} on sofa -dog` or `-blur red`)" },
+                    "query": { "type": "string", "description": "Scene query DSL expression (e.g. `cat{2} on sofa -dog`, `-dark text:/Error 500/ @top`, or `clip:\"wild animals\"`). Optional if `similar` is provided." },
                     "paths": { "type": "array", "items": { "type": "string" }, "description": "Files or directories to scan" },
                     "recursive": { "type": "boolean", "default": true },
-                    "limit": { "type": "integer", "minimum": 1 },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Stop after finding N matches" },
+                    "top": { "type": "integer", "minimum": 1, "description": "Rank matches descending by similarity/CLIP score and return top N" },
+                    "similar": { "type": "string", "description": "Reference image path for zero-ML visual similarity / near-duplicate search" },
+                    "paths_only": { "type": "boolean", "default": false, "description": "Return only matching file paths (saves ~30x tokens vs full detections)" },
+                    "exclude": { "type": "array", "items": { "type": "string" }, "description": "Glob patterns to exclude (e.g. `*.png`, `thumbs/**`)" },
                     "invert_match": { "type": "boolean", "default": false },
                     "no_cache": { "type": "boolean", "default": false },
                     "contact_sheet": { "type": "string", "description": "Optional output image path to render matched contact sheet" }
                 },
-                "required": ["query", "paths"]
+                "required": ["paths"]
             }
         },
         {
@@ -201,6 +209,31 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {}
+            }
+        },
+        {
+            "name": "picgrep_packs",
+            "description": "Search or list all available model packs and curated bundles in the picgrep registry, showing license, cost, classes/tags, and whether each pack is already installed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional keyword filter (e.g. `ocr`, `face`, `clip`, `plate`, `nsfw`)" },
+                    "commercial_only": { "type": "boolean", "default": false, "description": "Only return commercial-friendly (MIT/Apache-2.0/BSD) packs" },
+                    "include_bundles": { "type": "boolean", "default": true, "description": "Include curated `@bundle/*` entries" }
+                }
+            }
+        },
+        {
+            "name": "picgrep_install",
+            "description": "Install a SHA-256 verified Tier-1 ONNX model pack (e.g. `clip/open`, `face/yolo`, `ocr/english`) or bundle (e.g. `@bundle/starter`, `@bundle/cctv`). Refuses Tier-2 external code plugins for safety (install & trust those from the terminal).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "package": { "type": "string", "description": "Pack ID (e.g. `clip/open`, `face/yolo`) or bundle (e.g. `@bundle/starter`)" },
+                    "commercial_only": { "type": "boolean", "default": false, "description": "Refuse non-commercial licenses" },
+                    "manifest_only": { "type": "boolean", "default": false, "description": "Install manifest metadata without downloading weights" }
+                },
+                "required": ["package"]
             }
         },
         {
@@ -213,7 +246,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "picgrep_plan",
-            "description": "Analyze any picgrep query against installed AND registry packs to report which packs are ready, which packs to install (`picgrep install ...`), and which uncovered semantic terms require a VLM/vLLM handoff with a deterministic pre-filter query.",
+            "description": "Analyze any picgrep query against installed AND registry packs to report which packs are ready, which packs to install, and which uncovered semantic terms require a Vision LLM with a local pre-filter query.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -236,7 +269,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "picgrep_contact_sheet",
-            "description": "Run a picgrep query and generate a single labeled contact sheet image grid (with bounding boxes & filenames) suitable for VLM inspection.",
+            "description": "Run a picgrep query and generate a single labeled contact sheet image grid (with bounding boxes & filenames) suitable for VLM inspection. Set `return_image: true` to return the rendered image inline as base64 MCP image content (ideal for Claude Desktop).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -249,7 +282,8 @@ fn tool_definitions() -> Value {
                     "tile_height": { "type": "integer", "default": 240 },
                     "columns": { "type": "integer", "minimum": 1 },
                     "draw_boxes": { "type": "boolean", "default": true },
-                    "draw_labels": { "type": "boolean", "default": true }
+                    "draw_labels": { "type": "boolean", "default": true },
+                    "return_image": { "type": "boolean", "default": false, "description": "Also return the rendered contact sheet inline as base64 MCP image content" }
                 },
                 "required": ["query", "paths", "output_path"]
             }
@@ -260,6 +294,8 @@ fn tool_definitions() -> Value {
 fn dispatch_tool(name: &str, args: &Value, paths: &PicgrepPaths) -> Value {
     match name {
         "picgrep_models" => tool_models(paths),
+        "picgrep_packs" => tool_packs(args, paths),
+        "picgrep_install" => tool_install(args, paths),
         "picgrep_vocab" => tool_vocab(paths),
         "picgrep_plan" => tool_plan(args, paths),
         "picgrep_explain" => tool_explain(args, paths),
@@ -320,6 +356,164 @@ fn tool_models(paths: &PicgrepPaths) -> Value {
     }
     match pm.list_installed() {
         Ok(models) => tool_ok(json!({ "models": models })),
+        Err(e) => tool_err(e.to_string()),
+    }
+}
+
+fn tool_packs(args: &Value, paths: &PicgrepPaths) -> Value {
+    let query = args.get("query").and_then(Value::as_str);
+    let commercial_only = args
+        .get("commercial_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let include_bundles = args
+        .get("include_bundles")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let pm = match PackageManager::new(paths.clone()) {
+        Ok(pm) => pm,
+        Err(e) => return tool_err(e.to_string()),
+    };
+    if pm.list_installed().map(|m| m.is_empty()).unwrap_or(false) {
+        let _ = pm.ensure_builtins_installed();
+    }
+
+    let installed_ids: BTreeSet<String> = pm
+        .list_installed()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+
+    let manifests = match pm.search(query.unwrap_or(""), commercial_only) {
+        Ok(m) => m,
+        Err(e) => return tool_err(e.to_string()),
+    };
+
+    let packs_json: Vec<Value> = manifests
+        .iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "version": m.version,
+                "role": m.role,
+                "cost": m.cost,
+                "license": m.license,
+                "commercial_friendly": m.is_commercial_friendly(),
+                "is_tier2": m.is_tier2(),
+                "mcp_installable": !m.is_tier2(),
+                "installed": installed_ids.contains(&m.id),
+                "description": m.description,
+                "classes_count": m.classes.len(),
+                "tags_count": m.tags.len(),
+                "sample_terms": m.classes.iter().chain(m.tags.iter()).take(12).cloned().collect::<Vec<_>>()
+            })
+        })
+        .collect();
+
+    let bundles_json: Vec<Value> = if include_bundles {
+        let needle = query.map(|q| q.to_ascii_lowercase());
+        pm.available_bundles()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|b| match &needle {
+                None => true,
+                Some(n) => {
+                    b.name.to_ascii_lowercase().contains(n)
+                        || b.description.to_ascii_lowercase().contains(n)
+                        || b.packages
+                            .iter()
+                            .any(|p| p.to_ascii_lowercase().contains(n))
+                }
+            })
+            .map(|b| {
+                let id = if b.name.starts_with('@') {
+                    b.name.clone()
+                } else {
+                    format!("@bundle/{}", b.name.trim_start_matches("bundle/"))
+                };
+                json!({
+                    "id": id,
+                    "description": b.description,
+                    "packages": b.packages
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    tool_ok(json!({
+        "total_packs": packs_json.len(),
+        "packs": packs_json,
+        "bundles": bundles_json
+    }))
+}
+
+fn tool_install(args: &Value, paths: &PicgrepPaths) -> Value {
+    let Some(package) = args.get("package").and_then(Value::as_str) else {
+        return tool_err("missing required argument `package`".into());
+    };
+    let commercial_only = args
+        .get("commercial_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let manifest_only = args
+        .get("manifest_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if !manifest_only && std::env::var("PICGREP_OFFLINE").ok().as_deref() == Some("1") {
+        return tool_err(
+            "PICGREP_OFFLINE=1 is set; network downloads are disabled. Run `picgrep setup` or `picgrep install` outside the offline sandbox."
+                .into(),
+        );
+    }
+
+    let pm = match PackageManager::new(paths.clone()) {
+        Ok(pm) => pm,
+        Err(e) => return tool_err(e.to_string()),
+    };
+
+    // Safety guard: refuse Tier-2 external code plugins over MCP (must be installed & trusted from terminal).
+    if let Ok(available) = pm.available_manifests() {
+        let target_ids: Vec<String> = if let Some(bundle_name) = package.strip_prefix('@') {
+            let short = bundle_name.trim_start_matches("bundle/");
+            pm.available_bundles()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|b| b.name == bundle_name || b.name == short || b.name == package)
+                .map(|b| b.packages)
+                .unwrap_or_default()
+        } else {
+            vec![package.to_string()]
+        };
+
+        for tid in &target_ids {
+            if let Some(m) = available.iter().find(|m| &m.id == tid) {
+                if m.is_tier2() {
+                    return tool_err(format!(
+                        "Refused to install Tier-2 external plugin `{}` over MCP for security. Only SHA-256 verified Tier-1 ONNX packs can be installed via MCP. Run `picgrep install {}` and `picgrep trust {}` in your terminal instead.",
+                        m.id, m.id, m.id
+                    ));
+                }
+            }
+        }
+    }
+
+    let opts = InstallOptions {
+        commercial_only,
+        manifest_only,
+        force: false,
+    };
+
+    match pm.install(package, &opts) {
+        Ok(reports) => tool_ok(json!({
+            "package": package,
+            "installed_count": reports.len(),
+            "installed": reports
+        })),
         Err(e) => tool_err(e.to_string()),
     }
 }
@@ -404,10 +598,33 @@ fn extract_paths(args: &Value) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
+fn extract_string_array(args: &Value, key: &str) -> Vec<String> {
+    args.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn tool_search(args: &Value, paths: &PicgrepPaths) -> Value {
-    let Some(query) = args.get("query").and_then(Value::as_str) else {
-        return tool_err("missing required argument `query`".into());
-    };
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let similar_path = args
+        .get("similar")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if query.is_none() && similar_path.is_none() {
+        return tool_err("missing required argument: provide `query` and/or `similar`".into());
+    }
+
     let scan_paths = match extract_paths(args) {
         Ok(p) => p,
         Err(e) => return tool_err(e),
@@ -424,34 +641,144 @@ fn tool_search(args: &Value, paths: &PicgrepPaths) -> Value {
         .get("no_cache")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let paths_only = args
+        .get("paths_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let limit = args
         .get("limit")
         .and_then(Value::as_u64)
         .map(|n| n as usize);
+    let top = args.get("top").and_then(Value::as_u64).map(|n| n as usize);
+    let exclude_patterns = extract_string_array(args, "exclude");
     let contact_sheet = args
         .get("contact_sheet")
         .and_then(Value::as_str)
         .map(PathBuf::from);
 
+    let similarity_ref = if let Some(ref_str) = similar_path {
+        let ref_img =
+            match decode_image_file_with_limit(PathBuf::from(ref_str).as_path(), Some(100.0)) {
+                Ok(img) => img,
+                Err(e) => {
+                    return tool_err(format!(
+                        "failed to decode `similar` reference image `{ref_str}`: {e}"
+                    ))
+                }
+            };
+        Some(compute_visual_embedding(&ref_img))
+    } else {
+        None
+    };
+
+    // Pure `--similar` mode without a DSL query.
+    if query.is_none() {
+        let ref_vec = similarity_ref.clone().expect("checked above");
+        let opts = SearchOptions {
+            recursive,
+            no_cache,
+            exclude_patterns,
+            similarity_ref,
+            ..Default::default()
+        };
+        let cache = Arc::new(
+            CacheStore::open_in_memory()
+                .unwrap_or_else(|_| CacheStore::open(&paths.cache_db()).expect("cache store")),
+        );
+        let engine =
+            SearchEngine::with_runners(Vec::new(), std::collections::BTreeMap::new(), cache);
+        let (mut matches, total_scanned, corrupt_skipped) =
+            match engine.execute_similarity_only(&ref_vec, SearchInput::Paths(scan_paths), &opts) {
+                Ok(v) => v,
+                Err(e) => return tool_err(e.to_string()),
+            };
+        matches.sort_by(|a, b| {
+            b.similarity_score
+                .unwrap_or(f32::NEG_INFINITY)
+                .total_cmp(&a.similarity_score.unwrap_or(f32::NEG_INFINITY))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        if let Some(k) = top.or(limit) {
+            matches.truncate(k);
+        }
+        let mut sheet_created = None;
+        if let Some(sheet_path) = contact_sheet {
+            if !matches.is_empty() {
+                if let Err(e) =
+                    generate_contact_sheet(&matches, &sheet_path, &ContactSheetOptions::default())
+                {
+                    return tool_err(e.to_string());
+                }
+                sheet_created = Some(sheet_path.display().to_string());
+            }
+        }
+        if paths_only {
+            let file_paths: Vec<String> = matches
+                .iter()
+                .map(|m| m.path.display().to_string())
+                .collect();
+            return tool_ok(json!({
+                "similar": similar_path,
+                "total_scanned": total_scanned,
+                "total_matched": file_paths.len(),
+                "corrupt_skipped": corrupt_skipped,
+                "contact_sheet": sheet_created,
+                "paths": file_paths
+            }));
+        }
+        return tool_ok(json!({
+            "similar": similar_path,
+            "total_scanned": total_scanned,
+            "total_matched": matches.len(),
+            "corrupt_skipped": corrupt_skipped,
+            "contact_sheet": sheet_created,
+            "matches": matches
+        }));
+    }
+
+    let query_str = query.expect("checked above");
     let (_, engine) = match load_pm_and_engine(paths, no_cache) {
         Ok(v) => v,
         Err(e) => return tool_err(e),
     };
 
+    let has_open_vocab = engine
+        .plan_query(query_str)
+        .map(|(_r, p)| p.stages.iter().any(|s| !s.open_vocab_prompts.is_empty()))
+        .unwrap_or(false);
+    let open_vocab_rank_mode = similarity_ref.is_none() && top.is_some() && has_open_vocab;
+    let ranking_mode = similarity_ref.is_some() || open_vocab_rank_mode;
+    let effective_limit = if ranking_mode { None } else { limit.or(top) };
+
     let opts = SearchOptions {
         recursive,
         invert_match,
-        limit,
+        limit: effective_limit,
         no_cache,
+        exclude_patterns,
+        similarity_ref,
+        open_vocab_rank_mode,
         ..Default::default()
     };
     let mut matches: Vec<MatchRecord> = Vec::new();
-    let summary = match engine.execute(query, SearchInput::Paths(scan_paths), &opts, |rec| {
+    let summary = match engine.execute(query_str, SearchInput::Paths(scan_paths), &opts, |rec| {
         matches.push(rec.clone());
     }) {
         Ok(s) => s,
         Err(e) => return tool_err(e.to_string()),
     };
+
+    if ranking_mode {
+        matches.sort_by(|a, b| {
+            b.similarity_score
+                .unwrap_or(f32::NEG_INFINITY)
+                .total_cmp(&a.similarity_score.unwrap_or(f32::NEG_INFINITY))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        if let Some(k) = top.or(limit) {
+            matches.truncate(k);
+        }
+    }
 
     let mut sheet_created = None;
     if let Some(sheet_path) = contact_sheet {
@@ -465,10 +792,29 @@ fn tool_search(args: &Value, paths: &PicgrepPaths) -> Value {
         }
     }
 
+    if paths_only {
+        let file_paths: Vec<String> = matches
+            .iter()
+            .map(|m| m.path.display().to_string())
+            .collect();
+        return tool_ok(json!({
+            "query": query_str,
+            "total_scanned": summary.total_scanned,
+            "total_matched": file_paths.len(),
+            "corrupt_skipped": summary.corrupt_skipped,
+            "short_circuited": summary.short_circuited,
+            "cache_hits": summary.cache_hits,
+            "cache_misses": summary.cache_misses,
+            "elapsed_ms": summary.elapsed_ms,
+            "contact_sheet": sheet_created,
+            "paths": file_paths
+        }));
+    }
+
     tool_ok(json!({
-        "query": query,
+        "query": query_str,
         "total_scanned": summary.total_scanned,
-        "total_matched": summary.total_matched,
+        "total_matched": matches.len(),
         "corrupt_skipped": summary.corrupt_skipped,
         "short_circuited": summary.short_circuited,
         "cache_hits": summary.cache_hits,
@@ -498,6 +844,10 @@ fn tool_contact_sheet(args: &Value, paths: &PicgrepPaths) -> Value {
         .get("limit")
         .and_then(Value::as_u64)
         .map(|n| n as usize);
+    let return_image = args
+        .get("return_image")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let sheet_opts = ContactSheetOptions {
         tile_width: args
@@ -549,11 +899,69 @@ fn tool_contact_sheet(args: &Value, paths: &PicgrepPaths) -> Value {
         return tool_err(e.to_string());
     }
 
-    tool_ok(json!({
+    let meta_payload = json!({
         "output_path": out_path.display().to_string(),
         "total_matched": summary.total_matched,
         "total_scanned": summary.total_scanned
-    }))
+    });
+
+    if return_image {
+        let bytes = match std::fs::read(&out_path) {
+            Ok(b) => b,
+            Err(e) => return tool_err(format!("failed to read generated contact sheet: {e}")),
+        };
+        let mime = match out_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("png") => "image/png",
+            Some("webp") => "image/webp",
+            _ => "image/jpeg",
+        };
+        return json!({
+            "content": [
+                {
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&meta_payload).unwrap_or_default()
+                },
+                {
+                    "type": "image",
+                    "data": encode_base64(&bytes),
+                    "mimeType": mime
+                }
+            ],
+            "isError": false
+        });
+    }
+
+    tool_ok(meta_payload)
+}
+
+/// Standard RFC 4648 base64 encoder (zero extra dependencies).
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -564,7 +972,7 @@ mod tests {
 
     #[test]
     fn mcp_exposes_core_tools_and_handles_jsonrpc_lifecycle() {
-        assert_eq!(MCP_TOOLS.len(), 6);
+        assert_eq!(MCP_TOOLS.len(), 8);
         let tmp = tempfile::tempdir().unwrap();
         let paths = PicgrepPaths::from_root(tmp.path());
 
@@ -576,6 +984,9 @@ mod tests {
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"picgrep_vocab","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"picgrep_explain","arguments":{"query":"-blur red"}}}),
             json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"picgrep_plan","arguments":{"query":"-blur red mug near forklift"}}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"picgrep_packs","arguments":{"query":"ocr"}}}),
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"picgrep_install","arguments":{"package":"yolo/coco","manifest_only":true}}}),
+            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"picgrep_install","arguments":{"package":"vllm/qwen25-vl","manifest_only":true}}}),
         ];
         let input = requests
             .iter()
@@ -592,13 +1003,13 @@ mod tests {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
 
-        // Notification produces no response -> 6 responses for 6 requests with IDs
-        assert_eq!(lines.len(), 6);
+        // Notification produces no response -> 9 responses for 9 requests with IDs
+        assert_eq!(lines.len(), 9);
         assert_eq!(lines[0]["id"], 1);
         assert_eq!(lines[0]["result"]["serverInfo"]["name"], "picgrep");
 
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 8);
 
         assert_eq!(lines[2]["result"]["isError"], false);
         assert!(lines[2]["result"]["content"][0]["text"]
@@ -622,6 +1033,21 @@ mod tests {
         let plan_txt = lines[5]["result"]["content"][0]["text"].as_str().unwrap();
         assert!(plan_txt.contains("vlm_assisted"));
         assert!(plan_txt.contains("forklift"));
+
+        // picgrep_packs returns matching OCR packs
+        assert_eq!(lines[6]["result"]["isError"], false);
+        let packs_txt = lines[6]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(packs_txt.contains("ocr/rapid"));
+
+        // picgrep_install allows Tier-1 ONNX packs
+        assert_eq!(lines[7]["result"]["isError"], false);
+        let inst_txt = lines[7]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(inst_txt.contains("yolo/coco"));
+
+        // picgrep_install refuses Tier-2 external plugins over MCP
+        assert_eq!(lines[8]["result"]["isError"], true);
+        let err_txt = lines[8]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(err_txt.contains("Tier-2"));
     }
 
     #[test]
@@ -683,5 +1109,14 @@ mod tests {
 
         // Self-corrected Turn 4 passes
         assert_eq!(resps[3]["result"]["isError"], false);
+    }
+
+    #[test]
+    fn base64_encoder_matches_rfc4648() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
     }
 }
