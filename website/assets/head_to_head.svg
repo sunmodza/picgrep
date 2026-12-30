@@ -166,30 +166,30 @@
     <text x="409" y="116" class="v-rc">243.8 ms</text>
   </g>
 
-  <!-- RIGHT BOTTOM PANEL: Peak Memory & Cold 1K Speed -->
+  <!-- RIGHT BOTTOM PANEL: Apples-to-Apples 1,000-Image Peak RAM & Cold Speed -->
   <rect x="624" y="304" width="472" height="212" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
-  <text x="642" y="332" class="ptitle">3. Peak RAM &amp; 1,000-Image Cold Throughput</text>
-  <text x="642" y="350" class="sub">Bounded Rust channels keep picgrep RAM 3.5x–12x lower than CLIP</text>
+  <text x="642" y="332" class="ptitle">3. 1,000-Image Peak RAM &amp; Cold Speed (Apples-to-Apples)</text>
+  <text x="642" y="350" class="sub">Exact same 1,000 JPEGs: CLIP-vs-CLIP, full YOLOX-Nano, and zero-ML pre-filters</text>
 
   <g transform="translate(642, 370)">
-    <text x="0" y="11" class="mono">picgrep warm (1K)</text>
-    <rect x="152" y="1" width="10" height="12" rx="3" fill="url(#pgBar)"/>
-    <text x="170" y="11" class="v-pg">15.4 MB RAM · 73 ms</text>
+    <text x="0" y="11" class="mono">picgrep heur (0-ML)</text>
+    <rect x="152" y="1" width="27" height="12" rx="3" fill="url(#pgBar)"/>
+    <text x="187" y="11" class="v-pg">49.4 MB · 336 ms (2,979/s)</text>
 
-    <text x="0" y="37" class="mono">picgrep cold (1K)</text>
-    <rect x="152" y="27" width="28" height="12" rx="3" fill="url(#pgBar)"/>
-    <text x="188" y="37" class="v-pg">49.4 MB · 336 ms (2,979/s)</text>
+    <text x="0" y="37" class="mono">czkawka pHash (0-ML)</text>
+    <rect x="152" y="27" width="28" height="12" rx="3" fill="url(#czBar)"/>
+    <text x="188" y="37" class="v-cz">51.2 MB · 367 ms (2,727/s)</text>
 
-    <text x="0" y="63" class="mono">czkawka cold (1K)</text>
-    <rect x="152" y="53" width="29" height="12" rx="3" fill="url(#czBar)"/>
-    <text x="189" y="63" class="v-cz">51.2 MB · 367 ms (2,727/s)</text>
+    <text x="0" y="63" class="mono">picgrep Nano (1K NN)</text>
+    <rect x="152" y="53" width="42" height="12" rx="3" fill="url(#pgBar)"/>
+    <text x="202" y="63" class="v-pg">75.7 MB · 14.4s (70/s) · 89ms warm</text>
 
-    <text x="0" y="89" class="mono">picgrep YOLOX-S</text>
-    <rect x="152" y="79" width="76" height="12" rx="3" fill="url(#pgBar)"/>
-    <text x="236" y="89" class="val">137.7 MB (128 COCO128)</text>
+    <text x="0" y="89" class="mono">picgrep CLIP (1K NN)</text>
+    <rect x="152" y="79" width="145" height="12" rx="3" fill="url(#pgBar)"/>
+    <text x="305" y="89" class="val">263.2 MB · 15.5s (64/s)</text>
 
-    <text x="0" y="115" class="mono">rclip CLIP (1K)</text>
+    <text x="0" y="115" class="mono">rclip CLIP (1K NN)</text>
     <rect x="152" y="105" width="270" height="12" rx="3" fill="url(#rcBar)"/>
-    <text x="428" y="115" class="v-rc">489.5 MB</text>
+    <text x="428" y="115" class="v-rc">489.5 MB · 14.4s</text>
   </g>
 </svg>

@@ -96,21 +96,23 @@ Measured on **Intel Core Ultra 7 270K Plus** (CPU-only, `picgrep v0.2.1 --releas
   <img src="docs/assets/head_to_head.svg" alt="VisionGrep-Bench v1.0 Head-to-Head: picgrep v0.2.1 vs rclip v5.1.6 vs czkawka 12.0.2" width="920" />
 </p>
 
-### Head-to-Head Accuracy (F1) & Speed (Ranked queries given Oracle-K)
+### Head-to-Head Accuracy (F1) & Speed (Ranked queries given Oracle-K upper bound)
 
 | Task | `picgrep v0.2.1` | `rclip v5.1.6` (Oracle-K) | `czkawka 12.0.2` | Takeaway |
 |------|------------------|---------------------------|------------------|----------|
 | **T1 · Exact Counting** (`person{2}`, COCO128) | **F1 `0.667`** · **`34 ms`** warm | F1 `0.300` · `245 ms` (`-n`) | N/A | **`picgrep` (+2.2× F1, 7.2× faster warm)** |
 | **T2 · Strict Negation** (`person -car -bus -truck`) | **F1 `0.946`** · **`57 ms`** warm | F1 `0.630` · `267 ms` (`-n`) | N/A | **`picgrep` (+50% F1, 4.7× faster warm)** |
 | **T3 · Spatial Anchor + OCR** (`-dark text:/Error 500/ @top`) | **F1 `1.000`** · **`54 ms`** warm | F1 `0.500` · `244 ms` (`-n`) | N/A | **`picgrep` (100% exact vs `@bottom` decoys)** |
-| **T4 · OCR Regex vs Decoy** (`INV-\d+` vs `QUOTE-2026`) | **F1 `1.000`** · **`54 ms`** warm | F1 `0.417` · `243 ms` (`-n`) | N/A | **`picgrep` (+2.4× F1; CLIP can't distinguish text)** |
+| **T4 · OCR Regex + Object QA** (`-blur person text:/INV-\d+/`) | **F1 `1.000`** · **`54 ms`** warm · `4.93 s` (`nano+ocr`) | F1 `0.417` · `243 ms` (`-n`) | N/A | **`picgrep` (+2.4× F1; CLIP can't distinguish `INV-` vs `QUOTE-`)** |
 | **T5 · Composite Funnel** (`-blur -dark (bottle\|cup) SALE-2026`) | **F1 `0.909`** (P `1.00`) · **`42 ms`** | F1 `0.708` · `260 ms` (`-n`) | N/A | **`picgrep` (+28% F1, 0 false positives)** |
 | **T6 · Image Similarity & Near-Dupes** (65 photos) | **F1 `1.000`** · **`55 ms`** (`29 MB`) | F1 `0.833` · `1,161 ms` (`414 MB`) | F1 `0.800` (P `1.00`) · `137 ms` | **`picgrep --similar` (21× faster, 14× less RAM)** |
-| **T7a · Open Concept: Wildlife** (`clip:"wild animals in nature"`) | **F1 `1.000`** · **`3.09 s`** cold (`259 MB`) | F1 `0.909` · `5.47 s` cold (`648 MB`) · **`240 ms`** warm | N/A | **`picgrep` (100% F1, 1.8× faster cold, 2.5× less RAM)**; `rclip -n` faster warm |
-| **T7b · Unseen Concept (Warm Cache)** (`clip:"outdoor sports..."`) | **F1 `0.526`** · `508 ms` (`136 MB`, **0 vision calls**) | F1 `0.474` · **`244 ms`** (`-n`) | N/A | **`picgrep` (+11% F1, 100% vision cache hit + hybrid `-person`)** |
-| **1,000 Unique JPEGs (Cold / Warm / RAM)** | **`336 ms`** / **`73 ms`** · **`15.4 MB`** | `14.41 s` / `244 ms` · `195–490 MB` | **`367 ms`** cold · `51.2 MB` | **`picgrep` 3.3× faster warm, 12× lower RAM** |
+| **T7a · Open Concept: Wildlife** (`clip:"wild animals in nature"`) | **F1 `1.000`** · **`3.09 s`** cold (`259 MB`) | F1 `0.909` · `5.47 s` cold (`648 MB`) · **`240 ms`** warm | N/A | OpenAI ViT-B/32 Q8 vs DataComp FP32 (±9% per img at GT=11); **`rclip -n` 2× faster warm** |
+| **T7b · Unseen Concept (Warm Cache)** (`clip:"outdoor sports..."`) | **F1 `0.526`** · `508 ms` (`136 MB`, **0 vision calls**) | F1 `0.474` · **`244 ms`** (`-n`) | N/A | **100% vision cache hit** + unique hybrid `-blur clip:"..." -person` |
+| **1K Scale · CLIP vs CLIP (Apples-to-Apples)** | `15.54 s` cold (**`263 MB`**) · `529 ms` warm (`137 MB`) | **`14.41 s`** cold (`490 MB`) · **`244 ms`** warm (`195 MB`) | N/A | **`rclip`** ~7% faster cold (`b=8`) & 2× faster warm CLIP; **`picgrep`** **1.86× less RAM** |
+| **1K Scale · Full Neural `yolo/coco-nano`** | **`14.36 s`** cold (**`75.7 MB`**) · **`88.5 ms`** warm (**`15.5 MB`**) | `14.41 s` cold (`490 MB`) · `244 ms` warm (`195 MB`) | N/A | Same 1K cold speed as `rclip`, **6.5× less cold RAM**, **2.8× faster warm** |
+| **1K Scale · Zero-ML Pre-Filter / pHash** | **`336 ms`** (`49 MB`) · **`73 ms`** warm (`15.4 MB`) | N/A | **`367 ms`** (`51 MB`) | Sub-second pre-filter before neural packs |
 
-> See **[docs/COMPARISON.md](docs/COMPARISON.md)** for the complete **12-tool Pros & Cons matrix** (`picgrep`, `rclip`, `visiongrep`, `mgrep`, `local-image-search`, `imgrep`, `visgrep`, `ocrs`, `czkawka`, `FiftyOne`, `Pixeltable`, `Immich`).
+> See **[docs/COMPARISON.md](docs/COMPARISON.md)** for **verbatim CLI commands for every task**, checkpoint provenance, sample-variance notes, and the complete **12-tool Pros & Cons matrix** (`picgrep`, `rclip`, `visiongrep`, `mgrep`, `local-image-search`, `imgrep`, `visgrep`, `ocrs`, `czkawka`, `FiftyOne`, `Pixeltable`, `Immich`).
 
 <p align="center">
   <img src="docs/assets/benchmarks.svg" alt="picgrep Real Pretrained ONNX and 5,000-Image SQLite WAL Cache Benchmarks on COCO128" width="920" />

@@ -124,8 +124,8 @@
                   <td><strong>picgrep (100% exact)</strong> — CLIP mixes <code>@top</code> and <code>@bottom</code> banners</td>
                 </tr>
                 <tr>
-                  <td><strong>T4 &middot; OCR Regex vs Decoy</strong><br><code>INV-\d+</code> vs <code>QUOTE-2026</code></td>
-                  <td><strong style="color:var(--green)">1.000 F1</strong> (12/12)<br><code>54.4 ms</code> warm &middot; Nano <code>4.93 s</code></td>
+                  <td><strong>T4 &middot; OCR Regex + Object QA</strong><br><code>-blur person text:/INV-\d+/</code> vs <code>QUOTE-2026</code></td>
+                  <td><strong style="color:var(--green)">1.000 F1</strong> (12/12)<br><code>54.4 ms</code> warm &middot; Cold <code>4.93 s</code> (<code>yolo/coco-nano</code> + <code>ocr/rapid</code>)</td>
                   <td>0.417 F1 (5/12)<br><code>242.6 ms</code> (<code>-n</code>)</td>
                   <td>N/A</td>
                   <td><strong>picgrep (+2.4&times; F1)</strong> — CLIP sees text boxes but can't distinguish regex</td>
@@ -149,26 +149,51 @@
                   <td><strong style="color:var(--green)">1.000 F1</strong> (11/11)<br><code>3.09 s</code> cold (<code>259 MB</code>) &middot; <code>499 ms</code> warm</td>
                   <td>0.909 F1 (10/11)<br><code>5.47 s</code> cold (<code>648 MB</code>) &middot; <code>240 ms</code> (<code>-n</code>)</td>
                   <td>N/A</td>
-                  <td><strong>picgrep (clip/open)</strong> — 100% F1, 1.8&times; faster cold, 2.5&times; less RAM (<code>rclip -n</code> 2&times; faster warm)</td>
+                  <td>OpenAI ViT-B/32 Q8 vs DataComp FP32 (&plusmn;9.1%/img at GT=11); <code>rclip -n</code> 2&times; faster warm</td>
                 </tr>
                 <tr style="background:rgba(52,211,153,0.06)">
                   <td><strong>T7b &middot; Unseen Prompt (Warm Cache)</strong><br><code>clip:"outdoor sports and recreation"</code> (19/128)</td>
                   <td><strong style="color:var(--green)">0.526 F1</strong> (10/19)<br><code>508 ms</code> (<code>136 MB</code>, <strong>0 vision calls</strong>)</td>
                   <td>0.474 F1 (9/19)<br><code>244 ms</code> (<code>-n</code>)</td>
                   <td>N/A</td>
-                  <td><strong>picgrep (clip/open)</strong> — +11% F1, 100% vision cache hit + hybrid <code>-blur -person</code></td>
+                  <td><strong>picgrep (clip/open)</strong> — 100% vision cache hit + unique hybrid <code>-blur -person</code></td>
                 </tr>
                 <tr>
-                  <td><strong>1,000 Unique JPEGs (Scale)</strong><br>Cold / Warm / Peak RAM</td>
-                  <td><strong style="color:var(--green)">336 ms / 73 ms</strong><br><code>49.4 MB</code> cold &middot; <code>15.4 MB</code> warm</td>
-                  <td>14.41 s / 244 ms<br><code>489.5 MB</code> cold &middot; <code>195 MB</code> warm</td>
+                  <td><strong>1K Scale &middot; CLIP vs CLIP (Apples-to-Apples)</strong><br>Same 1,000 JPEGs (Q8 <code>b=1</code> vs FP32 <code>b=8</code>)</td>
+                  <td><code>15.54 s</code> cold (<strong style="color:var(--green)">263 MB</strong>)<br><code>529 ms</code> warm (<code>137 MB</code>)</td>
+                  <td><strong style="color:var(--purple)">14.41 s</strong> cold (<code>490 MB</code>)<br><strong>244 ms</strong> warm (<code>195 MB</code>)</td>
+                  <td>N/A</td>
+                  <td><strong>rclip</strong> ~7% faster cold &amp; 2&times; faster warm CLIP; <strong>picgrep</strong> 1.86&times; less RAM</td>
+                </tr>
+                <tr>
+                  <td><strong>1K Scale &middot; Full Neural <code>yolo/coco-nano</code></strong><br>Full <code>person</code> pass on all 1,000 JPEGs</td>
+                  <td><strong style="color:var(--green)">14.36 s</strong> cold (<strong>75.7 MB</strong>)<br><strong style="color:var(--green)">88.5 ms</strong> warm (<strong>15.5 MB</strong>)</td>
+                  <td>14.41 s cold (<code>490 MB</code>)<br><code>244 ms</code> warm (<code>195 MB</code>)</td>
+                  <td>N/A</td>
+                  <td>Same cold speed as <code>rclip</code>, <strong>6.5&times; less cold RAM</strong>, <strong>2.8&times; faster warm</strong></td>
+                </tr>
+                <tr>
+                  <td><strong>1K Scale &middot; Zero-ML Pre-Filter / pHash</strong><br><code>-blur -dark</code> vs Gradient pHash</td>
+                  <td><strong style="color:var(--green)">336 ms</strong> (<code>49.4 MB</code>)<br><strong style="color:var(--green)">73 ms</strong> warm (<code>15.4 MB</code>)</td>
+                  <td>N/A</td>
                   <td><strong>367 ms</strong> cold<br><code>51.2 MB</code> peak</td>
-                  <td><strong>picgrep</strong> (3.3&times; faster warm, 12&times; less RAM than rclip)</td>
+                  <td>Sub-second pre-filter (2,979 img/s) before neural inference</td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p style="font-size:0.82rem;color:var(--text-dim)">Fairness note: Ranked queries were evaluated with Oracle-K (<code>--top |GT|</code> / <code>-t |GT|</code>) after pre-warming model downloads. On T7 open-vocabulary CLIP, <code>picgrep (clip/open)</code> runs 1.77&times; faster cold (<code>3.09 s</code> vs <code>5.47 s</code>) with 2.5&times;–4.7&times; less RAM (<code>136–259 MB</code> vs <code>648 MB</code>) and supports hybrid <code>-blur clip:"..." -person</code>, while <code>rclip -n</code> runs ~2&times; faster warm text queries (<code>240 ms</code> vs <code>499 ms</code>) via memory-mapped text weights.</p>
+          <p style="font-size:0.82rem;color:var(--text-dim);margin-bottom:12px"><strong>Methodology &amp; Fairness Notes:</strong> Ranked queries used Oracle-K (<code>--top |GT|</code> / <code>-t |GT|</code>), which represents an <strong>optimistic upper bound for ranked retrieval</strong> since real users do not know <code>|GT|</code> in advance. T7 compares two different ViT-B/32 checkpoints — <code>picgrep</code> uses OpenAI CLIP ViT-B/32 (WIT-400M, UINT8/Q8, 224px) while <code>rclip v5.1.6</code> uses OpenCLIP <code>ViT-B-32-256-datacomp_s34b_b86k</code> (DataComp-1B, FP32, 256px) — and at <code>N=128</code> (<code>GT=11</code>/<code>19</code>), a single image shifts F1 by &plusmn;9.1%/&plusmn;5.3%. <code>czkawka</code> was tested at its default precision-first threshold designed to avoid accidental deletion.</p>
+          <details style="margin-bottom:8px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 14px">
+            <summary style="cursor:pointer;font-weight:600;font-size:0.88rem;color:var(--text)">Show exact verbatim CLI commands run for picgrep, rclip &amp; czkawka</summary>
+            <pre style="margin-top:10px;font-size:0.78rem;overflow-x:auto"><code># T1 Counting:  picgrep -r -l "person{2}" ./coco128  |  rclip --json -t 10 "two people"
+# T2 Negation:  picgrep -r -l "person -car -bus -truck" ./coco128  |  rclip --json -n -t 54 person - car - bus - truck
+# T3 Spatial:   picgrep -r -l "-dark text:/Error 500/ @top" ./ui120  |  rclip --json -t 24 "light dashboard with Error 500 at the top" - "dark mode"
+# T4 OCR+Obj:   picgrep -r -l "-blur person text:/INV-\d+/" ./qa120  |  rclip --json -t 12 "sharp photo of a person with INV-2026 text label" - "blurry"
+# T5 Funnel:    picgrep -r -l "-blur -dark (bottle | cup) text:/SALE-2026/" ./ec120  |  rclip --json -t 24 "sharp bright photo of bottle or cup with SALE-2026" - "blurry" - "dark"
+# T6 Near-Dup:  picgrep --similar ./img_000.jpg --top 6 -l ./sim65  |  rclip --json -t 6 ./img_000.jpg  |  czkawka_cli image -d ./sim65 -m 1 -s 16 -H -C out.json
+# T7 Open/Hyb:  picgrep --top 11 'clip:"wild animals in nature"' ./coco128  |  picgrep --top 10 '-blur clip:"wild animals in nature" -person' ./coco128  |  rclip --json -n -t 11 "wild animals in nature"
+# 1K Scaling:   picgrep -r --top 10 'clip:"wild animals in nature"' ./s1k  |  rclip --json -t 10 "photo"  |  picgrep -r -c "person" ./s1k  |  picgrep -r -c "-blur -dark" ./s1k  |  czkawka_cli image -d ./s1k -s VeryHigh -C out.json</code></pre>
+          </details>
         </div>
 
         <!-- PANE E: All 12 Tools Pros & Cons -->
@@ -188,8 +213,8 @@
                 <tr style="background:rgba(56,189,248,0.06)">
                   <td><strong><code>picgrep</code></strong></td>
                   <td>Structured + Open-Vocab Vision Grep (Rust)</td>
-                  <td>Exact counts, spatial boxes, strict <code>-dog</code>, OCR regex, real CLIP ViT-B/32 (<code>clip:"..."</code>) + hybrid CLIP+YOLO, 22 zero-code ONNX packs, 3-valued funnel, <code>--similar</code>, <code>-p</code> preview, RAW/HEIC, MCP + vLLM, 15 MB structured warm RAM</td>
-                  <td>Warm CLIP text encoder load (~499 ms) slower than <code>rclip -n</code> (~240 ms); 640px YOLOX-S cold pass slower than 224px CLIP</td>
+                  <td>Exact counts, spatial boxes, strict <code>-dog</code>, OCR regex, real CLIP ViT-B/32 (<code>clip:"..."</code>) + hybrid CLIP+YOLO, 22 zero-code ONNX packs, 3-valued funnel, <code>--similar</code>, <code>-p</code> preview, RAW/HEIC, MCP + VLM pre-filter (e.g., <code>vLLM</code> / Qwen2.5-VL), 15 MB structured warm RAM</td>
+                  <td>Warm CLIP text encoder load (~500 ms) slower than <code>rclip -n</code> (~244 ms); <code>clip/open</code> visual <code>b=1</code> ~7% slower cold at 1K than <code>rclip</code> (<code>b=8</code>); 640px YOLOX-S cold pass slower than 224px CLIP</td>
                   <td>ML datasets, QA/Playwright CI, e-commerce/CCTV audits, hybrid semantic+structured search, AI Agent MCP</td>
                 </tr>
                 <tr>
