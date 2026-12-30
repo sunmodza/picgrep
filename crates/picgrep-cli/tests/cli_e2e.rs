@@ -220,3 +220,47 @@ fn cli_exit_codes_flags_stdin_pipe_json_jsonl_explain_and_contact_sheet() {
     assert_eq!(clear_out.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&clear_out.stdout).contains("Cleared"));
 }
+
+#[test]
+fn cli_builtin_bootstrap_and_no_auto_install_guard() {
+    let home = tempfile::tempdir().unwrap();
+    let imgs = tempfile::tempdir().unwrap();
+    write_sharp_red_png(&imgs.path().join("sharp_red.png"));
+
+    // 1. Fresh PICGREP_HOME with ZERO prior install: built-in `-blur red` works out of the box!
+    let out = picgrep_bin()
+        .env("PICGREP_HOME", home.path())
+        .args([
+            "--no-auto-install",
+            "-c",
+            "-blur red",
+            imgs.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+
+    // 2. With `--no-auto-install`, querying an uninstalled starter ONNX class (`cat`) fails fast with E105 (no network).
+    let no_auto = picgrep_bin()
+        .env("PICGREP_HOME", home.path())
+        .args(["--no-auto-install", "cat", imgs.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(no_auto.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&no_auto.stderr);
+    assert!(stderr.contains("E105"));
+    assert!(!stderr.contains("auto-installing"));
+
+    // 3. `PICGREP_OFFLINE=1` also disables auto-install cleanly for air-gapped CI.
+    let offline = picgrep_bin()
+        .env("PICGREP_HOME", home.path())
+        .env("PICGREP_OFFLINE", "1")
+        .args(["text:/INV/", imgs.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(offline.status.code(), Some(2));
+    let offline_err = String::from_utf8_lossy(&offline.stderr);
+    assert!(offline_err.contains("E102"));
+    assert!(!offline_err.contains("auto-installing"));
+}

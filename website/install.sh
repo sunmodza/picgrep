@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
-# picgrep one-line installer for macOS & Linux
+# picgrep one-line installer for macOS & Linux (includes @bundle/starter packs)
 # Usage: curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh
+# Set PICGREP_NO_STARTER=1 to skip downloading starter ONNX models.
 set -eu
 
 REPO="sunmodza/picgrep"
@@ -66,7 +67,6 @@ fi
 tar -xzf "$TMP_DIR/$ARCHIVE" -C "$TMP_DIR"
 mkdir -p "$INSTALL_DIR"
 install -m 755 "$TMP_DIR/picgrep" "$INSTALL_DIR/picgrep"
-
 echo "Installed picgrep to $INSTALL_DIR/picgrep"
 
 sha256_of() {
@@ -99,6 +99,15 @@ elif ! install_runtime; then
   echo "picgrep: ONNX Runtime was not installed. Object and text queries need it." >&2
   echo "See https://github.com/$REPO#onnx-runtime" >&2
 fi
+
+if [ "${PICGREP_NO_STARTER:-0}" != "1" ]; then
+  echo ""
+  echo "Installing verified @bundle/starter packs (core/quality, core/color, YOLOX-S, RapidOCR)..."
+  if ! "$INSTALL_DIR/picgrep" install @bundle/starter; then
+    echo "Warning: starter pack download failed (offline or blocked). Binary is ready; models will auto-install on first query." >&2
+  fi
+fi
+
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*) ;;
   *)
@@ -109,7 +118,6 @@ case ":${PATH}:" in
 esac
 
 echo ""
-echo "Next steps:"
-echo "  picgrep install @bundle/starter"
-echo "  picgrep doctor"
+echo "Ready! Try:"
 echo "  picgrep -r \"cat{2} on sofa -dog\" ./photos"
+echo "  picgrep -r \"-blur person text:/INV-\\d+/\" ./docs"

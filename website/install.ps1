@@ -1,5 +1,6 @@
-# picgrep one-line installer for Windows (PowerShell)
+﻿# picgrep one-line installer for Windows (PowerShell) — includes @bundle/starter packs
 # Usage: irm https://sunmodza.github.io/picgrep/install.ps1 | iex
+# Set $env:PICGREP_NO_STARTER = "1" to skip downloading starter ONNX models.
 $ErrorActionPreference = "Stop"
 
 $Repo = "sunmodza/picgrep"
@@ -24,7 +25,8 @@ try {
 
     Expand-Archive -Path $ZipPath -DestinationPath $TmpDir -Force
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Copy-Item (Join-Path $TmpDir "picgrep.exe") (Join-Path $InstallDir "picgrep.exe") -Force
+    $BinPath = Join-Path $InstallDir "picgrep.exe"
+    Copy-Item (Join-Path $TmpDir "picgrep.exe") $BinPath -Force
 
     # Add to User PATH if missing
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -37,13 +39,26 @@ try {
         Write-Host "Added $InstallDir to your User PATH." -ForegroundColor Green
     }
 
-    Write-Host "Installed: $(Join-Path $InstallDir 'picgrep.exe')" -ForegroundColor Green
-    & (Join-Path $InstallDir "picgrep.exe") --version
+    Write-Host "Installed: $BinPath" -ForegroundColor Green
+    & $BinPath --version
+
+    if ($env:PICGREP_NO_STARTER -ne "1") {
+        Write-Host ""
+        Write-Host "Installing verified @bundle/starter packs (core/quality, core/color, YOLOX-S, RapidOCR)..." -ForegroundColor Cyan
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & $BinPath install @bundle/starter
+        $starterCode = $LASTEXITCODE
+        $ErrorActionPreference = $prevPref
+        if ($starterCode -ne 0) {
+            Write-Warning "Starter pack download failed (offline or blocked). Binary is ready; models will auto-install on first query."
+        }
+    }
+
     Write-Host ""
-    Write-Host "Next steps:" -ForegroundColor Cyan
-    Write-Host "  picgrep install @bundle/starter"
-    Write-Host "  picgrep doctor"
+    Write-Host "Ready! Try:" -ForegroundColor Cyan
     Write-Host '  picgrep -r "cat{2} on sofa -dog" ./photos'
+    Write-Host '  picgrep -r "-blur person text:/INV-\d+/" ./docs'
 } finally {
     Remove-Item $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }

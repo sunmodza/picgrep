@@ -2,14 +2,18 @@ name: Release Binaries
 
 on:
   push:
+    branches:
+      - main
+    paths:
+      - "Cargo.toml"
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
-        required: true
-        default: "v0.1.0"
+        description: "Release tag (leave empty to use Cargo.toml version)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -18,8 +22,44 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  prepare:
+    name: Resolve Release Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      should_release: ${{ steps.resolve.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Determine release tag
+        id: resolve
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+            SHOULD="true"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD="true"
+          else
+            VER="$(grep -m1 '^version = "' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')"
+            TAG="v${VER}"
+            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              echo "Tag ${TAG} already exists; skipping automatic release."
+              SHOULD="false"
+            else
+              echo "New workspace version ${TAG} detected on main — will build and publish release."
+              SHOULD="true"
+            fi
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD}" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.target }})
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -72,7 +112,8 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [prepare, build]
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -87,14 +128,14 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          name: picgrep ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: picgrep ${{ needs.prepare.outputs.tag }}
           generate_release_notes: true
           files: |
             artifacts/picgrep-*
             artifacts/SHA256SUMS.txt
           body: |
-            ### One-Line Install
+            ### One-Line Install (includes `@bundle/starter` packs automatically)
 
             **macOS / Linux:**
             ```bash
@@ -106,8 +147,10 @@ jobs:
             irm https://sunmodza.github.io/picgrep/install.ps1 | iex
             ```
 
-            **Then install the verified starter pack (`core/quality`, `core/color`, YOLOX-S, RapidOCR PP-OCRv4):**
+            **Search immediately — zero extra setup needed:**
             ```bash
-            picgrep install @bundle/starter
-            picgrep doctor
+            picgrep -r "cat{2} on sofa -dog" ./photos
+            picgrep -r "-blur person text:/INV-\d+/" ./docs
             ```
+
+            > Set `PICGREP_NO_STARTER=1` during install for binary-only, or pass `--no-auto-install` / `PICGREP_OFFLINE=1` in air-gapped CI.
