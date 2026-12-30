@@ -345,8 +345,23 @@ struct MixedTestHarness {
     clip_calls: Arc<AtomicUsize>,
 }
 
+const STARTER_FIVE: &[&str] = &[
+    "core/quality",
+    "core/color",
+    "yolo/coco",
+    "ocr/rapid",
+    "clip/open",
+];
+
+fn starter_five_manifests() -> Vec<Manifest> {
+    load_embedded_manifests()
+        .into_iter()
+        .filter(|m| STARTER_FIVE.contains(&m.id.as_str()))
+        .collect()
+}
+
 fn build_mixed_harness(cache: Arc<CacheStore>, include_warehouse: bool) -> MixedTestHarness {
-    let mut manifests = load_embedded_manifests();
+    let mut manifests = starter_five_manifests();
     if include_warehouse {
         manifests.push(warehouse_manifest());
     }
@@ -882,7 +897,7 @@ fn mixed_usecase_d_threshold_tuning_zero_cache_miss_and_adaptive_planner_flip() 
     assert_eq!(plan_cpu.stages[1].package_id, "yolo/coco");
 
     let cuda_engine = SearchEngine::with_runners_and_provider(
-        load_embedded_manifests(),
+        starter_five_manifests(),
         BTreeMap::new(),
         Arc::clone(&cache),
         "cuda",

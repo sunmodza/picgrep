@@ -229,7 +229,17 @@ fn build_starter_engine(
     Arc<AtomicUsize>,
     Arc<AtomicUsize>,
 ) {
-    let manifests = load_embedded_manifests();
+    let starter_five = [
+        "core/quality",
+        "core/color",
+        "yolo/coco",
+        "ocr/rapid",
+        "clip/open",
+    ];
+    let manifests: Vec<_> = load_embedded_manifests()
+        .into_iter()
+        .filter(|m| starter_five.contains(&m.id.as_str()))
+        .collect();
     let yolo_calls = Arc::new(AtomicUsize::new(0));
     let ocr_calls = Arc::new(AtomicUsize::new(0));
     let clip_calls = Arc::new(AtomicUsize::new(0));
