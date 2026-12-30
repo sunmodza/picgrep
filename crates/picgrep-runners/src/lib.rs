@@ -7,6 +7,7 @@ pub mod error;
 pub mod onnx;
 pub mod onnx_extra;
 pub mod plugin;
+pub mod validate;
 
 use std::sync::Arc;
 
@@ -36,6 +37,9 @@ pub use onnx_extra::{
 };
 use picgrep_core::{Detection, InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths};
 pub use plugin::PluginRunner;
+pub use validate::{
+    validate_pack_live, PackValidationReport, TensorSignature, SUPPORTED_ONNX_RUNNERS,
+};
 
 /// Unified inference interface implemented by Tier-1 built-in, Tier-1 ONNX, and Tier-2 plugin runners.
 pub trait Runner: Send + Sync {

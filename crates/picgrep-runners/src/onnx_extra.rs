@@ -529,8 +529,23 @@ impl Runner for OnnxEnricherRunner {
                 indices.push(i);
             }
         }
-        let tag_lists = self.classify_crops(&crops, conf_floor)?;
-        for (idx, tags) in indices.into_iter().zip(tag_lists) {
+        let use_sigmoid = self
+            .manifest
+            .preprocess
+            .activation
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case("sigmoid"))
+            .unwrap_or(false);
+        // Discrete attributes attached onto detections should respect the pack's `default_conf`
+        // rather than emitting noisy near-uniform classes at `cache_conf_floor` (0.15).
+        let attr_threshold = self.manifest.default_conf.max(conf_floor);
+        let tag_lists = self.classify_crops(&crops, attr_threshold)?;
+        for (idx, mut tags) in indices.into_iter().zip(tag_lists) {
+            tags.sort_by(|a, b| b.conf.total_cmp(&a.conf));
+            if !use_sigmoid {
+                // Single-label softmax enricher (e.g. face/emotion): emit only top-1 non-contradictory class.
+                tags.truncate(1);
+            }
             for st in tags {
                 if !detections[idx].attrs.contains(&st.tag) {
                     detections[idx].attrs.push(st.tag);
@@ -997,6 +1012,25 @@ impl Runner for OnnxPoseRunner {
             .map(|[w, h]| (w, h))
             .unwrap_or((640, 640));
 
+        let (is_u8_input, nhwc_channels) = session
+            .inputs()
+            .first()
+            .map(|inp| {
+                let is_u8 = matches!(
+                    inp.dtype().tensor_type(),
+                    Some(ort::value::TensorElementType::Uint8)
+                );
+                let ch = inp.dtype().tensor_shape().and_then(|d| {
+                    if d.len() == 4 && (d[3] == 3 || d[3] == 4) {
+                        Some(d[3] as usize)
+                    } else {
+                        None
+                    }
+                });
+                (is_u8, ch)
+            })
+            .unwrap_or((false, None));
+
         let mut results = Vec::with_capacity(batch.len());
         for img in batch {
             let (canvas, lb) = letterbox_rgb_with_options(
@@ -1006,21 +1040,44 @@ impl Runner for OnnxPoseRunner {
                 self.manifest.preprocess.pad_value,
                 self.manifest.preprocess.letterbox_align,
             )?;
-            let mut tensor = Array4::<f32>::zeros((1, 3, th as usize, tw as usize));
-            fill_nchw_preprocess(
-                &mut tensor,
-                0,
-                &canvas,
-                tw as usize,
-                th as usize,
-                &self.manifest.preprocess,
-                InputScale::Unit,
-            );
-            let input_val =
-                Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
-            let outputs = session
-                .run(ort::inputs![input_val])
-                .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+            let outputs = if is_u8_input {
+                let ch = nhwc_channels.unwrap_or(3);
+                let mut buf = Vec::with_capacity((tw * th) as usize * ch);
+                let rgb_resized = resize_rgb(img, tw, th)?;
+                if ch == 4 {
+                    for px in rgb_resized.chunks_exact(3) {
+                        buf.push(px[0]);
+                        buf.push(px[1]);
+                        buf.push(px[2]);
+                        buf.push(255u8);
+                    }
+                } else {
+                    buf.extend_from_slice(&rgb_resized);
+                }
+                let arr = Array4::<u8>::from_shape_vec((1, th as usize, tw as usize, ch), buf)
+                    .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+                let input_val =
+                    Tensor::from_array(arr).map_err(|e| RunnerError::Onnx(e.to_string()))?;
+                session
+                    .run(ort::inputs![input_val])
+                    .map_err(|e| RunnerError::Onnx(e.to_string()))?
+            } else {
+                let mut tensor = Array4::<f32>::zeros((1, 3, th as usize, tw as usize));
+                fill_nchw_preprocess(
+                    &mut tensor,
+                    0,
+                    &canvas,
+                    tw as usize,
+                    th as usize,
+                    &self.manifest.preprocess,
+                    InputScale::Unit,
+                );
+                let input_val =
+                    Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
+                session
+                    .run(ort::inputs![input_val])
+                    .map_err(|e| RunnerError::Onnx(e.to_string()))?
+            };
             let (shape, data) = outputs[0]
                 .try_extract_tensor::<f32>()
                 .map_err(|e| RunnerError::Onnx(e.to_string()))?;
@@ -1066,9 +1123,17 @@ pub fn derive_pose_attributes(kps: &[(f32, f32, f32)], min_vis: f32) -> Vec<Stri
     let vis = |i: usize| kps[i].2 >= min_vis;
     let mut attrs = Vec::new();
 
-    // Facing camera: nose + both eyes visible
+    // Facing camera: nose + both eyes visible, eyes horizontally separated (not a collapsed side profile),
+    // and nose horizontally positioned near/between the eyes.
     if vis(0) && vis(1) && vis(2) {
-        attrs.push("facing_camera".to_string());
+        let eye_dx = (kps[1].0 - kps[2].0).abs();
+        let eye_min_x = kps[1].0.min(kps[2].0);
+        let eye_max_x = kps[1].0.max(kps[2].0);
+        let nose_between =
+            kps[0].0 >= eye_min_x - eye_dx * 0.5 && kps[0].0 <= eye_max_x + eye_dx * 0.5;
+        if eye_dx >= 0.015 && nose_between {
+            attrs.push("facing_camera".to_string());
+        }
     }
 
     // Hands up / arms raised (remember y=0 is TOP of image)
@@ -1140,7 +1205,25 @@ pub fn derive_pose_attributes(kps: &[(f32, f32, f32)], min_vis: f32) -> Vec<Stri
         };
         let torso_dy = (hy - sy).abs();
         let torso_dx = (hx - sx).abs();
-        if torso_dx > torso_dy * 1.35 && torso_dx > 0.08 {
+        // Lying requires both a horizontal torso AND legs that are not standing vertically beneath the hips
+        // (avoids misclassifying a forward-leaning / crouching person as lying).
+        let legs_horizontal = match ankle_y {
+            Some(ay) => {
+                let leg_dy = (ay - hy).abs();
+                let full_dy = (ay - sy).abs();
+                let ax = if vis(15) && vis(16) {
+                    (kps[15].0 + kps[16].0) * 0.5
+                } else if vis(15) {
+                    kps[15].0
+                } else {
+                    kps[16].0
+                };
+                let full_dx = (ax - sx).abs().max(torso_dx);
+                leg_dy < torso_dx * 0.75 && full_dx > full_dy * 1.25
+            }
+            None => true,
+        };
+        if torso_dx > torso_dy * 1.6 && torso_dx > 0.10 && legs_horizontal {
             attrs.push("lying".to_string());
         } else if let Some(ky) = knee_y {
             let thigh_dy = (ky - hy).abs();
@@ -1225,6 +1308,9 @@ pub fn decode_yolo_pose_outputs(
         }
     };
     let kp_offset = stride_ch - 51;
+    // End-to-end NMS-free YOLO26-Pose emits `[1, 300, 57]` as `[x1, y1, x2, y2, score, class_id, 17*3]`,
+    // often already normalized in `[0, 1]`. Classic YOLOv8/v11-Pose emits `[1, 56, 8400]` as `[cx, cy, w, h, score, 17*3]` in pixels.
+    let is_e2e_xyxy = stride_ch == 57;
 
     let mut raw = Vec::new();
     for i in 0..n {
@@ -1232,23 +1318,41 @@ pub fn decode_yolo_pose_outputs(
         if conf < conf_floor {
             continue;
         }
-        let cx = get(0, i);
-        let cy = get(1, i);
-        let bw = get(2, i);
-        let bh = get(3, i);
-        let (x1, y1) = lb.unmap_point(cx - bw * 0.5, cy - bh * 0.5);
-        let (x2, y2) = lb.unmap_point(cx + bw * 0.5, cy + bh * 0.5);
-        let bbox = BoundingBox::new(x1, y1, x2, y2);
+        let b0 = get(0, i);
+        let b1 = get(1, i);
+        let b2 = get(2, i);
+        let b3 = get(3, i);
+        let is_normalized = is_e2e_xyxy && b2 <= 1.5 && b3 <= 1.5;
+
+        let bbox = if is_e2e_xyxy {
+            if is_normalized {
+                let (x1, y1) = lb.unmap_point(b0 * lb.target_w as f32, b1 * lb.target_h as f32);
+                let (x2, y2) = lb.unmap_point(b2 * lb.target_w as f32, b3 * lb.target_h as f32);
+                BoundingBox::new(x1, y1, x2, y2)
+            } else {
+                let (x1, y1) = lb.unmap_point(b0, b1);
+                let (x2, y2) = lb.unmap_point(b2, b3);
+                BoundingBox::new(x1, y1, x2, y2)
+            }
+        } else {
+            let (x1, y1) = lb.unmap_point(b0 - b2 * 0.5, b1 - b3 * 0.5);
+            let (x2, y2) = lb.unmap_point(b0 + b2 * 0.5, b1 + b3 * 0.5);
+            BoundingBox::new(x1, y1, x2, y2)
+        };
         if bbox.area() <= 0.0 {
             continue;
         }
 
         let mut kps = Vec::with_capacity(17);
         for k in 0..17 {
-            let kx_px = get(kp_offset + k * 3, i);
-            let ky_px = get(kp_offset + k * 3 + 1, i);
+            let kx_raw = get(kp_offset + k * 3, i);
+            let ky_raw = get(kp_offset + k * 3 + 1, i);
             let kv = get(kp_offset + k * 3 + 2, i);
-            let (kx, ky) = lb.unmap_point(kx_px, ky_px);
+            let (kx, ky) = if is_normalized {
+                lb.unmap_point(kx_raw * lb.target_w as f32, ky_raw * lb.target_h as f32)
+            } else {
+                lb.unmap_point(kx_raw, ky_raw)
+            };
             kps.push((kx.clamp(0.0, 1.0), ky.clamp(0.0, 1.0), kv));
         }
         let attrs = derive_pose_attributes(&kps, 0.3);
@@ -1276,6 +1380,7 @@ pub struct HfJsonTokenizer {
     pad_id: i64,
     max_len: usize,
     use_sp_prefix: bool,
+    prepend_sp_prefix: bool,
     max_token_chars: usize,
 }
 
@@ -1350,6 +1455,15 @@ impl HfJsonTokenizer {
             .copied()
             .unwrap_or_else(|| eos_id.unwrap_or(0));
 
+        // Gemma / SigLIP 2 uses `normalizer: { "type": "Replace", "pattern": {"String": " "}, "content": "▁" }`
+        // which replaces internal spaces with `▁` WITHOUT prepending `▁` at position 0.
+        let is_replace_space_only = root
+            .get("normalizer")
+            .and_then(|n| n.get("type"))
+            .and_then(|t| t.as_str())
+            == Some("Replace");
+        let prepend_sp_prefix = use_sp_prefix && !is_replace_space_only;
+
         Ok(Self {
             vocab,
             unk_id,
@@ -1357,6 +1471,7 @@ impl HfJsonTokenizer {
             pad_id,
             max_len: max_len.max(16),
             use_sp_prefix,
+            prepend_sp_prefix,
             max_token_chars: max_token_chars.min(32),
         })
     }
@@ -1376,9 +1491,9 @@ impl HfJsonTokenizer {
         let mut ids = Vec::with_capacity(self.max_len);
         let cleaned = text.trim();
         if self.use_sp_prefix {
-            // SentencePiece / Gemma / SigLIP2 greedy longest-match over `▁`-prefixed Unicode characters.
+            // SentencePiece / Gemma / SigLIP 2 greedy longest-match over `▁`-separated Unicode characters.
             let mut sp = String::with_capacity(cleaned.len() + 8);
-            let mut prev_space = true;
+            let mut prev_space = self.prepend_sp_prefix;
             for ch in cleaned.chars() {
                 if ch.is_whitespace() {
                     prev_space = true;
@@ -1406,7 +1521,23 @@ impl HfJsonTokenizer {
                     ids.push(id);
                     i = next_i;
                 } else {
-                    ids.push(self.unk_id);
+                    // UTF-8 byte-fallback (`<0xXX>`) used by Gemma / SigLIP 2 / SentencePiece for rare scripts & emoji
+                    let mut utf8_buf = [0u8; 4];
+                    let bytes = chars[i].encode_utf8(&mut utf8_buf).as_bytes();
+                    let mut pushed_byte = false;
+                    for &b in bytes {
+                        if ids.len() + 1 >= self.max_len {
+                            break;
+                        }
+                        let key = format!("<0x{b:02X}>");
+                        if let Some(&bid) = self.vocab.get(&key) {
+                            ids.push(bid);
+                            pushed_byte = true;
+                        }
+                    }
+                    if !pushed_byte {
+                        ids.push(self.unk_id);
+                    }
                     i += 1;
                 }
             }
@@ -2272,5 +2403,158 @@ mod tests {
         assert_eq!(q_tags.len(), 1);
         assert_eq!(q_tags[0].tag, "aesthetic");
         assert!((q_tags[0].conf - 0.85).abs() < 1e-4);
+    }
+
+    #[test]
+    fn hf_json_tokenizer_matches_siglip2_replace_normalizer_and_byte_fallback() {
+        // Mirrors onnx-community/siglip2-base-patch16-224-ONNX/tokenizer.json
+        let tok_json = r#"{
+            "normalizer": { "type": "Replace", "pattern": { "String": " " }, "content": "▁" },
+            "model": {
+                "type": "BPE",
+                "vocab": {
+                    "<pad>": 0,
+                    "<eos>": 1,
+                    "<unk>": 3,
+                    "wild": 28155,
+                    "▁animals": 8398,
+                    "▁in": 575,
+                    "▁nature": 4460,
+                    "แม": 157273,
+                    "ว": 235702,
+                    "<0xF0>": 240,
+                    "<0x9F>": 159,
+                    "<0x90>": 144,
+                    "<0xB1>": 177
+                }
+            }
+        }"#;
+        let tok = HfJsonTokenizer::from_json_str(tok_json, 16).unwrap();
+        let en = tok.encode("wild animals in nature");
+        assert_eq!(&en[0..5], &[28155, 8398, 575, 4460, 1]);
+        let th = tok.encode("แมว");
+        assert_eq!(&th[0..3], &[157273, 235702, 1]);
+        // Rare emoji falls back to UTF-8 <0xXX> byte tokens instead of <unk>
+        let emoji = tok.encode("🐱");
+        assert_eq!(&emoji[0..5], &[240, 159, 144, 177, 1]);
+    }
+
+    #[test]
+    fn yolo_e2e_6col_and_yolo26_pose_57col_decode_cleanly() {
+        use crate::decode::LetterboxInfo;
+        use crate::onnx::decode_yolo_output_with_options;
+        let lb = LetterboxInfo {
+            orig_w: 1024,
+            orig_h: 1024,
+            target_w: 1024,
+            target_h: 1024,
+            scale: 1.0,
+            pad_x: 0.0,
+            pad_y: 0.0,
+        };
+        let classes = vec!["doc_title".to_string(), "plain_text".to_string()];
+        // [1, 2, 6] DocLayout-YOLO end-to-end NMS-free output
+        let doc_data = vec![
+            80.0, 50.0, 850.0, 100.0, 0.85, 0.0, // doc_title
+            80.0, 400.0, 760.0, 650.0, 0.94, 1.0, // plain_text
+        ];
+        let dets = decode_yolo_output_with_options(
+            &[1, 2, 6],
+            &doc_data,
+            0,
+            &classes,
+            &lb,
+            0.35,
+            0.45,
+            false,
+        );
+        assert_eq!(dets.len(), 2);
+        assert_eq!(dets[0].label, "plain_text");
+        assert_eq!(dets[1].label, "doc_title");
+
+        // [1, 1, 57] YOLO26-Pose normalized xyxy + 17*3 keypoints
+        let lb_pose = LetterboxInfo {
+            orig_w: 640,
+            orig_h: 640,
+            target_w: 640,
+            target_h: 640,
+            scale: 1.0,
+            pad_x: 0.0,
+            pad_y: 0.0,
+        };
+        let mut pose_row = vec![0.0_f32; 57];
+        pose_row[0] = 0.2;
+        pose_row[1] = 0.1;
+        pose_row[2] = 0.8;
+        pose_row[3] = 0.95;
+        pose_row[4] = 0.92; // conf
+        pose_row[5] = 0.0; // class_id = person
+                           // Nose (0) + eyes (1,2) + shoulders (5,6) + wrists above nose (9,10)
+        for (k, x, y) in [
+            (0, 0.5, 0.2),
+            (1, 0.47, 0.18),
+            (2, 0.53, 0.18),
+            (5, 0.42, 0.32),
+            (6, 0.58, 0.32),
+            (9, 0.38, 0.12),
+            (10, 0.62, 0.12),
+        ] {
+            pose_row[6 + k * 3] = x;
+            pose_row[6 + k * 3 + 1] = y;
+            pose_row[6 + k * 3 + 2] = 0.95;
+        }
+        let pose_dets = decode_yolo_pose_outputs(&[1, 1, 57], &pose_row, &lb_pose, 0.30);
+        assert_eq!(pose_dets.len(), 1);
+        assert_eq!(pose_dets[0].label, "person");
+        assert!(pose_dets[0].attrs.contains(&"hands_up".to_string()));
+        assert!(pose_dets[0].attrs.contains(&"facing_camera".to_string()));
+    }
+
+    #[test]
+    fn enricher_crop_handles_edge_touching_boxes_without_panic() {
+        use crate::decode::crop_rgb;
+        let img = DecodedImage {
+            path: PathBuf::from("test.png"),
+            width: 100,
+            height: 80,
+            rgb: vec![128u8; 100 * 80 * 3],
+        };
+        let c1 = crop_rgb(&img, BoundingBox::new(0.98, 0.98, 1.0, 1.0));
+        assert!(c1.width >= 1 && c1.height >= 1);
+        let c2 = crop_rgb(&img, BoundingBox::new(0.0, 0.0, 0.02, 0.02));
+        assert!(c2.width >= 1 && c2.height >= 1);
+        let c3 = crop_rgb(&img, BoundingBox::new(1.0, 1.0, 1.0, 1.0));
+        assert!(c3.width >= 1 && c3.height >= 1);
+    }
+
+    #[test]
+    fn pose_heuristics_reject_side_profile_and_forward_crouch_as_lying() {
+        // Real MoveNet keypoints from 10_single_person_pose.jpg (boy crouching in side profile on grass)
+        let mut kps = vec![(0.0_f32, 0.0_f32, 0.0_f32); 17];
+        kps[0] = (0.414, 0.254, 0.444); // nose left of both eyes
+        kps[1] = (0.423, 0.229, 0.416); // l_eye & r_eye overlapping (side profile)
+        kps[2] = (0.421, 0.228, 0.305);
+        kps[5] = (0.556, 0.320, 0.583); // shoulders
+        kps[6] = (0.589, 0.310, 0.335);
+        kps[11] = (0.818, 0.512, 0.451); // hips leaning forward
+        kps[12] = (0.876, 0.514, 0.441);
+        kps[13] = (0.421, 0.653, 0.604); // knees
+        kps[14] = (0.535, 0.634, 0.352);
+        kps[16] = (0.588, 0.832, 0.498); // ankle firmly below hips
+        let attrs = derive_pose_attributes(&kps, 0.25);
+        assert!(attrs.contains(&"full_body".to_string()));
+        assert!(!attrs.contains(&"lying".to_string()));
+        assert!(!attrs.contains(&"facing_camera".to_string()));
+
+        // True horizontal lying person: shoulders, hips, and ankles along a horizontal line
+        let mut lying = vec![(0.0_f32, 0.0_f32, 0.0_f32); 17];
+        lying[5] = (0.20, 0.60, 0.9);
+        lying[6] = (0.22, 0.62, 0.9);
+        lying[11] = (0.55, 0.61, 0.9);
+        lying[12] = (0.56, 0.63, 0.9);
+        lying[15] = (0.88, 0.62, 0.9);
+        lying[16] = (0.89, 0.64, 0.9);
+        let lying_attrs = derive_pose_attributes(&lying, 0.25);
+        assert!(lying_attrs.contains(&"lying".to_string()));
     }
 }

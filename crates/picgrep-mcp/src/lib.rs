@@ -649,8 +649,32 @@ fn tool_add_pack(args: &Value, paths: &PicgrepPaths) -> Value {
             .unwrap_or(false),
     };
 
+    let skip_validate = args
+        .get("skip_validate")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     match pm.add_custom_pack(&spec) {
-        Ok(report) => tool_ok(json!(report)),
+        Ok(report) => {
+            if !skip_validate {
+                let cfg = pm.load_config().unwrap_or_default();
+                if let Ok(raw) = std::fs::read_to_string(&report.manifest_path) {
+                    if let Ok(manifest) = picgrep_core::Manifest::from_yaml(&raw) {
+                        let vrep = picgrep_runners::validate_pack_live(&manifest, pm.paths(), &cfg);
+                        if !vrep.supported {
+                            let _ =
+                                std::fs::remove_dir_all(pm.paths().package_dir(&report.package_id));
+                            return tool_err(format!(
+                                "UNSUPPORTED model for `{}` (rolled back): {}",
+                                report.package_id,
+                                vrep.errors.join("; ")
+                            ));
+                        }
+                        return tool_ok(json!({ "added": report, "validation": vrep }));
+                    }
+                }
+            }
+            tool_ok(json!(report))
+        }
         Err(e) => tool_err(e.to_string()),
     }
 }

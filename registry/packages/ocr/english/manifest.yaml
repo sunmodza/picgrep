@@ -28,6 +28,6 @@ weights:
     size_bytes: 8967018
 assets:
   - name: en_dict.txt
-    url: https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/dict/en_dict.txt
-    sha256: e1f9b09d757e60b89b6c5c701b40e4da62e44f9ff556b73959c50edda12cd530
-    size_bytes: 126
+    url: https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/en_dict.txt
+    sha256: 5662df9d2d03f0e8ca0d3b0649d6acbab904b6a14b3d3521463c71c37c668ce3
+    size_bytes: 190

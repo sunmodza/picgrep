@@ -6,13 +6,13 @@ description: Detect AI-generated images and deepfakes vs real photos (ViT INT8) 
 role: classifier
 cost: medium
 runner: onnx-classifier
-default_conf: 0.55
+default_conf: 0.40
 cache_conf_floor: 0.15
 est_ms: 18.0
 input_size: [224, 224]
 preprocess:
   color_order: rgb
-  scale: imagenet
+  scale: symmetric
 tags:
   - artificial
   - deepfake
@@ -22,7 +22,7 @@ aliases:
   synthetic: artificial
   authentic: real_photo
 weights:
-  - name: ai_vs_deepfake_int8.onnx
-    url: https://huggingface.co/prithivMLmods/AI-vs-Deepfake-vs-Real-ONNX/resolve/main/onnx/model_int8.onnx
-    sha256: 89efecdef6620470864559508b3016a1387eee0192f74a82b1f512fe067f0d6c
+  - name: ai_vs_deepfake_quantized.onnx
+    url: https://huggingface.co/prithivMLmods/AI-vs-Deepfake-vs-Real-ONNX/resolve/main/onnx/model_quantized.onnx
+    sha256: 963928272f1cb828a7ce6c39a5975d7c661e27dfbd6e8b96eea74de406fe9f53
     size_bytes: 87346871

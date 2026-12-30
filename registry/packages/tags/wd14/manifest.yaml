@@ -2,7 +2,7 @@ id: tags/wd14
 version: 1.0.0
 license: Apache-2.0
 commercial_use: true
-description: WD14 ViT Tagger v3 (Apache-2.0 ONNX) — multi-label sigmoid image tagger emitting rich simultaneous visual/scene/character/style tags per image.
+description: WD14 ViT Tagger v3 (Apache-2.0 ONNX) — multi-label image tagger emitting rich simultaneous visual/scene/character/style tags per image.
 role: classifier
 cost: high
 runner: onnx-classifier
@@ -13,12 +13,13 @@ input_size: [448, 448]
 preprocess:
   color_order: bgr
   scale: raw255
-  activation: sigmoid
+  pad_value: 255
+  activation: none
 tags:
-  - rating_general
-  - rating_sensitive
-  - rating_questionable
-  - rating_explicit
+  - general
+  - sensitive
+  - questionable
+  - explicit
   - 1girl
   - solo
   - long_hair
@@ -31,16 +32,193 @@ tags:
   - blue_eyes
   - simple_background
   - shirt
-  - white_background
+  - large_breasts
+  - skirt
+  - blonde_hair
+  - multiple_girls
   - brown_hair
+  - black_hair
+  - long_sleeves
+  - hair_ornament
+  - white_background
+  - 1boy
+  - gloves
+  - red_eyes
+  - dress
+  - thighhighs
+  - hat
+  - holding
+  - bow
+  - navel
+  - animal_ears
+  - ribbon
+  - hair_between_eyes
+  - closed_mouth
+  - 2girls
+  - cleavage
+  - jewelry
+  - bare_shoulders
+  - very_long_hair
+  - sitting
+  - twintails
+  - medium_breasts
+  - brown_eyes
+  - standing
+  - nipples
+  - green_eyes
+  - underwear
+  - blue_hair
+  - jacket
+  - school_uniform
+  - purple_eyes
+  - collarbone
+  - tail
+  - white_shirt
+  - full_body
+  - upper_body
+  - panties
+  - closed_eyes
+  - yellow_eyes
+  - swimsuit
+  - white_hair
+  - pink_hair
   - monochrome
+  - grey_hair
+  - ahoge
+  - braid
+  - hair_ribbon
+  - purple_hair
+  - male_focus
+  - ponytail
+  - ass
+  - flower
+  - weapon
+  - multicolored_hair
+  - short_sleeves
+  - sidelocks
+  - comic
+  - hetero
+  - heart
+  - thighs
+  - d
+  - hair_bow
+  - pantyhose
   - outdoors
+  - cowboy_shot
+  - earrings
+  - greyscale
+  - bikini
+  - sweat
+  - red_hair
+  - nude
+  - pleated_skirt
+  - small_breasts
+  - frills
+  - hairband
+  - parted_lips
+  - censored
+  - boots
+  - open_clothes
+  - lying
+  - horns
+  - teeth
+  - multiple_boys
+  - wings
+  - food
+  - necktie
+  - one_eye_closed
+  - detached_sleeves
   - sky
+  - penis
+  - shorts
+  - green_hair
+  - japanese_clothes
+  - shoes
+  - sleeveless
+  - black_gloves
+  - alternate_costume
+  - collared_shirt
+  - choker
+  - barefoot
+  - pussy
+  - socks
+  - glasses
+  - tongue
+  - pointy_ears
+  - solo_focus
+  - pants
+  - day
+  - virtual_youtuber
+  - serafuku
+  - indoors
+  - puffy_sleeves
+  - artist_name
+  - hairclip
+  - medium_hair
+  - belt
+  - fang
+  - black_thighhighs
+  - hand_up
+  - elbow_gloves
+  - midriff
+  - looking_back
   - cloud
+  - white_gloves
+  - signature
+  - bowtie
+  - hood
+  - sword
+  - black_skirt
+  - dark_skin
+  - 2boys
+  - cat_ears
+  - blunt_bangs
+  - hair_flower
+  - official_alternate_costume
+  - tongue_out
+  - sex
+  - spread_legs
+  - pink_eyes
+  - sailor_collar
+  - wide_sleeves
+  - miniskirt
+  - stomach
+  - fingerless_gloves
+  - cum
+  - on_back
+  - tears
+  - black_footwear
+  - grey_background
+  - 3girls
+  - armpits
+  - twitter_username
+  - kimono
+  - white_dress
+  - holding_weapon
+  - off_shoulder
+  - necklace
+  - striped_clothes
+  - hair_bun
+  - nail_polish
+  - from_behind
+  - star_symbol
+  - mole
+  - looking_at_another
   - water
-  - night
-  - tree
+  - hair_over_one_eye
+  - bag
+  - rabbit_ears
+  - chibi
+  - orange_hair
+  - blurry
+  - grin
+  - sweatdrop
+  - clothes_lift
+  - black_dress
+  - scarf
 aliases:
+  rating_general: general
+  rating_sensitive: sensitive
   anime_smile: smile
 weights:
   - name: wd_vit_tagger_v3.onnx

@@ -1,7 +1,7 @@
 id: safety/fire-smoke
 version: 1.0.0
-license: MIT
-commercial_use: true
+license: AGPL-3.0
+commercial_use: false
 description: CCTV fire and smoke hazard detector (YOLOv8n ONNX) for warehouse, industrial, and drone monitoring.
 role: detector
 cost: low

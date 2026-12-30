@@ -1,6 +1,6 @@
 id: doc/layout
 version: 1.0.0
-license: MIT
+license: Apache-2.0
 commercial_use: true
 description: Document layout detector (DocLayout-YOLO) finding titles, tables, figures, formulas, and captions in PDFs/scans.
 role: detector

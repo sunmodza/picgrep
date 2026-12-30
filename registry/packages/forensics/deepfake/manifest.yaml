@@ -12,7 +12,7 @@ est_ms: 18.0
 input_size: [224, 224]
 preprocess:
   color_order: rgb
-  scale: imagenet
+  scale: symmetric
 tags:
   - realism
   - forged_face
@@ -20,7 +20,7 @@ aliases:
   real_face: realism
   manipulated: forged_face
 weights:
-  - name: deepfake_v2_int8.onnx
-    url: https://huggingface.co/onnx-community/Deep-Fake-Detector-v2-Model-ONNX/resolve/main/onnx/model_int8.onnx
-    sha256: d8238e449fc640c2f0959e36e8aa778bd006065c0a8af4c7f6f54c8be9c9d9e4
+  - name: deepfake_v2_quantized.onnx
+    url: https://huggingface.co/onnx-community/Deep-Fake-Detector-v2-Model-ONNX/resolve/main/onnx/model_quantized.onnx
+    sha256: 3519c22b9695f99ddc00821228eeac91239065a90bfbdb4917858b3ec1dcfc42
     size_bytes: 87333629

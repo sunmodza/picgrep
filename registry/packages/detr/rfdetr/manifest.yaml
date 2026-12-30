@@ -2,13 +2,13 @@ id: detr/rfdetr
 version: 1.0.0
 license: Apache-2.0
 commercial_use: true
-description: RF-DETR Base INT8 (29.6 MB Apache-2.0 ONNX) — DINOv2-backbone transformer object detector running natively via onnx-detr.
+description: RF-DETR Base FP32 (102.8 MB Apache-2.0 ONNX) — DINOv2-backbone transformer object detector running natively via onnx-detr.
 role: detector
 cost: medium
 runner: onnx-detr
 default_conf: 0.40
 cache_conf_floor: 0.15
-est_ms: 38.0
+est_ms: 65.0
 input_size: [560, 560]
 preprocess:
   color_order: rgb
@@ -16,6 +16,7 @@ preprocess:
   activation: sigmoid
   box_format: cxcywh
 classes:
+  - coco_unused_0
   - person
   - bicycle
   - car
@@ -27,6 +28,7 @@ classes:
   - boat
   - traffic_light
   - fire_hydrant
+  - coco_unused_12
   - stop_sign
   - parking_meter
   - bench
@@ -40,8 +42,11 @@ classes:
   - bear
   - zebra
   - giraffe
+  - coco_unused_26
   - backpack
   - umbrella
+  - coco_unused_29
+  - coco_unused_30
   - handbag
   - tie
   - suitcase
@@ -56,10 +61,11 @@ classes:
   - surfboard
   - tennis_racket
   - bottle
+  - coco_unused_45
   - wine_glass
   - cup
   - fork
-  - coco_class_43
+  - knife
   - spoon
   - bowl
   - banana
@@ -73,11 +79,15 @@ classes:
   - donut
   - cake
   - chair
-  - sofa
+  - couch
   - potted_plant
   - bed
+  - coco_unused_66
   - dining_table
+  - coco_unused_68
+  - coco_unused_69
   - toilet
+  - coco_unused_71
   - tv
   - laptop
   - mouse
@@ -89,19 +99,20 @@ classes:
   - toaster
   - sink
   - refrigerator
+  - coco_unused_83
   - book
   - clock
   - vase
-  - coco_class_76
+  - scissors
   - teddy_bear
   - hair_drier
   - toothbrush
 aliases:
-  couch: sofa
+  sofa: couch
   mug: cup
   phone: cell_phone
 weights:
-  - name: rfdetr_base_int8.onnx
-    url: https://huggingface.co/onnx-community/rfdetr_base-ONNX/resolve/main/onnx/model_int8.onnx
-    sha256: 5651782096a43cbbab1320d9844c19e5851295d83ebc2a8a0df7ccc0efe1d6d9
-    size_bytes: 29642794
+  - name: rfdetr_base.onnx
+    url: https://huggingface.co/onnx-community/rfdetr_base-ONNX/resolve/main/onnx/model.onnx
+    sha256: 48b9502c04be895713efc0579c8904e69a97b3e03413a2f5aab1bdecda7e36ff
+    size_bytes: 107773649

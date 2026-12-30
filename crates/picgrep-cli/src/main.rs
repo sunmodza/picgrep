@@ -240,7 +240,27 @@ enum Commands {
 }
 
 #[derive(Debug, Clone, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum PackCommands {
+    /// List all available packs & bundles with license and commercial-safety badges
+    List {
+        /// Optional keyword filter (e.g. `ocr`, `seg`, `pose`)
+        query: Option<String>,
+        /// Show only commercial-friendly (MIT/Apache-2.0/BSD) packs and bundles
+        #[arg(long = "commercial-only")]
+        commercial_only: bool,
+        /// Output structured JSON
+        #[arg(long = "json")]
+        json: bool,
+    },
+    /// Show detailed manifest, SHA-256 weights, license, and commercial-safety info for a pack or `@bundle/<name>`
+    Info {
+        /// Pack ID (e.g. `seg/segformer`) or bundle (e.g. `@bundle/starter`)
+        id: String,
+        /// Output structured JSON
+        #[arg(long = "json")]
+        json: bool,
+    },
     /// Register and install a personal ONNX model pack from Hugging Face (`hf://...`), HTTPS, or a local `.onnx` file
     Add {
         /// Pack ID in `namespace/name` format (e.g. `my/helmet` or `factory/defect`)
@@ -287,6 +307,20 @@ enum PackCommands {
         /// Refuse non-commercial licenses
         #[arg(long = "commercial-only")]
         commercial_only: bool,
+        /// Skip live ONNX Runtime compatibility dry-run validation after adding
+        #[arg(long = "skip-validate")]
+        skip_validate: bool,
+        /// Output structured JSON report
+        #[arg(long = "json")]
+        json: bool,
+    },
+    /// Validate installed pack(s) with live ONNX Runtime load, tensor contract checks, and synthetic dry-run inference
+    Validate {
+        /// Installed pack ID (e.g. `my/helmet`) — omit with `--all` to validate every installed pack
+        id: Option<String>,
+        /// Validate all currently installed packs
+        #[arg(long = "all")]
+        all: bool,
         /// Output structured JSON report
         #[arg(long = "json")]
         json: bool,
@@ -734,6 +768,303 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
             }
         }
         Commands::Pack { action } => match *action {
+            PackCommands::List {
+                query,
+                commercial_only,
+                json,
+            } => {
+                let pm = match PackageManager::new(paths) {
+                    Ok(pm) => pm,
+                    Err(e) => {
+                        eprintln!("picgrep: {e}");
+                        return ExitCode::Error;
+                    }
+                };
+                let installed_ids: std::collections::BTreeSet<String> = pm
+                    .list_installed()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|m| m.id)
+                    .collect();
+                let all_manifests = pm.available_manifests().unwrap_or_default();
+                let filtered = match pm.search(query.as_deref().unwrap_or(""), commercial_only) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("picgrep: {e}");
+                        return ExitCode::Error;
+                    }
+                };
+                let bundles = pm.available_bundles().unwrap_or_default();
+                let bundle_rows: Vec<serde_json::Value> = bundles
+                    .iter()
+                    .filter_map(|b| {
+                        let restricted: Vec<String> = b
+                            .packages
+                            .iter()
+                            .filter_map(|pid| {
+                                all_manifests.iter().find(|m| &m.id == pid).and_then(|m| {
+                                    if !m.is_commercial_friendly() {
+                                        Some(format!("{} ({})", m.id, m.license))
+                                    } else {
+                                        None
+                                    }
+                                })
+                            })
+                            .collect();
+                        let comm_safe = restricted.is_empty();
+                        if commercial_only && !comm_safe {
+                            return None;
+                        }
+                        if let Some(q) = &query {
+                            let ql = q.to_ascii_lowercase();
+                            if !b.name.to_ascii_lowercase().contains(&ql)
+                                && !b.description.to_ascii_lowercase().contains(&ql)
+                                && !b
+                                    .packages
+                                    .iter()
+                                    .any(|p| p.to_ascii_lowercase().contains(&ql))
+                            {
+                                return None;
+                            }
+                        }
+                        Some(serde_json::json!({
+                            "id": format!("@bundle/{}", b.name),
+                            "description": b.description,
+                            "packages": b.packages,
+                            "commercial_safe": comm_safe,
+                            "non_commercial_members": restricted
+                        }))
+                    })
+                    .collect();
+
+                if json {
+                    let pack_rows: Vec<serde_json::Value> = filtered
+                        .iter()
+                        .map(|m| {
+                            serde_json::json!({
+                                "id": m.id,
+                                "version": m.version,
+                                "role": m.role,
+                                "runner": m.runner,
+                                "cost": m.cost,
+                                "license": m.license,
+                                "commercial_safe": m.is_commercial_friendly(),
+                                "installed": installed_ids.contains(&m.id),
+                                "size_bytes": m.weights.iter().chain(m.assets.iter()).filter_map(|w| w.size_bytes).sum::<u64>(),
+                                "description": m.description
+                            })
+                        })
+                        .collect();
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "packs": pack_rows,
+                            "bundles": bundle_rows
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    println!("Packs ({}):", filtered.len());
+                    for m in &filtered {
+                        let status = if installed_ids.contains(&m.id) {
+                            "installed"
+                        } else {
+                            "available"
+                        };
+                        let badge = if m.is_commercial_friendly() {
+                            "COMMERCIAL-SAFE"
+                        } else {
+                            "NON-COMMERCIAL/RESTRICTED"
+                        };
+                        let mb: f64 = m
+                            .weights
+                            .iter()
+                            .chain(m.assets.iter())
+                            .filter_map(|w| w.size_bytes)
+                            .sum::<u64>() as f64
+                            / (1024.0 * 1024.0);
+                        println!(
+                            "  {:<22} {:<15} {:<10} {:>6.1} MB  [{:<9}]  {} [{}]",
+                            m.id, m.runner, m.role, mb, status, m.license, badge
+                        );
+                    }
+                    println!("\nBundles ({}):", bundle_rows.len());
+                    for b in &bundle_rows {
+                        let bid = b["id"].as_str().unwrap_or("");
+                        let safe = b["commercial_safe"].as_bool().unwrap_or(false);
+                        let restricted: Vec<&str> = b["non_commercial_members"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                            .unwrap_or_default();
+                        if safe {
+                            println!(
+                                "  {:<22} [COMMERCIAL-SAFE]  {}",
+                                bid,
+                                b["description"].as_str().unwrap_or("")
+                            );
+                        } else {
+                            println!(
+                                "  {:<22} [WARNING: includes non-commercial/copyleft: {}]  {}",
+                                bid,
+                                restricted.join(", "),
+                                b["description"].as_str().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+                ExitCode::Match
+            }
+            PackCommands::Info { id, json } => {
+                let pm = match PackageManager::new(paths) {
+                    Ok(pm) => pm,
+                    Err(e) => {
+                        eprintln!("picgrep: {e}");
+                        return ExitCode::Error;
+                    }
+                };
+                let all_manifests = pm.available_manifests().unwrap_or_default();
+                let installed_ids: std::collections::BTreeSet<String> = pm
+                    .list_installed()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|m| m.id)
+                    .collect();
+
+                if let Some(bname) = id.strip_prefix("@bundle/").or_else(|| id.strip_prefix('@')) {
+                    let short = bname.trim_start_matches("bundle/");
+                    let Some(bundle) = pm
+                        .available_bundles()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|b| b.name == short)
+                    else {
+                        eprintln!("picgrep: bundle `{id}` not found");
+                        return ExitCode::Error;
+                    };
+                    let mut members = Vec::new();
+                    let mut restricted = Vec::new();
+                    for pid in &bundle.packages {
+                        if let Some(m) = all_manifests.iter().find(|m| &m.id == pid) {
+                            if !m.is_commercial_friendly() {
+                                restricted.push(format!("{} ({})", m.id, m.license));
+                            }
+                            members.push(serde_json::json!({
+                                "id": m.id,
+                                "runner": m.runner,
+                                "license": m.license,
+                                "commercial_safe": m.is_commercial_friendly(),
+                                "installed": installed_ids.contains(&m.id)
+                            }));
+                        } else {
+                            restricted.push(format!("{pid} (MISSING)"));
+                            members.push(serde_json::json!({"id": pid, "missing": true}));
+                        }
+                    }
+                    let safe = restricted.is_empty();
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "bundle": format!("@bundle/{}", bundle.name),
+                                "description": bundle.description,
+                                "commercial_safe": safe,
+                                "non_commercial_members": restricted,
+                                "members": members
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!("Bundle: @bundle/{}", bundle.name);
+                        println!("  Description: {}", bundle.description);
+                        if safe {
+                            println!(
+                                "  Commercial Safety: COMMERCIAL-SAFE (all members MIT/Apache-2.0)"
+                            );
+                        } else {
+                            println!(
+                                "  Commercial Safety: WARNING — contains non-commercial/copyleft pack(s): {}",
+                                restricted.join(", ")
+                            );
+                        }
+                        println!("  Packages ({}):", bundle.packages.len());
+                        for m in &members {
+                            println!(
+                                "    - {:<22} [{} · {}]",
+                                m["id"].as_str().unwrap_or("?"),
+                                m["license"].as_str().unwrap_or("?"),
+                                if m["commercial_safe"].as_bool().unwrap_or(false) {
+                                    "COMMERCIAL-SAFE"
+                                } else {
+                                    "NON-COMMERCIAL/RESTRICTED"
+                                }
+                            );
+                        }
+                    }
+                    return ExitCode::Match;
+                }
+
+                let found = pm
+                    .list_installed()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|m| m.id == id)
+                    .or_else(|| all_manifests.into_iter().find(|m| m.id == id));
+                let Some(m) = found else {
+                    eprintln!("picgrep: pack `{id}` not found");
+                    return ExitCode::Error;
+                };
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "manifest": m,
+                            "installed": installed_ids.contains(&m.id),
+                            "commercial_safe": m.is_commercial_friendly(),
+                            "is_tier2": m.is_tier2()
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    let badge = if m.is_commercial_friendly() {
+                        "COMMERCIAL-SAFE"
+                    } else {
+                        "NON-COMMERCIAL/RESTRICTED"
+                    };
+                    println!("Pack: {}@{}", m.id, m.version);
+                    println!(
+                        "  Status:      {}",
+                        if installed_ids.contains(&m.id) {
+                            "installed"
+                        } else {
+                            "available"
+                        }
+                    );
+                    println!("  Role/Runner: {} / {}", m.role, m.runner);
+                    println!("  Cost/Est:    {} (~{:.1} ms)", m.cost, m.default_est_ms());
+                    println!("  License:     {} [{}]", m.license, badge);
+                    println!("  Description: {}", m.description);
+                    println!(
+                        "  Classes/Tags: {} classes, {} tags",
+                        m.classes.len(),
+                        m.tags.len()
+                    );
+                    for w in &m.weights {
+                        let mb = w.size_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0);
+                        println!(
+                            "  Weight:      {} ({:.2} MB) sha256={}",
+                            w.name, mb, w.sha256
+                        );
+                    }
+                    for a in &m.assets {
+                        let mb = a.size_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0);
+                        println!(
+                            "  Asset:       {} ({:.2} MB) sha256={}",
+                            a.name, mb, a.sha256
+                        );
+                    }
+                }
+                ExitCode::Match
+            }
             PackCommands::Add {
                 id,
                 from,
@@ -750,6 +1081,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 scale,
                 decode_grid,
                 commercial_only,
+                skip_validate,
                 json,
             } => {
                 let parsed_role = match role.to_ascii_lowercase().as_str() {
@@ -821,8 +1153,58 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 };
                 match pm.add_custom_pack(&spec) {
                     Ok(rep) => {
+                        let mut validation_report = None;
+                        if !skip_validate {
+                            let cfg = pm.load_config().unwrap_or_default();
+                            if let Ok(raw) = std::fs::read_to_string(&rep.manifest_path) {
+                                if let Ok(manifest) = picgrep_core::Manifest::from_yaml(&raw) {
+                                    let vrep = picgrep_runners::validate_pack_live(
+                                        &manifest,
+                                        pm.paths(),
+                                        &cfg,
+                                    );
+                                    if !vrep.supported {
+                                        // Roll back broken pack manifest so unsupported models never sit silently installed.
+                                        let _ = std::fs::remove_dir_all(
+                                            pm.paths().package_dir(&rep.package_id),
+                                        );
+                                        if json {
+                                            println!(
+                                                "{}",
+                                                serde_json::to_string_pretty(&vrep)
+                                                    .unwrap_or_default()
+                                            );
+                                        } else {
+                                            eprintln!(
+                                                "picgrep pack add: UNSUPPORTED model for `{}` (runner `{}`):",
+                                                rep.package_id, rep.runner
+                                            );
+                                            for err in &vrep.errors {
+                                                eprintln!("  ERROR: {err}");
+                                            }
+                                            for w in &vrep.warnings {
+                                                eprintln!("  WARN:  {w}");
+                                            }
+                                            eprintln!(
+                                                "  Rolled back `{}` so no broken pack remains installed. Pass `--skip-validate` only for debugging.",
+                                                rep.package_id
+                                            );
+                                        }
+                                        return ExitCode::Error;
+                                    }
+                                    validation_report = Some(vrep);
+                                }
+                            }
+                        }
                         if json {
-                            println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+                            let payload = serde_json::json!({
+                                "added": rep,
+                                "validation": validation_report,
+                            });
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&payload).unwrap_or_default()
+                            );
                         } else {
                             println!(
                                 "Added custom pack `{}` [{} · {}] ({} labels{})",
@@ -839,6 +1221,15 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                             println!("  Source:   {}", rep.resolved_url);
                             println!("  SHA-256:  {}", rep.sha256);
                             println!("  Manifest: {}", rep.manifest_path);
+                            if let Some(ref vrep) = validation_report {
+                                println!(
+                                    "  Verified: LIVE ONNX DRY-RUN OK ({:.1} ms)",
+                                    vrep.dry_run_ms.unwrap_or(0.0)
+                                );
+                                for w in &vrep.warnings {
+                                    println!("  WARN:     {w}");
+                                }
+                            }
                         }
                         ExitCode::Match
                     }
@@ -846,6 +1237,83 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                         eprintln!("picgrep pack add: {e}");
                         ExitCode::Error
                     }
+                }
+            }
+            PackCommands::Validate { id, all, json } => {
+                let pm = match PackageManager::new(paths) {
+                    Ok(pm) => pm,
+                    Err(e) => {
+                        eprintln!("picgrep: {e}");
+                        return ExitCode::Error;
+                    }
+                };
+                let cfg = pm.load_config().unwrap_or_default();
+                let manifests = if all {
+                    match pm.list_installed() {
+                        Ok(ms) => ms,
+                        Err(e) => {
+                            eprintln!("picgrep pack validate: {e}");
+                            return ExitCode::Error;
+                        }
+                    }
+                } else if let Some(ref pid) = id {
+                    let installed = pm.list_installed().unwrap_or_default();
+                    match installed.into_iter().find(|m| m.id == *pid) {
+                        Some(m) => vec![m],
+                        None => {
+                            eprintln!("picgrep pack validate: `{pid}` is not installed. Run `picgrep install {pid}` first.");
+                            return ExitCode::Error;
+                        }
+                    }
+                } else {
+                    eprintln!("picgrep pack validate: specify `<id>` or pass `--all`.");
+                    return ExitCode::Error;
+                };
+
+                let mut reports = Vec::with_capacity(manifests.len());
+                let mut all_ok = true;
+                for m in &manifests {
+                    let vrep = picgrep_runners::validate_pack_live(m, pm.paths(), &cfg);
+                    if !vrep.supported {
+                        all_ok = false;
+                    }
+                    reports.push(vrep);
+                }
+
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&reports).unwrap_or_default()
+                    );
+                } else {
+                    for r in &reports {
+                        let status = if r.supported { "OK" } else { "UNSUPPORTED" };
+                        let ms = r
+                            .dry_run_ms
+                            .map(|v| format!(" ({v:.1} ms)"))
+                            .unwrap_or_default();
+                        let comm = if r.commercial_safe {
+                            "COMMERCIAL-SAFE"
+                        } else {
+                            "NON-COMMERCIAL/RESTRICTED"
+                        };
+                        println!(
+                            "[{status}] {:<22} runner={:<16} license={} [{}]{ms}",
+                            r.package_id, r.runner, r.license, comm
+                        );
+                        for err in &r.errors {
+                            println!("    ERROR: {err}");
+                        }
+                        for w in &r.warnings {
+                            println!("    WARN:  {w}");
+                        }
+                    }
+                }
+
+                if all_ok {
+                    ExitCode::Match
+                } else {
+                    ExitCode::Error
                 }
             }
         },

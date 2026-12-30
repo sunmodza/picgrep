@@ -182,7 +182,8 @@ Tested on CPU-only **Intel Core Ultra 7 270K Plus** (`picgrep v0.2.1` vs `rclip 
 | **Frame regions** | `@top` · `@bottom` · `@left` · `@right` · `@center` · `@top-left` · `@bottom-right` |
 | **Quality & color** | `-blur` · `-dark` · `overexposed` · `landscape` · `hd` · `red mug` |
 | **OCR text & regex** | `text:"Error 500"` · `text:/INV-\d+/` · `text:"Sale" @top-right` |
-| **Open-vocab CLIP** | `clip:"wild animals in nature"` · `-blur clip:"sunset" -person --top 10` |
+| **Segmentation, Pose & Depth** | `sky~0.3` · `hands_up` · `smiling:person` · `shallow_depth` · `high_quality~0.8` |
+| **Open-vocab CLIP / SigLIP 2** | `clip:"wild animals in nature"` · `clip:"แมวสองตัวนอนบนโซฟา"` (100+ languages) |
 | **Model & confidence** | `yolo:orange` · `factory:box` · `person~0.75` |
 
 **Everyday CLI flags:** `-r` (recursive) · `-l` (paths only) · `-0` (`xargs -0`) · `-c` (count) · `-v` (invert) · `--json` / `--jsonl` · `--limit N` · `--top N` · `--similar <img.jpg>` · `--contact-sheet out.jpg` · `--explain` (dry-run plan) · `-p` (terminal image preview) · `-i` (interactive TUI) · Exit codes: `0` found, `1` none, `2` error.
@@ -193,28 +194,30 @@ Tested on CPU-only **Intel Core Ultra 7 270K Plus** (`picgrep v0.2.1` vs `rclip 
 
 ## Model Packs & Custom Models
 
-`picgrep` ships with **35 verified packs and 11 curated bundles** across 11 native Rust ONNX runners — browse them in the **[Pack Hub](https://sunmodza.github.io/picgrep/packs.html)** or test any query online in the **[Query Planner](https://sunmodza.github.io/picgrep/planner.html)**:
+`picgrep` ships with **35 verified packs and 11 curated bundles** across **11 native Rust ONNX runners** — browse them in **[docs/PACKS.md](docs/PACKS.md)** (full license & commercial-safety matrix), the **[Pack Hub](https://sunmodza.github.io/picgrep/packs.html)**, or via `picgrep pack list` / `picgrep pack info <id>`:
 
 | Category | Included Packs |
 |----------|----------------|
 | **Built-In (0 MB, instant)** | `core/quality` (blur, dark, aspect, resolution), `core/color` (whole-image & per-object colors) |
 | **Object Detection (YOLO & DETR)** | `yolo/coco-nano` (3.5 MB) to `yolo/coco-l`, `detr/rtdetr-v2` (RT-DETR v2), `detr/rfdetr` (RF-DETR) |
-| **Segmentation & MediaPipe** | `seg/segformer` (150 ADE20K classes, 4.4 MB), `seg/mediapipe-selfie` (MediaPipe Selfie, 462 KB) |
-| **Pose, Face & Attributes** | `pose/movenet` (2.6 MB), `pose/yolo` (multi-person pose), `face/yolo`, `face/emotion` (`smiling:person`), `face/arcface` |
-| **Specialized Detection & OCR** | `plate/anpr`, `doc/layout`, `safety/fire-smoke`, `ocr/english`, `ocr/rapid`, `ocr/server` |
-| **Quality, Depth & Taggers** | `depth/anything-v2` (`shallow_depth`, `deep_scene`), `score/image-quality` (IQA), `tags/wd14` (multi-label), `embed/dinov2` |
+| **Segmentation & MediaPipe** | `seg/mediapipe-selfie` (462 KB, Apache-2.0), `seg/segformer` (150 ADE20K classes, `sky~0.3`, NVIDIA-NonCommercial) |
+| **Pose, Face & Attributes** | `pose/movenet` (8.9 MB, Apache-2.0, `hands_up`/`standing`), `pose/yolo` (AGPL-3.0), `face/yolo` (AGPL-3.0), `face/emotion` (`smiling:person`), `face/arcface` (Research-Only) |
+| **Specialized Detection & OCR** | `plate/anpr` (MIT), `doc/layout` (Apache-2.0), `safety/fire-smoke` (AGPL-3.0), `ocr/english`, `ocr/rapid`, `ocr/server` |
+| **Quality, Depth & Taggers** | `depth/anything-v2` (`shallow_depth`, `close_subject`, `deep_scene`), `score/image-quality` (`high_quality~0.8`), `tags/wd14`, `embed/dinov2` |
 | **Moderation & Forensics** | `safety/nsfw`, `forensics/ai-detect`, `forensics/deepfake` |
-| **Open-Vocab & VLM Bridges** | `clip/open` (CLIP ViT-B/32), `clip/siglip2` (Multilingual SigLIP 2: Thai/EN/ZH/JA/KO), `grounding/dino`, `ollama/vision`, `vllm/*` |
-| **One-Command Bundles** | `@bundle/starter`, `@bundle/lite`, `@bundle/qa`, `@bundle/ecommerce`, `@bundle/cctv`, `@bundle/portraits`, `@bundle/multilingual`, `@bundle/vision-pro`, `@bundle/moderation`, `@bundle/docs`, `@bundle/pro` |
+| **Open-Vocab & VLM Bridges** | `clip/open` (CLIP ViT-B/32, MIT), `clip/siglip2` (Multilingual SigLIP 2: Thai/EN/ZH/JA/KO, Apache-2.0), `grounding/dino`, `ollama/vision`, `vllm/*` |
+| **11 One-Command Bundles** | Commercial-safe (MIT/Apache-2.0): `@bundle/starter`, `@bundle/lite`, `@bundle/qa`, `@bundle/ecommerce`, `@bundle/docs`, `@bundle/multilingual` · With AGPL/Non-Commercial packs: `@bundle/cctv`, `@bundle/moderation`, `@bundle/portraits`, `@bundle/pro`, `@bundle/vision-pro` |
 
-**Bring your own model (Hugging Face or local `.onnx` — no Python):**
+> **License & Commercial Safety:** `picgrep pack list` and `picgrep pack info <id>` display explicit `[COMMERCIAL-SAFE]` / `[NON-COMMERCIAL/RESTRICTED]` badges for every pack and bundle. Pass `--commercial-only` to enforce MIT/Apache-2.0 models only. See **[docs/PACKS.md](docs/PACKS.md)** for full details (including `face/arcface` alignment notes).
+
+**Bring your own model (Hugging Face or local `.onnx` — auto-validated, zero Python):**
 ```bash
-# Add any ONNX model directly from Hugging Face (auto-hashes SHA-256 & reads config.json id2label)
+# Add any ONNX model from Hugging Face (auto SHA-256, config.json id2label & live ONNX dry-run validation)
 picgrep pack add my/helmet --from hf://owner/repo/helmet.onnx --role detector --classes helmet,vest
 
-# Or add a local .onnx file or local manifest.yaml
+# Or add a local .onnx / manifest.yaml and validate anytime
 picgrep pack add factory/defect --from ./defect.onnx --role detector --classes scratch,dent
-picgrep install ./my-custom-pack.yaml
+picgrep pack validate --all
 ```
 - Supports private Hugging Face repos via `HF_TOKEN`, custom Python/PyTorch/VLM plugins over JSON-RPC (`picgrep trust <pkg>`), and community submissions via the **[Web Pack Builder](https://sunmodza.github.io/picgrep/submit.html)** ([`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md)).
 
@@ -223,5 +226,5 @@ picgrep install ./my-custom-pack.yaml
 ## Privacy, Docs & License
 
 - **100% local & read-only:** Never modifies your image directories and sends zero telemetry ([`PRIVACY.md`](PRIVACY.md) · [`SECURITY.md`](SECURITY.md)).
-- **Deep dives:** [`docs/AGENTIC_BENCHMARK.md`](docs/AGENTIC_BENCHMARK.md) · [`docs/COMPARISON.md`](docs/COMPARISON.md) · [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- **Deep dives:** [`docs/PACKS.md`](docs/PACKS.md) · [`docs/AGENTIC_BENCHMARK.md`](docs/AGENTIC_BENCHMARK.md) · [`docs/COMPARISON.md`](docs/COMPARISON.md) · [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - **License:** [MIT License](LICENSE)

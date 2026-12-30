@@ -1,6 +1,6 @@
 id: plate/anpr
 version: 1.0.0
-license: Apache-2.0
+license: MIT
 commercial_use: true
 description: Vehicle license plate detector (YOLOv11 ONNX) for traffic, parking, and CCTV ANPR workflows.
 role: detector

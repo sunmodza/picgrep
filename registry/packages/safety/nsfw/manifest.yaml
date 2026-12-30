@@ -12,7 +12,7 @@ est_ms: 18.0
 input_size: [224, 224]
 preprocess:
   color_order: rgb
-  scale: imagenet
+  scale: symmetric
 tags:
   - safe_content
   - nsfw
@@ -20,7 +20,7 @@ aliases:
   sfw: safe_content
   explicit: nsfw
 weights:
-  - name: nsfw_vit_int8.onnx
-    url: https://huggingface.co/onnx-community/nsfw_image_detection-ONNX/resolve/main/onnx/model_int8.onnx
-    sha256: bdc941491cd09ae57a5f40b038a5cd64482fa4e2b5297747323c5cda31303920
+  - name: nsfw_vit_quantized.onnx
+    url: https://huggingface.co/onnx-community/nsfw_image_detection-ONNX/resolve/main/onnx/model_quantized.onnx
+    sha256: d9afb1e057104e6cc8616d174f0f6a8b8b0389c839eea7d5efa4bdf1a77efd27
     size_bytes: 87333629

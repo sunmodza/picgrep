@@ -602,24 +602,77 @@ impl Runner for OnnxClassifierRunner {
             &self.manifest.classes
         };
 
+        let is_nhwc = session
+            .inputs()
+            .first()
+            .and_then(|inp| inp.dtype().tensor_shape())
+            .map(|dims| dims.len() == 4 && dims[3] == 3 && dims[1] != 3)
+            .unwrap_or(false);
+
         let mut results = Vec::with_capacity(batch.len());
         for chunk in batch.chunks(self.batch_size) {
             let b = chunk.len();
-            let mut tensor = Array4::<f32>::zeros((b, 3, th as usize, tw as usize));
-            for (bi, img) in chunk.iter().enumerate() {
-                let rgb = resize_rgb(img, tw, th)?;
-                fill_nchw_preprocess(
-                    &mut tensor,
-                    bi,
-                    &rgb,
-                    tw as usize,
-                    th as usize,
-                    &self.manifest.preprocess,
-                    InputScale::Imagenet,
-                );
-            }
-            let input_val =
-                Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
+            let input_val = if is_nhwc {
+                let mut tensor = Array4::<f32>::zeros((b, th as usize, tw as usize, 3));
+                let mut nchw_tmp = Array4::<f32>::zeros((1, 3, th as usize, tw as usize));
+                for (bi, img) in chunk.iter().enumerate() {
+                    let rgb = if self.manifest.preprocess.pad_value == 255 {
+                        letterbox_rgb_with_options(
+                            img,
+                            tw,
+                            th,
+                            255,
+                            self.manifest.preprocess.letterbox_align,
+                        )?
+                        .0
+                    } else {
+                        resize_rgb(img, tw, th)?
+                    };
+                    fill_nchw_preprocess(
+                        &mut nchw_tmp,
+                        0,
+                        &rgb,
+                        tw as usize,
+                        th as usize,
+                        &self.manifest.preprocess,
+                        InputScale::Imagenet,
+                    );
+                    for y in 0..th as usize {
+                        for x in 0..tw as usize {
+                            tensor[[bi, y, x, 0]] = nchw_tmp[[0, 0, y, x]];
+                            tensor[[bi, y, x, 1]] = nchw_tmp[[0, 1, y, x]];
+                            tensor[[bi, y, x, 2]] = nchw_tmp[[0, 2, y, x]];
+                        }
+                    }
+                }
+                Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?
+            } else {
+                let mut tensor = Array4::<f32>::zeros((b, 3, th as usize, tw as usize));
+                for (bi, img) in chunk.iter().enumerate() {
+                    let rgb = if self.manifest.preprocess.pad_value == 255 {
+                        letterbox_rgb_with_options(
+                            img,
+                            tw,
+                            th,
+                            255,
+                            self.manifest.preprocess.letterbox_align,
+                        )?
+                        .0
+                    } else {
+                        resize_rgb(img, tw, th)?
+                    };
+                    fill_nchw_preprocess(
+                        &mut tensor,
+                        bi,
+                        &rgb,
+                        tw as usize,
+                        th as usize,
+                        &self.manifest.preprocess,
+                        InputScale::Imagenet,
+                    );
+                }
+                Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?
+            };
             let outputs = session
                 .run(ort::inputs![input_val])
                 .map_err(|e| RunnerError::Onnx(e.to_string()))?;
@@ -628,19 +681,19 @@ impl Runner for OnnxClassifierRunner {
                 .map_err(|e| RunnerError::Onnx(e.to_string()))?;
 
             let num_classes = (*shape.last().unwrap_or(&0)) as usize;
-            let use_sigmoid = self
+            let act_mode = self
                 .manifest
                 .preprocess
                 .activation
                 .as_deref()
-                .map(|s| s.eq_ignore_ascii_case("sigmoid"))
-                .unwrap_or(false);
+                .unwrap_or("softmax")
+                .to_ascii_lowercase();
             for bi in 0..b {
                 let slice = &data[bi * num_classes..(bi + 1) * num_classes];
-                let probs: Vec<f32> = if use_sigmoid {
-                    slice.iter().map(|&x| sigmoid(x)).collect()
-                } else {
-                    softmax(slice)
+                let probs: Vec<f32> = match act_mode.as_str() {
+                    "none" | "identity" | "probs" => slice.to_vec(),
+                    "sigmoid" => slice.iter().map(|&x| sigmoid(x)).collect(),
+                    _ => softmax(slice),
                 };
                 let mut scene_tags = Vec::new();
                 for (ci, &p) in probs.iter().enumerate() {
@@ -1580,6 +1633,53 @@ pub fn decode_yolo_output_with_options(
                 }
             }
         }
+    } else if dims[2] == 6 {
+        // End-to-end NMS-free YOLO layout (YOLOv10 / DocLayout-YOLO / YOLO26):
+        // `[B, N, 6]` where each row is `[x1, y1, x2, y2, score, class_id]`.
+        let n = dims[1];
+        let mut max_coord = 0.0_f32;
+        for i in 0..n {
+            let row = i * 6;
+            if slice[row + 4] >= conf_floor {
+                for j in 0..4 {
+                    max_coord = max_coord.max(slice[row + j].abs());
+                }
+            }
+        }
+        let coords_normalized = max_coord > 0.0 && max_coord <= 1.5;
+        let sx = if coords_normalized {
+            lb.target_w as f32
+        } else {
+            1.0
+        };
+        let sy = if coords_normalized {
+            lb.target_h as f32
+        } else {
+            1.0
+        };
+        for i in 0..n {
+            let row = i * 6;
+            let conf = slice[row + 4].clamp(0.0, 1.0);
+            if conf < conf_floor {
+                continue;
+            }
+            let cid = slice[row + 5].round().max(0.0) as usize;
+            if let Some(label) = classes.get(cid) {
+                let x1 = slice[row] * sx;
+                let y1 = slice[row + 1] * sy;
+                let x2 = slice[row + 2] * sx;
+                let y2 = slice[row + 3] * sy;
+                if x2 > x1 && y2 > y1 {
+                    let bbox = lb.unletterbox(x1, y1, x2, y2);
+                    raw.push(Detection {
+                        label: label.clone(),
+                        bbox,
+                        conf,
+                        attrs: Vec::new(),
+                    });
+                }
+            }
+        }
     }
 
     greedy_nms(raw, iou_threshold)
@@ -1639,7 +1739,7 @@ pub fn sigmoid(x: f32) -> f32 {
     }
 }
 
-/// Fills an NCHW tensor using `PreprocessSpec` (custom mean/std if set, otherwise configured scale).
+/// Fills an NCHW tensor using `PreprocessSpec` (custom mean/std if set, otherwise honoring `spec.scale` directly).
 pub fn fill_nchw_preprocess(
     tensor: &mut Array4<f32>,
     batch_idx: usize,
@@ -1647,7 +1747,7 @@ pub fn fill_nchw_preprocess(
     w: usize,
     h: usize,
     spec: &picgrep_core::PreprocessSpec,
-    default_scale: InputScale,
+    _default_scale: InputScale,
 ) {
     if let (Some(mean), Some(std)) = (spec.mean, spec.std) {
         let bgr = spec.color_order == ColorOrder::Bgr;
@@ -1666,12 +1766,7 @@ pub fn fill_nchw_preprocess(
         }
         return;
     }
-    let scale = if spec.scale == InputScale::Unit && default_scale != InputScale::Unit {
-        default_scale
-    } else {
-        spec.scale
-    };
-    fill_nchw_configured(tensor, batch_idx, rgb, w, h, spec.color_order, scale);
+    fill_nchw_configured(tensor, batch_idx, rgb, w, h, spec.color_order, spec.scale);
 }
 
 pub fn softmax(logits: &[f32]) -> Vec<f32> {

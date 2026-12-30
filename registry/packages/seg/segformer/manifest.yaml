@@ -1,7 +1,7 @@
 id: seg/segformer
 version: 1.0.0
-license: MIT
-commercial_use: true
+license: NVIDIA-NonCommercial
+commercial_use: false
 description: SegFormer-B0 ADE20K (4.4 MB quantized ONNX) — 150-class semantic segmentation emitting per-class pixel area coverage (e.g. sky~0.3, road, building, tree, water, grass, wall, floor).
 role: detector
 cost: low

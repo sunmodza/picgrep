@@ -12,7 +12,7 @@ est_ms: 25.0
 input_size: [224, 224]
 preprocess:
   color_order: rgb
-  scale: imagenet
+  scale: symmetric
   activation: softmax
 tags:
   - sad

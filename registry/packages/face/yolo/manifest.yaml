@@ -1,7 +1,7 @@
 id: face/yolo
 version: 1.0.0
-license: MIT
-commercial_use: true
+license: AGPL-3.0
+commercial_use: false
 description: Fast human face detector (YOLOv8n-Face) for portrait counting, group photos, and privacy filtering.
 role: detector
 cost: low
