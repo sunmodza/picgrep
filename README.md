@@ -114,6 +114,20 @@ Measured on **Intel Core Ultra 7 270K Plus** (CPU-only, `picgrep v0.2.1 --releas
 
 > See **[docs/COMPARISON.md](docs/COMPARISON.md)** for **verbatim CLI commands for every task**, checkpoint provenance, sample-variance notes, and the complete **12-tool Pros & Cons matrix** (`picgrep`, `rclip`, `visiongrep`, `mgrep`, `local-image-search`, `imgrep`, `visgrep`, `ocrs`, `czkawka`, `FiftyOne`, `Pixeltable`, `Immich`).
 
+### Real Coding Agent Benchmark (`AgenticBench-V1` — Unmodified Pi Agent, 45 Trials)
+
+Tested on **unmodified `@mariozechner/pi-coding-agent` (`v0.73.1`)** with native default thinking enabled, identical `python3/PIL` across all 3 arms, and blind shuffled datasets across **3 labs** (`anthropic/claude-haiku-5.5`, `openai/gpt-6-luna`, `qwen/qwen4-35b-a3b`). Read the full report in **[docs/AGENTIC_BENCHMARK.md](docs/AGENTIC_BENCHMARK.md)**.
+
+<p align="center">
+  <img src="docs/assets/agentic_benchmark.svg" alt="AgenticBench-V1: Unmodified Pi Coding Agent — Baseline vs rclip Skill vs picgrep Skill across 3 Labs" width="920" />
+</p>
+
+| Unmodified Pi Coding Agent Arm (15 Trials / Arm) | Avg F1 | Pass Rate | Total Tokens | Images Read (`read`) | Total Cost ($) | Avg Wall Time |
+|--------------------------------------------------|--------|-----------|--------------|----------------------|----------------|---------------|
+| **`pi_picgrep`** (Official `picgrep` Skill) | **`0.953`** (**#1 on all 3 labs & 5 tasks**) | **`100%`** | **`1.61M`** (**3.2× fewer** vs baseline · **2.4×** vs `rclip`) | **`50`** (**7.8× fewer**) | **`$0.087`** (**1.8× cheaper**) | **`45.2 s`** (**1.85× faster**) |
+| **`pi_rclip`** (Official `rclip` Skill) | `0.918` | `100%` | `3.93M` | `270` | `$0.128` | `66.5 s` |
+| **`pi_baseline`** (Vanilla Pi + `python3/PIL`) | `0.787` | `86.7%` (2× A2 timeouts) | `5.09M` | `390` | `$0.154` | `83.6 s` |
+
 <p align="center">
   <img src="docs/assets/benchmarks.svg" alt="picgrep Real Pretrained ONNX and 5,000-Image SQLite WAL Cache Benchmarks on COCO128" width="920" />
 </p>

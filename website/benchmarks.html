@@ -44,8 +44,9 @@
           <p>Measured with <code>picgrep v0.1.0 --release</code> and real ONNX weights (Megvii YOLOX + RapidOCR PP-OCRv4) on official <strong>COCO128</strong> &amp; 720p UI PNGs — <strong>Intel Core Ultra 7 270K Plus</strong> (CPU-only ORT v1.17).</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <a href="https://github.com/sunmodza/picgrep/blob/main/docs/COMPARISON.md" target="_blank" rel="noopener" class="btn btn-primary btn-sm">Head-to-Head Report &rarr;</a>
-          <a href="https://github.com/sunmodza/picgrep/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener" class="btn btn-sm">Engine Benchmarks &rarr;</a>
+          <a href="https://github.com/sunmodza/picgrep/blob/main/docs/AGENTIC_BENCHMARK.md" target="_blank" rel="noopener" class="btn btn-primary btn-sm">Agentic Report &rarr;</a>
+          <a href="https://github.com/sunmodza/picgrep/blob/main/docs/COMPARISON.md" target="_blank" rel="noopener" class="btn btn-sm">Head-to-Head &rarr;</a>
+          <a href="https://github.com/sunmodza/picgrep/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener" class="btn btn-sm">Engine Bench &rarr;</a>
         </div>
       </div>
     </div>
@@ -75,11 +76,12 @@
         <!-- Clean Interactive Category Tabs -->
         <div class="tabs" style="margin-bottom:22px" id="bench-tabs">
           <button class="tab active" type="button" data-bench-tab="h2h">1. Head-to-Head vs rclip &amp; czkawka</button>
-          <button class="tab" type="button" data-bench-tab="ecosystem">2. All 12 Tools (Pros &amp; Cons)</button>
-          <button class="tab" type="button" data-bench-tab="scenarios">3. Funnel Scenarios (5)</button>
-          <button class="tab" type="button" data-bench-tab="tiers">4. Pack Speed Tiers (6)</button>
-          <button class="tab" type="button" data-bench-tab="scaling">5. Cache Scaling (5K)</button>
-          <button class="tab" type="button" data-bench-tab="modes">6. Retuning &amp; Modes</button>
+          <button class="tab" type="button" data-bench-tab="agentic">2. Agentic AI (Pi Agent &middot; 45 Trials)</button>
+          <button class="tab" type="button" data-bench-tab="ecosystem">3. All 12 Tools (Pros &amp; Cons)</button>
+          <button class="tab" type="button" data-bench-tab="scenarios">4. Funnel Scenarios (5)</button>
+          <button class="tab" type="button" data-bench-tab="tiers">5. Pack Speed Tiers (6)</button>
+          <button class="tab" type="button" data-bench-tab="scaling">6. Cache Scaling (5K)</button>
+          <button class="tab" type="button" data-bench-tab="modes">7. Retuning &amp; Modes</button>
         </div>
 
         <!-- PANE 0 (Default): Head-to-Head VisionGrep-Bench v1.0 -->
@@ -194,6 +196,94 @@
 # T7 Open/Hyb:  picgrep --top 11 'clip:"wild animals in nature"' ./coco128  |  picgrep --top 10 '-blur clip:"wild animals in nature" -person' ./coco128  |  rclip --json -t 11 "wild animals in nature"
 # 1K Scaling:   picgrep -r --top 10 'clip:"wild animals in nature"' ./s1k  |  rclip --json -t 10 "photo"  |  picgrep -r -c "person" ./s1k  |  picgrep -r -c "-blur -dark" ./s1k  |  czkawka_cli image -d ./s1k -m 1 -s 16 -H -C out.json</code></pre>
           </details>
+        </div>
+
+        <!-- PANE A: AgenticBench-V1 (Real Pi Coding Agent, 45 Trials) -->
+        <div data-bench-pane="agentic" style="display:none">
+          <div class="showcase-card" style="margin-bottom:20px">
+            <div class="sheet-preview">
+              <img src="assets/agentic_benchmark.svg" alt="AgenticBench-V1: Unmodified Pi Coding Agent — Baseline vs rclip Skill vs picgrep Skill across 3 Labs" />
+            </div>
+          </div>
+
+          <div class="table-wrap" style="margin-bottom:18px">
+            <table>
+              <thead>
+                <tr>
+                  <th>Unmodified Pi Coding Agent Arm (15 Trials / Arm)</th>
+                  <th>Avg F1</th>
+                  <th>Pass Rate</th>
+                  <th>Total Tokens</th>
+                  <th>Images Read</th>
+                  <th>Total Cost</th>
+                  <th>Avg Wall</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr style="background:rgba(52,211,153,0.08)">
+                  <td><strong><code>pi_picgrep</code></strong> (Official <code>picgrep</code> Skill)</td>
+                  <td><strong style="color:var(--green)">0.953</strong> (#1 all 3 labs)</td>
+                  <td><strong>100%</strong> (15/15)</td>
+                  <td><strong style="color:var(--green)">1,608,936</strong> (3.2&times; less)</td>
+                  <td><strong style="color:var(--green)">50</strong> (7.8&times; less)</td>
+                  <td><strong style="color:var(--green)">$0.0867</strong></td>
+                  <td><strong>45.2 s</strong> (1.85&times; faster)</td>
+                </tr>
+                <tr>
+                  <td><strong><code>pi_rclip</code></strong> (Official <code>yurijmikhalevich/rclip</code> Skill)</td>
+                  <td>0.918</td>
+                  <td>100% (15/15)</td>
+                  <td>3,925,520</td>
+                  <td>270</td>
+                  <td>$0.1279</td>
+                  <td>66.5 s</td>
+                </tr>
+                <tr>
+                  <td><strong><code>pi_baseline</code></strong> (Vanilla Pi + <code>python3/PIL</code>)</td>
+                  <td>0.787</td>
+                  <td>86.7% (2&times; A2 TO)</td>
+                  <td>5,094,220</td>
+                  <td>390</td>
+                  <td>$0.1538</td>
+                  <td>83.6 s</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="table-wrap" style="margin-bottom:14px">
+            <table>
+              <thead>
+                <tr>
+                  <th>Model (OpenRouter Live)</th>
+                  <th><code>pi_baseline</code></th>
+                  <th><code>pi_rclip</code> (Official Skill)</th>
+                  <th><code>pi_picgrep</code> (Official Skill)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong><code>anthropic/claude-haiku-5.5</code></strong><br><code>$0.10/$0.50</code> &middot; 1M ctx</td>
+                  <td>0.753 F1 (80%) &middot; 862K tok &middot; $0.096</td>
+                  <td>0.942 F1 &middot; 629K tok &middot; 79 imgs &middot; $0.077</td>
+                  <td><strong style="color:var(--green)">0.979 F1</strong> &middot; <strong>580K tok</strong> &middot; <strong>20 imgs</strong> &middot; <strong>$0.067</strong></td>
+                </tr>
+                <tr>
+                  <td><strong><code>openai/gpt-6-luna</code></strong><br><code>$0.10/$0.50</code> &middot; 1M ctx</td>
+                  <td>0.707 F1 (80%) &middot; 1.54M tok &middot; $0.023</td>
+                  <td>0.915 F1 &middot; 1.08M tok &middot; 28 imgs &middot; $0.023</td>
+                  <td><strong style="color:var(--green)">0.954 F1</strong> &middot; <strong>412K tok</strong> &middot; <strong>10 imgs</strong> &middot; <strong>$0.008</strong> (2.7&times; cheaper)</td>
+                </tr>
+                <tr>
+                  <td><strong><code>qwen/qwen4-35b-a3b</code></strong><br><code>$0.06/$0.36</code> &middot; 1M ctx</td>
+                  <td>0.902 F1 &middot; 2.69M tok &middot; 245 imgs &middot; $0.035</td>
+                  <td>0.897 F1 &middot; 2.22M tok &middot; 163 imgs &middot; $0.028</td>
+                  <td><strong style="color:var(--green)">0.928 F1</strong> &middot; <strong>617K tok</strong> (4.4&times; less) &middot; <strong>20 imgs</strong> &middot; <strong>$0.011</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p style="font-size:0.82rem;color:var(--text-dim)">Executed on unmodified <code>@mariozechner/pi-coding-agent v0.73.1</code> with native default thinking enabled, identical <code>python3/PIL</code> in all 3 arms, and blind anonymized datasets (zero filename leakage). On Task A2 (<code>person -car -bus -truck</code>, 128 COCO128), <code>pi_picgrep</code> averaged <strong>27K tokens / 20.6s / 0 images read</strong> vs <code>pi_rclip</code> 489K / 97.7s and <code>pi_baseline</code> 717K / 194.1s (2/3 timed out). <a href="https://github.com/sunmodza/picgrep/blob/main/docs/AGENTIC_BENCHMARK.md" target="_blank" rel="noopener">Full 45-trial breakdown &rarr;</a></p>
         </div>
 
         <!-- PANE E: All 12 Tools Pros & Cons -->

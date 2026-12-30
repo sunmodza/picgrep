@@ -8,3 +8,6 @@ Thumbs.db
 *.sqlite-wal
 *.sqlite-shm
 .picgrep-test/
+benchmarks/agentic/pi-runtime/
+benchmarks/agentic/agent-venv/
+benchmarks/agentic/results/
