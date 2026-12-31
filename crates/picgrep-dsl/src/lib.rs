@@ -525,6 +525,73 @@ mod tests {
         assert_eq!(rq.requirements[0].package_id, "factory/inspect");
     }
 
+    /// `starter_manifests()` plus `@bundle/lite`, `@bundle/cctv` and `@bundle/pro` YOLO sizes.
+    fn manifests_with_yolo_sizes() -> Vec<Manifest> {
+        let mut manifests = starter_manifests();
+        let coco = manifests.iter().find(|m| m.id == "yolo/coco").unwrap();
+        let variant = |id: &str, cost: CostTier| Manifest {
+            id: id.into(),
+            cost,
+            ..coco.clone()
+        };
+        let nano = variant("yolo/coco-nano", CostTier::Low);
+        let medium = variant("yolo/coco-m", CostTier::Medium);
+        // Cheapest first, the order `list_installed()` returns.
+        manifests.insert(0, nano);
+        manifests.push(medium);
+        manifests
+    }
+
+    #[test]
+    fn scope_picks_one_size_when_several_yolo_packs_are_installed() {
+        let manifests = manifests_with_yolo_sizes();
+        for query in [
+            "cat",
+            "yolo:cat",
+            "cat{2}",
+            "red cup",
+            "cat on sofa",
+            "couch",
+        ] {
+            let rq = compile_query(query, &manifests).unwrap();
+            let yolo: Vec<&str> = rq
+                .requirements
+                .iter()
+                .map(|r| r.package_id.as_str())
+                .filter(|id| id.starts_with("yolo/"))
+                .collect();
+            assert_eq!(yolo, vec!["yolo/coco"], "query `{query}`");
+        }
+
+        let rq = compile_query("cat", &manifests).unwrap();
+        assert!(rq
+            .notes
+            .iter()
+            .any(|n| n.message.contains("yolo/coco-nano") && n.message.contains("yolo/coco`")));
+
+        // Without the default size, the shorter ID wins whatever the install order.
+        let mut no_default = manifests.clone();
+        no_default.retain(|m| m.id != "yolo/coco");
+        let forward = compile_query("cat", &no_default).unwrap();
+        no_default.reverse();
+        let reversed = compile_query("cat", &no_default).unwrap();
+        assert_eq!(forward.requirements[0].package_id, "yolo/coco-m");
+        assert_eq!(reversed.requirements[0].package_id, "yolo/coco-m");
+    }
+
+    #[test]
+    fn scope_still_reports_collision_across_namespaces_with_several_yolo_packs() {
+        let mut manifests = manifests_with_yolo_sizes();
+        manifests.push(factory_manifest());
+
+        let rendered = compile_query("box", &manifests).unwrap_err().to_string();
+        assert!(rendered.contains("E104"));
+        // Each namespace is offered once.
+        assert_eq!(rendered.matches("yolo:box").count(), 1);
+        assert!(rendered.contains("factory:box"));
+        assert!(compile_query("yolo:box", &manifests).is_ok());
+    }
+
     #[test]
     fn scope_folds_whitespace_attribute_onto_detector_and_spatial() {
         let manifests = starter_manifests();

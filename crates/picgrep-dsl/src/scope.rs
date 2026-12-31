@@ -527,6 +527,26 @@ impl<'a> ScopeChecker<'a> {
             .filter(|m| m.supports_term(&term.name))
             .collect();
 
+        // Packs that share a namespace and role (e.g. `yolo/coco` + `yolo/coco-nano` after installing
+        // `@bundle/starter` and `@bundle/lite`) cannot be told apart by a `namespace:term` prefix, so use one of them.
+        if candidates.len() > 1 {
+            let kept = one_pack_per_namespace(&candidates);
+            if let [chosen] = kept.as_slice() {
+                let variants: Vec<String> =
+                    candidates.iter().map(|m| format!("`{}`", m.id)).collect();
+                self.notes.push(ScopeNote {
+                    message: format!(
+                        "term `{}` is provided by {}; using `{}`",
+                        term.name,
+                        variants.join(", "),
+                        chosen.id
+                    ),
+                    span: term.span,
+                });
+            }
+            candidates = kept;
+        }
+
         // If a term is used in a spatial context or has attributes/anchors and BOTH a detector and an enricher/classifier declare it
         // (e.g., `orange` is both a fruit in `yolo/coco` and a color in `core/color`!), prefer the detector!
         if candidates.len() > 1
@@ -719,4 +739,25 @@ impl<'a> ScopeChecker<'a> {
             span: term.span,
         })
     }
+}
+
+/// Keeps one candidate per namespace and role: the shortest package ID (`yolo/coco` before `yolo/coco-nano`),
+/// then the cheapest, then the first alphabetically. This is the same default the query advisor picks.
+fn one_pack_per_namespace<'m>(candidates: &[&'m Manifest]) -> Vec<&'m Manifest> {
+    let rank = |m: &Manifest| (m.id.len(), m.cost, m.id.clone());
+    let mut kept: Vec<&'m Manifest> = Vec::new();
+    for &m in candidates {
+        match kept
+            .iter_mut()
+            .find(|k| k.namespace() == m.namespace() && k.role == m.role)
+        {
+            Some(k) => {
+                if rank(m) < rank(k) {
+                    *k = m;
+                }
+            }
+            None => kept.push(m),
+        }
+    }
+    kept
 }
