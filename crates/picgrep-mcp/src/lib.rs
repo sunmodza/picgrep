@@ -128,21 +128,27 @@ fn handle_request(
     paths: &PicgrepPaths,
 ) -> JsonRpcResponse {
     match method {
-        "initialize" => JsonRpcResponse {
-            jsonrpc: "2.0",
-            id,
-            result: Some(json!({
-                "protocolVersion": "2024-11-05",
-                "capabilities": {
-                    "tools": {}
-                },
-                "serverInfo": {
-                    "name": "picgrep",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            })),
-            error: None,
-        },
+        "initialize" => {
+            let negotiated_version = match params.get("protocolVersion").and_then(Value::as_str) {
+                Some("2024-11-05") => "2024-11-05",
+                _ => "2025-03-26",
+            };
+            JsonRpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: Some(json!({
+                    "protocolVersion": negotiated_version,
+                    "capabilities": {
+                        "tools": {}
+                    },
+                    "serverInfo": {
+                        "name": "picgrep",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                })),
+                error: None,
+            }
+        }
         "ping" => JsonRpcResponse {
             jsonrpc: "2.0",
             id,
@@ -185,130 +191,395 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "picgrep_search",
-            "description": "Search and filter local images using picgrep Scene Query DSL (exact counts, strict negation, spatial relations, anchors, OCR regex, open-vocab CLIP) and/or visual similarity (`similar`). Set `paths_only: true` for compact token-saving results.",
+            "title": "Search Local Images",
+            "description": "Search and filter local image files or folders using the picgrep Scene Query DSL (object counts like `cat{2}`, exclusions like `-dog`, spatial relations like `on`/`@top`, OCR regex like `text:/INV-\\d+/`, quality/color tags like `-blur`/`-dark`, and open-vocab `clip:\"...\"`) and/or zero-ML visual similarity (`similar`). Use this tool when you want structured JSON matches or matching file paths; use `picgrep_contact_sheet` instead when you need a single labeled grid image for visual inspection, or `picgrep_plan`/`picgrep_explain` first to check required packs without scanning images. Read-only on image folders; updates the local SQLite cache unless `no_cache: true`, and only writes an image file if `contact_sheet` is set (overwriting if it already exists). Returns JSON with `total_scanned`, `total_matched`, `corrupt_skipped`, `elapsed_ms`, optional `contact_sheet`, and either `paths` (when `paths_only: true`) or detailed `matches`.",
+            "annotations": {
+                "title": "Search Local Images",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "query": { "type": "string", "description": "Scene query DSL expression (e.g. `cat{2} on sofa -dog`, `-dark text:/Error 500/ @top`, or `clip:\"wild animals\"`). Optional if `similar` is provided." },
-                    "paths": { "type": "array", "items": { "type": "string" }, "description": "Files or directories to scan" },
-                    "recursive": { "type": "boolean", "default": true },
-                    "limit": { "type": "integer", "minimum": 1, "description": "Stop after finding N matches" },
-                    "top": { "type": "integer", "minimum": 1, "description": "Rank matches descending by similarity/CLIP score and return top N" },
-                    "similar": { "type": "string", "description": "Reference image path for zero-ML visual similarity / near-duplicate search" },
-                    "paths_only": { "type": "boolean", "default": false, "description": "Return only matching file paths (saves ~30x tokens vs full detections)" },
-                    "exclude": { "type": "array", "items": { "type": "string" }, "description": "Glob patterns to exclude (e.g. `*.png`, `thumbs/**`)" },
-                    "invert_match": { "type": "boolean", "default": false },
-                    "no_cache": { "type": "boolean", "default": false },
-                    "contact_sheet": { "type": "string", "description": "Optional output image path to render matched contact sheet" }
+                    "query": {
+                        "type": "string",
+                        "description": "Scene Query DSL expression (e.g. `cat{2} on sofa -dog`, `-dark text:/Error 500/ @top`, or `clip:\"wild animals\"`). Required unless `similar` is provided."
+                    },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "description": "One or more local file or directory paths to scan for images."
+                    },
+                    "recursive": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Recursively descend into subdirectories when scanning directory paths."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Stop scanning after finding this many matching images (ignored during similarity/CLIP ranking until final truncation)."
+                    },
+                    "top": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Rank matches descending by similarity or CLIP score and return only the top N results."
+                    },
+                    "similar": {
+                        "type": "string",
+                        "description": "Local path to a reference image for zero-ML visual similarity or near-duplicate ranking. Can be used alone or combined with `query`."
+                    },
+                    "paths_only": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, return only matching file paths in `paths` instead of full detection bounding boxes (saves ~30x tokens)."
+                    },
+                    "exclude": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Glob patterns for paths to skip during traversal (e.g. `*.png`, `thumbs/**`)."
+                    },
+                    "invert_match": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Invert query matching to return images that do NOT match `query` (analogous to `grep -v`)."
+                    },
+                    "no_cache": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Bypass the persistent SQLite WAL cache and use an in-memory cache for this call."
+                    },
+                    "contact_sheet": {
+                        "type": "string",
+                        "description": "Optional destination image path (e.g. `./review.jpg`) to render matched images into a labeled grid; overwrites any existing file at that path."
+                    }
                 },
                 "required": ["paths"]
             }
         },
         {
             "name": "picgrep_models",
-            "description": "List installed picgrep model packages with versions, roles, compute costs, and licenses.",
+            "title": "List Installed Models",
+            "description": "List locally installed picgrep model packs with their IDs, versions, roles, compute costs, classes/tags, and licenses. Use this tool to inspect what is already installed locally; use `picgrep_packs` to browse uninstalled registry packs/bundles, or `picgrep_vocab` to inspect queryable terms and namespace collisions. Safe read-only local check (auto-seeds built-in `core/quality` and `core/color` manifests if empty) with no network calls. Returns JSON `{ \"models\": [...] }`.",
+            "annotations": {
+                "title": "List Installed Models",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {}
             }
         },
         {
             "name": "picgrep_packs",
-            "description": "Search or list all available model packs and curated bundles in the picgrep registry, showing license, cost, classes/tags, and whether each pack is already installed.",
+            "title": "Browse Registry Model Packs",
+            "description": "Search or list available model packs and curated `@bundle/*` collections in the built-in picgrep registry, showing license, commercial-safety flag, compute cost, sample classes/tags, Tier-1 MCP installability, and local install status. Use this tool before calling `picgrep_install` to discover pack IDs, or use `picgrep_models` to view only already-installed packs. Safe read-only local catalog lookup with no network calls. Returns JSON `{ \"total_packs\": N, \"packs\": [...], \"bundles\": [...] }`.",
+            "annotations": {
+                "title": "Browse Registry Model Packs",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "query": { "type": "string", "description": "Optional keyword filter (e.g. `ocr`, `face`, `clip`, `plate`, `nsfw`)" },
-                    "commercial_only": { "type": "boolean", "default": false, "description": "Only return commercial-friendly (MIT/Apache-2.0/BSD) packs" },
-                    "include_bundles": { "type": "boolean", "default": true, "description": "Include curated `@bundle/*` entries" }
+                    "query": {
+                        "type": "string",
+                        "description": "Optional case-insensitive keyword filter matched against pack IDs, descriptions, classes, tags, and bundle names (e.g. `ocr`, `face`, `clip`, `plate`, `nsfw`)."
+                    },
+                    "commercial_only": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, restrict results to commercial-friendly licenses (MIT, Apache-2.0, BSD)."
+                    },
+                    "include_bundles": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "When true, include matching curated `@bundle/*` entries in the returned `bundles` array."
+                    }
                 }
             }
         },
         {
             "name": "picgrep_install",
-            "description": "Install a SHA-256 verified Tier-1 ONNX model pack (e.g. `clip/open`, `face/yolo`, `ocr/english`) or bundle (e.g. `@bundle/starter`, `@bundle/cctv`). Refuses Tier-2 external code plugins for safety (install & trust those from the terminal).",
+            "title": "Install Registry Model Pack",
+            "description": "Install a SHA-256 verified Tier-1 ONNX model pack (e.g. `clip/open`, `face/yolo`, `ocr/english`) or bundle (e.g. `@bundle/starter`, `@bundle/docs`) from the picgrep registry. Use `picgrep_packs` or `picgrep_plan` first to find registry pack IDs; use `picgrep_add_pack` instead for custom Hugging Face, HTTPS, or local `.onnx` models not in the registry. Refuses Tier-2 external code plugins for security (those must be installed and trusted from a terminal) and honors `PICGREP_OFFLINE=1`. Side effects: downloads verified weights and writes manifests under `PICGREP_HOME/packs` and `PICGREP_HOME/weights` unless `manifest_only: true`. Returns JSON `{ \"package\": ..., \"installed_count\": N, \"installed\": [...] }`.",
+            "annotations": {
+                "title": "Install Registry Model Pack",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "package": { "type": "string", "description": "Pack ID (e.g. `clip/open`, `face/yolo`) or bundle (e.g. `@bundle/starter`)" },
-                    "commercial_only": { "type": "boolean", "default": false, "description": "Refuse non-commercial licenses" },
-                    "manifest_only": { "type": "boolean", "default": false, "description": "Install manifest metadata without downloading weights" }
+                    "package": {
+                        "type": "string",
+                        "description": "Registry pack ID (e.g. `clip/open`, `yolo/coco`, `ocr/rapid`) or bundle ID (e.g. `@bundle/starter`, `@bundle/multilingual`)."
+                    },
+                    "commercial_only": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, refuse installing any pack with a non-commercial or copyleft (e.g. AGPL-3.0) license."
+                    },
+                    "manifest_only": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, install only pack manifest metadata without downloading ONNX weight files from the network."
+                    }
                 },
                 "required": ["package"]
             }
         },
         {
             "name": "picgrep_add_pack",
-            "description": "Register and install a personal Tier-1 ONNX model pack from Hugging Face (`hf://owner/repo/model.onnx` or `https://huggingface.co/...`), HTTPS, or a local `.onnx` file. Auto-computes SHA-256 and auto-discovers `id2label` from Hugging Face `config.json` when `classes`/`tags` are omitted.",
+            "title": "Add Custom ONNX Model Pack",
+            "description": "Register and install a custom Tier-1 ONNX model pack from Hugging Face (`hf://owner/repo/model.onnx` or `https://huggingface.co/...`), an HTTPS URL, or a local `.onnx` file. Use this tool for custom models outside the built-in registry; use `picgrep_install` for curated registry packs and `picgrep_packs` to browse existing packs first. Automatically computes SHA-256, discovers `id2label` classes/tags from Hugging Face `config.json` when omitted, and runs a live 256x256 ONNX Runtime compatibility check unless `skip_validate: true`. Side effects: downloads or copies model weights and writes a manifest under `PICGREP_HOME/packs/<id>`, rolling back and deleting the pack directory automatically if live validation fails. Returns JSON `{ \"added\": ..., \"validation\": ... }` (or the install report when `skip_validate: true`).",
+            "annotations": {
+                "title": "Add Custom ONNX Model Pack",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "id": { "type": "string", "description": "Pack ID in `namespace/name` format (e.g. `my/helmet`)" },
-                    "from": { "type": "string", "description": "Model source: `hf://owner/repo/model.onnx`, Hugging Face URL, HTTPS URL, or local `.onnx` path" },
-                    "role": { "type": "string", "enum": ["detector", "classifier", "ocr", "open_vocab"], "default": "detector" },
-                    "runner": { "type": "string", "enum": ["onnx-yolo", "onnx-detr", "onnx-classifier", "onnx-enricher", "onnx-seg", "onnx-pose", "onnx-ocr", "onnx-clip", "onnx-siglip", "onnx-embed", "onnx-score"], "description": "Optional Tier-1 ONNX runner (auto-selected from role if omitted)" },
-                    "classes": { "type": "array", "items": { "type": "string" }, "description": "Class names for detectors (optional if HF repo has config.json id2label)" },
-                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Tag names for classifiers (optional if HF repo has config.json id2label)" },
-                    "sha256": { "type": "string", "description": "Optional expected SHA-256 hex digest (auto-computed if omitted)" },
-                    "license": { "type": "string", "default": "custom" },
-                    "description": { "type": "string" },
-                    "conf": { "type": "number", "default": 0.35 },
-                    "input_size": { "type": "integer", "description": "Square input size in pixels (e.g. 640 or 224)" },
-                    "color_order": { "type": "string", "enum": ["rgb", "bgr"], "default": "rgb" },
-                    "scale": { "type": "string", "enum": ["unit", "raw255", "symmetric", "imagenet"], "default": "unit" },
-                    "decode_grid": { "type": "boolean", "default": false }
+                    "id": {
+                        "type": "string",
+                        "description": "Unique pack ID in `namespace/name` format (e.g. `my/helmet` or `factory/defect`)."
+                    },
+                    "from": {
+                        "type": "string",
+                        "description": "Model source: `hf://owner/repo/model.onnx`, Hugging Face blob/resolve URL, direct HTTPS URL, or local `.onnx` file path."
+                    },
+                    "role": {
+                        "type": "string",
+                        "enum": ["detector", "classifier", "enricher", "ocr", "open_vocab"],
+                        "default": "detector",
+                        "description": "Model role determining how outputs map to DSL predicates (`detector`, `classifier`, `enricher`, `ocr`, or `open_vocab`)."
+                    },
+                    "runner": {
+                        "type": "string",
+                        "enum": ["onnx-yolo", "onnx-detr", "onnx-classifier", "onnx-enricher", "onnx-seg", "onnx-pose", "onnx-ocr", "onnx-clip", "onnx-siglip", "onnx-embed", "onnx-score"],
+                        "description": "Optional Tier-1 ONNX runner architecture override (auto-selected from `role` if omitted)."
+                    },
+                    "classes": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Ordered class names for object detectors or segmentation models (optional when Hugging Face `config.json` includes `id2label`)."
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Ordered tag names for image classifiers or crop enrichers (optional when Hugging Face `config.json` includes `id2label`)."
+                    },
+                    "sha256": {
+                        "type": "string",
+                        "description": "Optional expected lowercase hex SHA-256 checksum to verify against the model file (auto-computed if omitted)."
+                    },
+                    "license": {
+                        "type": "string",
+                        "default": "custom",
+                        "description": "SPDX license identifier or label stored in the pack manifest (e.g. `MIT`, `Apache-2.0`, `custom`)."
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Short human-readable summary of what this custom model detects or classifies."
+                    },
+                    "conf": {
+                        "type": "number",
+                        "default": 0.35,
+                        "description": "Default confidence threshold in [0.0, 1.0] applied when queries omit an explicit `~conf` threshold."
+                    },
+                    "input_size": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Square input tensor width/height in pixels (e.g. `640` for YOLO, `224` for ViT classifiers)."
+                    },
+                    "color_order": {
+                        "type": "string",
+                        "enum": ["rgb", "bgr"],
+                        "default": "rgb",
+                        "description": "Channel color order expected by the ONNX model (`rgb` or `bgr`)."
+                    },
+                    "scale": {
+                        "type": "string",
+                        "enum": ["unit", "raw255", "symmetric", "imagenet"],
+                        "default": "unit",
+                        "description": "Pixel normalization scheme: `unit` ([0,1]), `raw255` ([0,255]), `symmetric` ([-1,1]), or `imagenet` (ImageNet mean/std)."
+                    },
+                    "decode_grid": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Enable YOLOX raw stride-grid decoding (set true for YOLOX exports without built-in grid decoding)."
+                    },
+                    "commercial_only": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, reject adding the pack if `license` is not commercial-friendly (MIT/Apache-2.0/BSD)."
+                    },
+                    "skip_validate": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, skip the automatic live ONNX Runtime load and 256x256 dry-run compatibility check after registration."
+                    }
                 },
                 "required": ["id", "from"]
             }
         },
         {
             "name": "picgrep_vocab",
-            "description": "List queryable vocabulary terms, provider packages, aliases, and collisions derived from installed model manifests.",
+            "title": "List Queryable Vocabulary",
+            "description": "List all queryable DSL terms, owning model packs, aliases, and cross-pack namespace collisions (e.g. `yolo:orange` vs `core:orange`) derived from installed model manifests. Call this tool when you need to check which exact class/tag names exist before writing a `picgrep_search` query or when resolving an `E104` ambiguity error; use `picgrep_models` for package metadata or `picgrep_packs` to discover uninstalled packs. Safe read-only local lookup with no side effects or network calls. Returns JSON `{ \"vocab\": { ... } }`.",
+            "annotations": {
+                "title": "List Queryable Vocabulary",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {}
             }
         },
         {
             "name": "picgrep_plan",
-            "description": "Analyze any picgrep query against installed AND registry packs to report which packs are ready, which packs to install, and which uncovered semantic terms require a Vision LLM with a local pre-filter query.",
+            "title": "Plan Query Against Registry",
+            "description": "Analyze a picgrep Scene Query DSL expression against both installed AND registry model packs to report which packs are already ready, which missing packs can be installed via `picgrep_install`, and which uncovered semantic terms need VLM assistance alongside a recommended local pre-filter query. Use this tool before `picgrep_search` when unsure whether the required models are installed; use `picgrep_explain` instead to inspect the exact cost-ordered dry-run stages using only already-installed packs. Safe read-only analysis with no filesystem or network writes. Returns JSON `{ \"report\": ..., \"rendered\": \"...\" }`.",
+            "annotations": {
+                "title": "Plan Query Against Registry",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "query": { "type": "string", "description": "Scene query DSL expression to plan" },
-                    "commercial_only": { "type": "boolean", "default": false }
+                    "query": {
+                        "type": "string",
+                        "description": "Scene Query DSL expression to analyze (e.g. `-blur cat{2} on sofa -dog`, `person text:/INV-\\d+/`, or `red mug near forklift`)."
+                    },
+                    "commercial_only": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, only consider commercial-friendly (MIT/Apache-2.0/BSD) installed and registry packs during planning."
+                    }
                 },
                 "required": ["query"]
             }
         },
         {
             "name": "picgrep_explain",
-            "description": "Validate a picgrep scene query statically against installed models and return its cost-ordered Dry-Run execution plan.",
+            "title": "Explain Query Execution Plan",
+            "description": "Validate a picgrep Scene Query DSL expression statically against currently installed model packs and return its cost-ordered short-circuit dry-run execution plan (with self-healing `E101`/`E104` hints if invalid or ambiguous). Use this tool to verify DSL syntax and check execution cost before running `picgrep_search`; use `picgrep_plan` instead when you also want recommendations for uninstalled registry packs. Safe read-only local dry run that scans no images and performs no network or disk writes. Returns JSON `{ \"plan\": ..., \"rendered\": \"...\" }`.",
+            "annotations": {
+                "title": "Explain Query Execution Plan",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "query": { "type": "string", "description": "Scene query DSL expression to validate and plan" }
+                    "query": {
+                        "type": "string",
+                        "description": "Scene Query DSL expression to validate and plan against installed packs (e.g. `-blur person text:/INV-\\d+/` or `yolo:orange`)."
+                    }
                 },
                 "required": ["query"]
             }
         },
         {
             "name": "picgrep_contact_sheet",
-            "description": "Run a picgrep query and generate a single labeled contact sheet image grid (with bounding boxes & filenames) suitable for VLM inspection. Set `return_image: true` to return the rendered image inline as base64 MCP image content (ideal for Claude Desktop).",
+            "title": "Generate Labeled Contact Sheet",
+            "description": "Execute a picgrep Scene Query DSL search and render matching images into a single labeled contact-sheet grid image (with optional bounding boxes and filenames) for fast VLM inspection. Choose this tool instead of `picgrep_search` when you want to visually review multiple matched images in one image read; set `return_image: true` to also receive the rendered contact sheet inline as base64 MCP image content. Side effects: writes (and overwrites if it already exists) the image file at `output_path` and updates the local SQLite cache; returns an error without writing a file if zero images match. Returns JSON `{ \"output_path\": ..., \"total_matched\": N, \"total_scanned\": M }` plus an optional inline MCP `image` content block.",
+            "annotations": {
+                "title": "Generate Labeled Contact Sheet",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "query": { "type": "string" },
-                    "paths": { "type": "array", "items": { "type": "string" } },
-                    "output_path": { "type": "string", "description": "Destination image path (e.g. out.jpg)" },
-                    "recursive": { "type": "boolean", "default": true },
-                    "limit": { "type": "integer", "minimum": 1 },
-                    "tile_width": { "type": "integer", "default": 320 },
-                    "tile_height": { "type": "integer", "default": 240 },
-                    "columns": { "type": "integer", "minimum": 1 },
-                    "draw_boxes": { "type": "boolean", "default": true },
-                    "draw_labels": { "type": "boolean", "default": true },
-                    "return_image": { "type": "boolean", "default": false, "description": "Also return the rendered contact sheet inline as base64 MCP image content" }
+                    "query": {
+                        "type": "string",
+                        "description": "Scene Query DSL expression used to select images for the contact sheet (e.g. `cat{2} on sofa -dog` or `-blur person text:/INV-\\d+/`)."
+                    },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "description": "One or more local file or directory paths to scan for matching images."
+                    },
+                    "output_path": {
+                        "type": "string",
+                        "description": "Destination image file path (e.g. `./review.jpg`, `.png`, or `.webp`). Existing files at this path are overwritten."
+                    },
+                    "recursive": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Recursively descend into subdirectories when scanning directory paths."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Maximum number of matched images to include as tiles in the contact sheet (e.g. `16` for a 4x4 review grid)."
+                    },
+                    "tile_width": {
+                        "type": "integer",
+                        "minimum": 32,
+                        "default": 320,
+                        "description": "Width of each thumbnail tile in pixels."
+                    },
+                    "tile_height": {
+                        "type": "integer",
+                        "minimum": 32,
+                        "default": 240,
+                        "description": "Height of each thumbnail tile in pixels."
+                    },
+                    "columns": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional fixed number of grid columns (auto-calculated from match count when omitted)."
+                    },
+                    "draw_boxes": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "When true, draw detected object and OCR bounding boxes onto each thumbnail tile."
+                    },
+                    "draw_labels": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "When true, draw class/OCR labels and the source filename on each thumbnail tile."
+                    },
+                    "return_image": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, also return the rendered contact sheet inline as a base64 MCP `image` content block (ideal for Claude Desktop and VLM clients)."
+                    }
                 },
                 "required": ["query", "paths", "output_path"]
             }
@@ -1270,6 +1541,41 @@ mod tests {
 
         // Self-corrected Turn 4 passes
         assert_eq!(resps[3]["result"]["isError"], false);
+    }
+
+    #[test]
+    fn mcp_tool_definitions_have_full_schema_descriptions_and_annotations() {
+        let tools = tool_definitions();
+        let arr = tools.as_array().unwrap();
+        assert_eq!(arr.len(), MCP_TOOLS.len());
+        for tool in arr {
+            let name = tool["name"].as_str().unwrap();
+            assert!(MCP_TOOLS.contains(&name), "unexpected tool {name}");
+            assert!(
+                !tool["description"].as_str().unwrap_or("").is_empty(),
+                "{name} missing description"
+            );
+            let ann = tool["annotations"]
+                .as_object()
+                .expect("missing annotations");
+            for key in [
+                "title",
+                "readOnlyHint",
+                "destructiveHint",
+                "idempotentHint",
+                "openWorldHint",
+            ] {
+                assert!(ann.contains_key(key), "{name} missing annotation `{key}`");
+            }
+            let props = tool["inputSchema"]["properties"].as_object().unwrap();
+            for (prop_name, prop_schema) in props {
+                let desc = prop_schema["description"].as_str().unwrap_or("");
+                assert!(
+                    desc.len() >= 10,
+                    "{name}.{prop_name} missing descriptive schema documentation"
+                );
+            }
+        }
     }
 
     #[test]
