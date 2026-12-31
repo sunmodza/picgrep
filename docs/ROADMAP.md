@@ -96,3 +96,23 @@ Every milestone below has concrete deliverables and automated verification gates
 - [x] Stress-test bounded memory & determinism across generated synthetic image sets (1,000+ images) + corrupt files (`stress_1020_images_determinism_corrupt_skip_and_cache_speedup`).
 - [x] Verify `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` all pass with zero warnings.
 - [x] Update `README.md` with complete CLI reference, DSL cheat sheet, manifest authoring guide, and Tier-2 plugin guide.
+
+## Milestone 11: Accuracy- & Performance-Aware Pack Solver (`picgrep-core`, `picgrep-engine`, `picgrep-cli`)
+Replace ID-length / static default tie-breaking in `advisor.rs` with a query-aware solver that picks the right pack per class based on user preference:
+
+- [ ] **Manifest Accuracy & Performance Schema (`picgrep-core`):** Extend `manifest.yaml` with optional overall accuracy (`overall_accuracy`, `benchmark_dataset`) and per-class accuracy maps so specialized or heavier packs can declare strengths on specific classes:
+  ```yaml
+  overall_accuracy: 0.501        # e.g. COCO mAP50-95 or F1
+  class_accuracy:
+    person: 0.94
+    cat: 0.91
+    traffic_light: 0.62
+  ```
+- [ ] **Three Solver Optimization Profiles (`--profile fast | balanced | accurate` & `config.toml`):**
+  - `fast` (**Performance**): Minimize latency (`est_ms` + live SQLite EMA timings per hardware EP) and RAM footprint.
+  - `accurate` (**Accuracy**): Maximize per-class accuracy (falling back to `overall_accuracy`) for the exact classes referenced in the query.
+  - `balanced` (**Default**): Combine per-class accuracy with latency/cost (`CostTier` + measured EMA latency) so fast packs are picked when they already excel on a class, while heavier packs are chosen only where accuracy meaningfully improves.
+- [ ] **Per-Class Solver & Transparent Explainability (`picgrep-engine`, `picgrep-mcp`):**
+  - Update `advise_query` (`picgrep plan` / `picgrep_plan`) and static scope resolution to rank competing packs (both installed variants like `yolo/coco-nano` vs `yolo/coco-l` vs `detr/rfdetr`, and uninstalled registry recommendations) using the active profile instead of `m.id.len()`.
+  - Surface per-class accuracy, estimated latency, and why each pack won in `--explain` and `picgrep plan`.
+- [ ] **Registry Population & Validation:** Populate verified `overall_accuracy` and `class_accuracy` scores across built-in packs (`yolo/*`, `detr/*`, `ocr/*`, `clip/*`, `pose/*`, `seg/*`) and validate `[0.0, 1.0]` ranges in `validate-registry.yml`.

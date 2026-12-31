@@ -47,8 +47,7 @@ irm https://sunmodza.github.io/picgrep/install.ps1 | iex
 picgrep update              # update to latest release (or `picgrep update --check`)
 
 # Package managers
-brew tap sunmodza/picgrep https://github.com/sunmodza/picgrep
-brew install sunmodza/picgrep/picgrep
+brew install --formula https://raw.githubusercontent.com/sunmodza/picgrep/main/packaging/homebrew/picgrep.rb
 scoop install https://raw.githubusercontent.com/sunmodza/picgrep/main/packaging/scoop/picgrep.json
 cargo binstall picgrep-cli   # or: cargo install --git https://github.com/sunmodza/picgrep picgrep-cli
 docker run -i --rm -v "$PWD:/data:ro" ghcr.io/sunmodza/picgrep:latest
@@ -221,6 +220,14 @@ picgrep pack add factory/defect --from ./defect.onnx --role detector --classes s
 picgrep pack validate --all
 ```
 - Supports private Hugging Face repos via `HF_TOKEN`, custom Python/PyTorch/VLM plugins over JSON-RPC (`picgrep trust <pkg>`), and community submissions via the **[Web Pack Builder](https://sunmodza.github.io/picgrep/submit.html)** ([`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md)).
+
+---
+
+## Roadmap
+
+- **Accuracy / Performance / Balanced Pack Solver (`--profile fast | balanced | accurate`):** Replace static/ID-length pack tie-breaking with a solver that ranks competing packs by latency, accuracy, or a balanced score.
+- **Per-Class Accuracy Metadata in Pack Manifests:** Let every pack declare optional `overall_accuracy` and per-class `class_accuracy` scores in `manifest.yaml` (e.g., `person: 0.94`, `cat: 0.91`) so the solver automatically picks the strongest or fastest pack for the exact classes in each query.
+- See full milestones in **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 
 ---
 
