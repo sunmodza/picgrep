@@ -1,5 +1,7 @@
 //! Version-pinned local inference cache (`~/.picgrep/cache.sqlite`) using SQLite WAL + LZ4-compressed postcard blobs.
 
+mod stamp;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub use picgrep_core::InferenceOutput;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+pub use stamp::FileStamp;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -120,7 +123,7 @@ impl CacheStore {
     pub fn get(&self, key: &CacheKey) -> Result<Option<InferenceOutput>, CacheError> {
         let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
         let blob: Option<Vec<u8>> = conn
-            .query_row(
+            .prepare_cached(
                 "SELECT payload FROM inference_cache
                  WHERE blake3_hash = ?1
                    AND package_id = ?2
@@ -128,6 +131,8 @@ impl CacheStore {
                    AND conf_floor_bp <= ?4
                  ORDER BY conf_floor_bp DESC
                  LIMIT 1",
+            )?
+            .query_row(
                 params![
                     key.blake3_hash,
                     key.package_id,
@@ -245,6 +250,7 @@ impl CacheStore {
     pub fn clear_all(&self) -> Result<u64, CacheError> {
         let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
         let deleted = conn.execute("DELETE FROM inference_cache", [])?;
+        conn.execute("DELETE FROM file_stamps", [])?;
         let _ = conn.execute_batch("VACUUM;");
         Ok(deleted as u64)
     }
@@ -369,6 +375,15 @@ fn init_schema(conn: &Connection) -> Result<(), CacheError> {
             ema_ms REAL NOT NULL,
             samples INTEGER NOT NULL,
             PRIMARY KEY (package_id, package_version, provider)
+        );
+        CREATE TABLE IF NOT EXISTS file_stamps (
+            device INTEGER NOT NULL,
+            inode INTEGER NOT NULL,
+            size INTEGER NOT NULL,
+            modified_ns INTEGER NOT NULL,
+            changed_ns INTEGER NOT NULL,
+            blake3_hash TEXT NOT NULL,
+            PRIMARY KEY (device, inode)
         );",
     )?;
     Ok(())

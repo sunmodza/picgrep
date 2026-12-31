@@ -4,6 +4,7 @@ pub mod advisor;
 pub mod contact_sheet;
 pub mod error;
 pub mod planner;
+mod source;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -22,18 +23,19 @@ use crossbeam_channel::bounded;
 pub use error::EngineError;
 use ignore::overrides::OverrideBuilder;
 use ignore::WalkBuilder;
-use picgrep_cache::{CacheKey, CacheStore};
+use picgrep_cache::{CacheKey, CacheStore, FileStamp};
 use picgrep_core::{InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths};
 use picgrep_dsl::{
     compile_query, evaluate_partial, EvalContext, EvalTraceNode, MatchedBox, ResolvedQuery, TriBool,
 };
 use picgrep_runners::{
     build_runner, compute_visual_embedding, cosine_similarity, decode_image_bytes_with_limit,
-    is_raw_extension, is_supported_image_extension, DecodedImage, Runner,
+    is_raw_extension, is_supported_image_extension, Runner,
 };
 pub use planner::{ExecutionPlan, PlanStage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use source::SourceImage;
 
 /// Standard Unix `grep`-compatible exit codes for `picgrep`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -445,6 +447,11 @@ impl SearchEngine {
                 })
                 .collect();
 
+            let seen = outcomes.iter().flatten().flatten();
+            let new_stamps: Vec<_> = seen.filter_map(|o| o.new_stamp.clone()).collect();
+            // Without a stamp the next search only has to read the file again.
+            let _ = self.cache.put_stamps(&new_stamps);
+
             for item in outcomes {
                 let Some(outcome) = item? else {
                     continue;
@@ -648,9 +655,10 @@ impl SearchEngine {
         cache_hits: &AtomicU64,
         cache_misses: &AtomicU64,
     ) -> Result<Option<ImageOutcome>, EngineError> {
-        let bytes = match fs::read(path) {
-            Ok(b) => b,
-            Err(err) => {
+        let stamps = (!opts.no_cache).then_some(self.cache.as_ref());
+        let mut source = match SourceImage::open(path, stamps, opts.max_megapixels) {
+            Ok(source) => source,
+            Err(EngineError::Io(err)) => {
                 eprintln!(
                     "warning: skipping unreadable file `{}`: {err}",
                     path.display()
@@ -658,11 +666,10 @@ impl SearchEngine {
                 corrupt_skipped.fetch_add(1, Ordering::Relaxed);
                 return Ok(None);
             }
+            Err(err) => return Err(err),
         };
-        let blake3_hash = blake3::hash(&bytes).to_hex().to_string();
 
         let mut ctx = EvalContext::new();
-        let mut decoded_cache: Option<DecodedImage> = None;
         let mut stages_executed = Vec::new();
         let mut stages_cached = Vec::new();
         let mut did_short_circuit = false;
@@ -680,7 +687,7 @@ impl SearchEngine {
                 stage.conf_floor
             };
             let cache_key = CacheKey::new(
-                &blake3_hash,
+                source.blake3(),
                 &stage.package_id,
                 &stage.package_version,
                 cache_floor,
@@ -710,17 +717,14 @@ impl SearchEngine {
                 hit
             } else {
                 cache_misses.fetch_add(1, Ordering::Relaxed);
-                if decoded_cache.is_none() {
-                    match decode_image_bytes_with_limit(path, &bytes, opts.max_megapixels) {
-                        Ok(img) => decoded_cache = Some(img),
-                        Err(err) => {
-                            eprintln!("warning: skipping image `{}`: {err}", path.display());
-                            corrupt_skipped.fetch_add(1, Ordering::Relaxed);
-                            return Ok(None);
-                        }
+                let img = match source.decoded() {
+                    Ok(img) => img,
+                    Err(err) => {
+                        eprintln!("warning: skipping image `{}`: {err}", path.display());
+                        corrupt_skipped.fetch_add(1, Ordering::Relaxed);
+                        return Ok(None);
                     }
-                }
-                let img = decoded_cache.as_ref().unwrap();
+                };
                 let runner = self.runners.get(&stage.package_id).ok_or_else(|| {
                     picgrep_runners::RunnerError::UnsupportedRunner(stage.package_id.clone())
                 })?;
@@ -772,14 +776,7 @@ impl SearchEngine {
                             .is_some_and(|o| o.detections.iter().any(|d| d.attrs.is_empty()))
                     });
                     if needs_enrich {
-                        if decoded_cache.is_none() {
-                            if let Ok(img) =
-                                decode_image_bytes_with_limit(path, &bytes, opts.max_megapixels)
-                            {
-                                decoded_cache = Some(img);
-                            }
-                        }
-                        if let Some(img) = decoded_cache.as_ref() {
+                        if let Ok(img) = source.decoded() {
                             for target_pkg in &stage.enrich_targets {
                                 if let Some(target_out) = ctx.outputs.get_mut(target_pkg) {
                                     let _ = runner.enrich_detections(
@@ -815,14 +812,7 @@ impl SearchEngine {
 
         let matched_record = if final_matched {
             let similarity_score = if let Some(ref_emb) = opts.similarity_ref.as_deref() {
-                if decoded_cache.is_none() {
-                    if let Ok(img) =
-                        decode_image_bytes_with_limit(path, &bytes, opts.max_megapixels)
-                    {
-                        decoded_cache = Some(img);
-                    }
-                }
-                decoded_cache.as_ref().map(|img| {
+                source.decoded().ok().map(|img| {
                     let emb = compute_visual_embedding(img);
                     cosine_similarity(ref_emb, &emb)
                 })
@@ -837,7 +827,7 @@ impl SearchEngine {
             };
             Some(MatchRecord {
                 path: path.to_path_buf(),
-                blake3: blake3_hash,
+                blake3: source.blake3().to_string(),
                 similarity_score,
                 matched_boxes: eval.matched_boxes,
                 outputs: ctx.outputs,
@@ -848,6 +838,7 @@ impl SearchEngine {
 
         Ok(Some(ImageOutcome {
             matched_record,
+            new_stamp: source.new_stamp(),
             explain: ImageExplain {
                 path: path.to_path_buf(),
                 matched: final_matched,
@@ -862,6 +853,7 @@ impl SearchEngine {
 
 struct ImageOutcome {
     matched_record: Option<MatchRecord>,
+    new_stamp: Option<(FileStamp, String)>,
     explain: ImageExplain,
 }
 
@@ -895,7 +887,7 @@ mod tests {
 
     use image::{ImageBuffer, Rgb};
     use picgrep_core::{BoundingBox, CostTier, Detection, Role};
-    use picgrep_runners::{ColorRunner, QualityRunner, RunnerError};
+    use picgrep_runners::{ColorRunner, DecodedImage, QualityRunner, RunnerError};
 
     use super::*;
 
