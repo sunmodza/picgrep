@@ -12,7 +12,6 @@ Count objects · Check spatial layout · Match OCR text · Filter exclusions · 
 [![CI](https://github.com/sunmodza/picgrep/actions/workflows/ci.yml/badge.svg)](https://github.com/sunmodza/picgrep/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/sunmodza/picgrep?include_prereleases&label=release&color=0ea5e9)](https://github.com/sunmodza/picgrep/releases)
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-active-f59e0b)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sunmodza/picgrep)
-[![Glama MCP](https://glama.ai/mcp/servers/sunmodza/picgrep/badges/score.svg)](https://glama.ai/mcp/servers/sunmodza/picgrep)
 [![Website](https://img.shields.io/badge/website-Pack%20Hub%20%26%20Planner-8b5cf6)](https://sunmodza.github.io/picgrep/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34d399.svg)](LICENSE)
 
@@ -229,3 +228,11 @@ picgrep pack validate --all
 - **100% local & read-only:** Never modifies your image directories and sends zero telemetry ([`PRIVACY.md`](PRIVACY.md) · [`SECURITY.md`](SECURITY.md)).
 - **Deep dives:** [`docs/PACKS.md`](docs/PACKS.md) · [`docs/AGENTIC_BENCHMARK.md`](docs/AGENTIC_BENCHMARK.md) · [`docs/COMPARISON.md`](docs/COMPARISON.md) · [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - **License:** [MIT License](LICENSE)
+
+---
+
+### Listed On
+
+[![Glama MCP](https://glama.ai/mcp/servers/sunmodza/picgrep/badges/score.svg)](https://glama.ai/mcp/servers/sunmodza/picgrep)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-sunmodza-picgrep-26dbd1c6/badge.svg)](https://www.tensorblock.co/mcp/servers/github-sunmodza-picgrep-26dbd1c6)
+[![Listed in Awesome MCP Servers](https://sagargupta.online/awesome-mcp-servers/badge.svg)](https://github.com/Sagargupta16/awesome-mcp-servers)
