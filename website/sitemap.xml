@@ -2,27 +2,23 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://sunmodza.github.io/picgrep/</loc>
-    <changefreq>weekly</changefreq>
-    <priority>1.0</priority>
+    <lastmod>2026-12-31</lastmod>
   </url>
   <url>
     <loc>https://sunmodza.github.io/picgrep/packs.html</loc>
-    <changefreq>weekly</changefreq>
-    <priority>0.95</priority>
+    <lastmod>2026-12-31</lastmod>
   </url>
   <url>
     <loc>https://sunmodza.github.io/picgrep/planner.html</loc>
-    <changefreq>weekly</changefreq>
-    <priority>0.9</priority>
+    <lastmod>2026-12-31</lastmod>
   </url>
   <url>
     <loc>https://sunmodza.github.io/picgrep/benchmarks.html</loc>
-    <changefreq>weekly</changefreq>
-    <priority>0.9</priority>
+    <lastmod>2026-12-31</lastmod>
   </url>
   <url>
     <loc>https://sunmodza.github.io/picgrep/submit.html</loc>
-    <changefreq>monthly</changefreq>
-    <priority>0.8</priority>
+    <lastmod>2026-12-31</lastmod>
   </url>
 </urlset>
+
