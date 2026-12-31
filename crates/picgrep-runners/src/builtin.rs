@@ -1,6 +1,6 @@
 use picgrep_core::{Detection, InferenceOutput, SceneTag};
 
-use crate::decode::{crop_rgb, resize_rgb, DecodedImage};
+use crate::decode::{crop_rgb, resize_rgb, wrap_hue, DecodedImage};
 use crate::error::RunnerError;
 use crate::Runner;
 
@@ -288,7 +288,7 @@ fn rgb_to_color_bucket(r: u8, g: u8, b: u8) -> usize {
     let hue = if delta <= 1e-6 {
         0.0
     } else if (max - rf).abs() <= 1e-6 {
-        60.0 * (((gf - bf) / delta).rem_euclid(6.0))
+        60.0 * wrap_hue((gf - bf) / delta)
     } else if (max - gf).abs() <= 1e-6 {
         60.0 * (((bf - rf) / delta) + 2.0)
     } else {

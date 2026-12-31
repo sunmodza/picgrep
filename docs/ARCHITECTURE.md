@@ -23,6 +23,8 @@
   5. **Evaluator** -> deterministic evaluation returning `EvalResult { matched: bool, trace: EvalTrace, matched_boxes: Vec<MatchedBox> }`.
 - **`picgrep-cache`**: SQLite (`rusqlite` bundled, WAL mode, `PRAGMA synchronous = NORMAL`) storing `postcard`-encoded, compressed `InferenceOutput` keyed by `(blake3_hash, package_id, package_version, conf_floor_bp)` where `conf_floor_bp = (conf_floor * 10_000.0).round() as u32`.
   - **File stamps** (Linux and macOS): records each file's device, inode, size, modified time and change time with its hash. A repeat search reuses the hash of an unchanged file without reading it. `picgrep cache clear` removes the stamps too.
+  - **Batching**: a chunk of images is looked up in one read transaction. New results are grouped into one write, at most 50 ms apart while a chunk runs.
+  - **Similarity fingerprints**: `--similar` saves its 80-number fingerprints as `builtin/similarity`, so a repeat search does not decode the images again. `--no-cache` neither reads nor saves them.
 - **`picgrep-registry`**: Manages `~/.picgrep/`:
   - Embedded starter manifests (`core/quality`, `core/color`, `yolo/coco`, `ocr/rapid`, `clip/open`) + bundles (`@bundle/starter`, `@bundle/qa`, `@bundle/ecommerce`).
   - Pointer Git registry sync & private registries (`registry add`).

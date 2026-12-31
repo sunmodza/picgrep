@@ -121,7 +121,7 @@ fn a_stale_stamp_never_caches_new_pixels_under_the_old_hash() {
     let stamp = FileStamp::from_metadata(&fs::metadata(&image).unwrap()).unwrap();
     let store = CacheStore::open(&db).unwrap();
     store
-        .put_stamps(&[(stamp, "hash of an earlier version".into())])
+        .flush(&[(stamp, "hash of an earlier version".into())])
         .unwrap();
 
     let (found, summary) = search_blur(&db, &image);

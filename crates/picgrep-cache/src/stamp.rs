@@ -2,7 +2,7 @@
 
 use std::fs::Metadata;
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::{CacheError, CacheStore};
 
@@ -53,51 +53,47 @@ impl CacheStore {
     /// Returns the hash recorded for `stamp`, or `None` if the file is new or has changed since.
     pub fn hash_for_stamp(&self, stamp: &FileStamp) -> Result<Option<String>, CacheError> {
         let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
-        let mut stmt = conn.prepare_cached(
-            "SELECT blake3_hash FROM file_stamps
-             WHERE device = ?1 AND inode = ?2
-               AND size = ?3 AND modified_ns = ?4 AND changed_ns = ?5",
-        )?;
-        let hash = stmt
-            .query_row(
-                params![
-                    stamp.device,
-                    stamp.inode,
-                    stamp.size,
-                    stamp.modified_ns,
-                    stamp.changed_ns
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(hash)
+        find_hash(&conn, stamp)
     }
+}
 
-    /// Records the content hash of each file, replacing any older stamp for the same file.
-    pub fn put_stamps(&self, stamps: &[(FileStamp, String)]) -> Result<(), CacheError> {
-        if stamps.is_empty() {
-            return Ok(());
-        }
-        let mut conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
-        let tx = conn.transaction()?;
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO file_stamps
-                 (device, inode, size, modified_ns, changed_ns, blake3_hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-            for (stamp, blake3_hash) in stamps {
-                stmt.execute(params![
-                    stamp.device,
-                    stamp.inode,
-                    stamp.size,
-                    stamp.modified_ns,
-                    stamp.changed_ns,
-                    blake3_hash
-                ])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
+pub(crate) fn find_hash(
+    conn: &Connection,
+    stamp: &FileStamp,
+) -> Result<Option<String>, CacheError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT blake3_hash FROM file_stamps
+         WHERE device = ?1 AND inode = ?2
+           AND size = ?3 AND modified_ns = ?4 AND changed_ns = ?5",
+    )?;
+    let params = params![
+        stamp.device,
+        stamp.inode,
+        stamp.size,
+        stamp.modified_ns,
+        stamp.changed_ns
+    ];
+    Ok(stmt.query_row(params, |row| row.get(0)).optional()?)
+}
+
+/// Records the content hash of a file, replacing any older stamp for the same file.
+pub(crate) fn write_stamp(
+    conn: &Connection,
+    stamp: &FileStamp,
+    blake3_hash: &str,
+) -> Result<(), CacheError> {
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO file_stamps
+         (device, inode, size, modified_ns, changed_ns, blake3_hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?
+    .execute(params![
+        stamp.device,
+        stamp.inode,
+        stamp.size,
+        stamp.modified_ns,
+        stamp.changed_ns,
+        blake3_hash
+    ])?;
+    Ok(())
 }

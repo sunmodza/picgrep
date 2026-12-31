@@ -1,5 +1,7 @@
 //! Version-pinned local inference cache (`~/.picgrep/cache.sqlite`) using SQLite WAL + LZ4-compressed postcard blobs.
 
+mod batch;
+mod rows;
 mod stamp;
 
 use std::collections::BTreeMap;
@@ -7,10 +9,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use batch::{KnownFile, Payload};
 pub use picgrep_core::InferenceOutput;
-use rusqlite::{params, Connection, OptionalExtension};
+use rows::{decode_payload, encode_payload, find_payload, write_payload, write_timing};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 pub use stamp::FileStamp;
 use thiserror::Error;
@@ -81,6 +84,7 @@ pub struct CacheStats {
 /// Thread-safe, version-pinned local SQLite WAL cache store.
 pub struct CacheStore {
     conn: Mutex<Connection>,
+    queue: Mutex<batch::WriteQueue>,
     db_path: Option<PathBuf>,
     hits: AtomicU64,
     misses: AtomicU64,
@@ -97,6 +101,7 @@ impl CacheStore {
         init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            queue: Mutex::new(batch::WriteQueue::new()),
             db_path: Some(path.to_path_buf()),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
@@ -110,6 +115,7 @@ impl CacheStore {
         init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            queue: Mutex::new(batch::WriteQueue::new()),
             db_path: None,
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
@@ -121,82 +127,27 @@ impl CacheStore {
     /// For example, an entry cached at `0.05` satisfies queries needing `0.15` or `0.80` with 0 misses,
     /// while an entry cached at `0.35` safely misses a query needing `0.15`.
     pub fn get(&self, key: &CacheKey) -> Result<Option<InferenceOutput>, CacheError> {
-        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
-        let blob: Option<Vec<u8>> = conn
-            .prepare_cached(
-                "SELECT payload FROM inference_cache
-                 WHERE blake3_hash = ?1
-                   AND package_id = ?2
-                   AND package_version = ?3
-                   AND conf_floor_bp <= ?4
-                 ORDER BY conf_floor_bp DESC
-                 LIMIT 1",
-            )?
-            .query_row(
-                params![
-                    key.blake3_hash,
-                    key.package_id,
-                    key.package_version,
-                    key.conf_floor_bp
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
-
-        match blob {
-            Some(compressed) => {
-                let raw = lz4_flex::decompress_size_prepended(&compressed)
-                    .map_err(|e| CacheError::Decompress(e.to_string()))?;
-                let output: InferenceOutput = postcard::from_bytes(&raw)?;
-                self.hits.fetch_add(1, Ordering::Relaxed);
-                Ok(Some(output))
-            }
-            None => {
-                self.misses.fetch_add(1, Ordering::Relaxed);
-                Ok(None)
-            }
-        }
+        let payload = {
+            let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+            find_payload(&conn, key)?
+        };
+        let counter = if payload.is_some() {
+            &self.hits
+        } else {
+            &self.misses
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        payload.as_deref().map(decode_payload).transpose()
     }
 
     /// Inserts or replaces an `InferenceOutput` in the cache, pruning any redundant higher-floor
     /// rows for the same `(blake3_hash, package_id, package_version)` so the DB never bloats
     /// with duplicate entries when a lower confidence floor is requested.
     pub fn put(&self, key: &CacheKey, output: &InferenceOutput) -> Result<(), CacheError> {
-        let raw = postcard::to_allocvec(output)?;
-        let compressed = lz4_flex::compress_prepend_size(&raw);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-
+        let payload = encode_payload(output)?;
         let mut conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
         let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM inference_cache
-             WHERE blake3_hash = ?1
-               AND package_id = ?2
-               AND package_version = ?3
-               AND conf_floor_bp >= ?4",
-            params![
-                key.blake3_hash,
-                key.package_id,
-                key.package_version,
-                key.conf_floor_bp
-            ],
-        )?;
-        tx.execute(
-            "INSERT OR REPLACE INTO inference_cache
-             (blake3_hash, package_id, package_version, conf_floor_bp, payload, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                key.blake3_hash,
-                key.package_id,
-                key.package_version,
-                key.conf_floor_bp,
-                compressed,
-                now
-            ],
-        )?;
+        write_payload(&tx, key, &payload)?;
         tx.commit()?;
         Ok(())
     }
@@ -289,27 +240,8 @@ impl CacheStore {
         provider: &str,
         per_image_ms: f32,
     ) -> Result<(), CacheError> {
-        let ms = per_image_ms.max(0.01) as f64;
         let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
-        let existing: Option<(f64, i64)> = conn
-            .query_row(
-                "SELECT ema_ms, samples FROM model_timings_v2
-                 WHERE package_id = ?1 AND package_version = ?2 AND provider = ?3",
-                params![package_id, package_version, provider],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-
-        let (new_ema, new_samples) = match existing {
-            Some((prev, n)) => (prev * 0.8 + ms * 0.2, n + 1),
-            None => (ms, 1),
-        };
-        conn.execute(
-            "INSERT OR REPLACE INTO model_timings_v2 (package_id, package_version, provider, ema_ms, samples)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![package_id, package_version, provider, new_ema, new_samples],
-        )?;
-        Ok(())
+        write_timing(&conn, package_id, package_version, provider, per_image_ms)
     }
 
     /// Returns recorded adaptive EMA latencies for a specific `provider` keyed by `(package_id, package_version)`.

@@ -1113,17 +1113,13 @@ fn tool_search(args: &Value, paths: &PicgrepPaths) -> Value {
             similarity_ref,
             ..Default::default()
         };
-        let cache = Arc::new(
-            CacheStore::open_in_memory()
-                .unwrap_or_else(|_| CacheStore::open(&paths.cache_db()).expect("cache store")),
-        );
-        let engine =
-            SearchEngine::with_runners(Vec::new(), std::collections::BTreeMap::new(), cache);
-        let (mut matches, total_scanned, corrupt_skipped) =
-            match engine.execute_similarity_only(&ref_vec, SearchInput::Paths(scan_paths), &opts) {
-                Ok(v) => v,
-                Err(e) => return tool_err(e.to_string()),
-            };
+        let ranked = SearchEngine::for_similarity(paths, no_cache).and_then(|engine| {
+            engine.execute_similarity_only(&ref_vec, SearchInput::Paths(scan_paths), &opts)
+        });
+        let (mut matches, total_scanned, corrupt_skipped) = match ranked {
+            Ok(v) => v,
+            Err(e) => return tool_err(e.to_string()),
+        };
         matches.sort_by(|a, b| {
             b.similarity_score
                 .unwrap_or(f32::NEG_INFINITY)
