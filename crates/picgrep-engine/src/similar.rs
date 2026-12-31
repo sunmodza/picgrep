@@ -15,9 +15,14 @@ use crate::{
     EngineError, FileToSearch, MatchRecord, NewStamp, SearchEngine, SearchInput, SearchOptions,
 };
 
-/// Raise the version whenever `compute_visual_embedding` changes its result.
-pub(crate) fn cache_key(blake3_hash: &str) -> CacheKey {
-    CacheKey::new(blake3_hash, "builtin/similarity", "1", 0.0)
+/// Raise the version whenever `compute_visual_embedding` changes its result. The key includes the
+/// megapixel limit, because a saved fingerprint skips the decoding that would enforce it.
+pub(crate) fn cache_key(blake3_hash: &str, max_megapixels: Option<f64>) -> CacheKey {
+    let version = match max_megapixels {
+        Some(limit) if limit > 0.0 => format!("1-max{limit}mp"),
+        _ => "1".to_string(),
+    };
+    CacheKey::new(blake3_hash, "builtin/similarity", version, 0.0)
 }
 
 impl SearchEngine {
@@ -53,7 +58,9 @@ impl SearchEngine {
 
         for batch_paths in Chunks::new(rx, opts) {
             total_scanned += batch_paths.len() as u64;
-            let files = self.look_up(batch_paths, opts.no_cache, |hash| vec![cache_key(hash)])?;
+            let files = self.look_up(batch_paths, opts.no_cache, |hash| {
+                vec![cache_key(hash, opts.max_megapixels)]
+            })?;
             let scored: Vec<_> = files
                 .into_par_iter()
                 .map(|file| {
@@ -111,7 +118,7 @@ impl SearchEngine {
             .ok()?;
         let fetched = fetched.first().and_then(Option::as_ref);
         let embedding = self
-            .visual_embedding(&mut source, fetched, opts.no_cache)
+            .visual_embedding(&mut source, fetched, opts)
             .map_err(|err| eprintln!("warning: skipping image `{}`: {err}", path.display()))
             .ok()?;
         let record = MatchRecord {
@@ -129,12 +136,12 @@ impl SearchEngine {
         &self,
         source: &mut SourceImage,
         fetched: Option<&Payload>,
-        no_cache: bool,
+        opts: &SearchOptions,
     ) -> Result<Vec<f32>, RunnerError> {
-        let key = cache_key(source.blake3());
+        let key = cache_key(source.blake3(), opts.max_megapixels);
         let cached: Result<Option<InferenceOutput>, CacheError> = match fetched {
             Some(payload) => self.cache.open_payload(payload).map(Some),
-            None if no_cache => Ok(None),
+            None if opts.no_cache => Ok(None),
             None => self.cache.get(&key),
         };
         if let Ok(Some(InferenceOutput {
@@ -145,14 +152,14 @@ impl SearchEngine {
             return Ok(embedding);
         }
         let embedding = compute_visual_embedding(source.decoded()?);
-        if no_cache {
+        if opts.no_cache {
             return Ok(embedding);
         }
         let output = InferenceOutput {
             embedding: Some(embedding),
             ..Default::default()
         };
-        let _ = self.cache.put_soon(key, &output, None);
+        let _ = self.cache.put_if_free(key, &output);
         Ok(output.embedding.unwrap_or_default())
     }
 }

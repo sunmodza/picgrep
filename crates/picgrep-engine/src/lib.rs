@@ -294,7 +294,7 @@ impl SearchEngine {
                     .map(|s| cache_key(s, blake3_hash))
                     .collect();
                 if opts.similarity_ref.is_some() {
-                    keys.push(similar::cache_key(blake3_hash));
+                    keys.push(similar::cache_key(blake3_hash, opts.max_megapixels));
                 }
                 keys
             })?;
@@ -540,7 +540,7 @@ impl SearchEngine {
         let matched_record = if final_matched {
             let similarity_score = if let Some(ref_emb) = opts.similarity_ref.as_deref() {
                 let fetched = fetched.get(plan.stages.len()).and_then(Option::as_ref);
-                self.visual_embedding(&mut source, fetched, opts.no_cache)
+                self.visual_embedding(&mut source, fetched, opts)
                     .ok()
                     .map(|emb| cosine_similarity(ref_emb, &emb))
             } else if opts.open_vocab_rank_mode {

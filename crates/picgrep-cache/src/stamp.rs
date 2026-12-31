@@ -97,3 +97,41 @@ pub(crate) fn write_stamp(
     ])?;
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn stamps_never_wait_for_another_writer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cache.sqlite");
+        let store = CacheStore::open(&path).unwrap();
+        let stamps: Vec<_> = (0..20)
+            .map(|inode| {
+                let stamp = FileStamp {
+                    device: 1,
+                    inode,
+                    size: 1,
+                    modified_ns: 1,
+                    changed_ns: 1,
+                };
+                (stamp, format!("hash{inode}"))
+            })
+            .collect();
+
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let start = Instant::now();
+        store.flush(&stamps).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        other.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(store.hash_for_stamp(&stamps[0].0).unwrap(), None);
+
+        store.flush(&stamps).unwrap();
+        let hash = store.hash_for_stamp(&stamps[19].0).unwrap();
+        assert_eq!(hash.as_deref(), Some("hash19"));
+    }
+}

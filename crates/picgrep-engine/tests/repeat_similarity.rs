@@ -33,6 +33,32 @@ fn rank(paths: &PicgrepPaths, photos: &Path, no_cache: bool) -> Vec<(PathBuf, u3
 }
 
 #[test]
+fn a_saved_fingerprint_does_not_bypass_a_lower_megapixel_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = PicgrepPaths::from_root(tmp.path().join("home"));
+    let photo = tmp.path().join("1.png");
+    write_image(&photo, 1); // 0.03 megapixels
+    let reference = compute_visual_embedding(&decode_image_file(&photo).unwrap());
+    let engine = SearchEngine::for_similarity(&paths, false).unwrap();
+    let search = |max_megapixels| {
+        let opts = SearchOptions {
+            max_megapixels,
+            ..Default::default()
+        };
+        let input = SearchInput::Paths(vec![photo.clone()]);
+        let (records, _, skipped) = engine
+            .execute_similarity_only(&reference, input, &opts)
+            .unwrap();
+        (records.len(), skipped)
+    };
+    for _ in 0..2 {
+        assert_eq!(search(None), (1, 0));
+        assert_eq!(search(Some(0.01)), (0, 1));
+        assert_eq!(search(Some(1.0)), (1, 0));
+    }
+}
+
+#[test]
 fn saved_fingerprints_give_the_same_scores_and_follow_edits() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = PicgrepPaths::from_root(tmp.path().join("home"));

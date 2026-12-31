@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 pub use batch::{KnownFile, Payload};
 pub use picgrep_core::InferenceOutput;
@@ -17,6 +18,9 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 pub use stamp::FileStamp;
 use thiserror::Error;
+
+/// How long a write waits for another program that is writing to the cache.
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Error)]
 pub enum CacheError {
@@ -282,7 +286,7 @@ fn configure_connection(conn: &Connection, enable_wal: bool) -> Result<(), Cache
         conn.pragma_update(None, "journal_mode", "WAL")?;
     }
     conn.pragma_update(None, "synchronous", "NORMAL")?;
-    conn.pragma_update(None, "busy_timeout", 5000)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     Ok(())
 }

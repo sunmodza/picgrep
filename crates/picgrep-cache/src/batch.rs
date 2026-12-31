@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 use crate::rows::{decode_payload, encode_payload, find_payload, write_payload, write_timing};
 use crate::stamp::{find_hash, write_stamp};
-use crate::{CacheError, CacheKey, CacheStore, FileStamp};
+use crate::{CacheError, CacheKey, CacheStore, FileStamp, BUSY_TIMEOUT};
 
 /// Finished results wait at most this long for the next write, so slow models are saved at once.
 const WRITE_INTERVAL: Duration = Duration::from_millis(50);
@@ -32,6 +32,8 @@ struct Finished {
 
 pub(crate) struct WriteQueue {
     finished: Vec<Finished>,
+    /// Cheap to compute again, so these never wait for another program to release the cache.
+    optional: Vec<Finished>,
     last_write: Option<Instant>,
 }
 
@@ -39,6 +41,7 @@ impl WriteQueue {
     pub(crate) const fn new() -> Self {
         Self {
             finished: Vec::new(),
+            optional: Vec::new(),
             last_write: None,
         }
     }
@@ -112,13 +115,38 @@ impl CacheStore {
         write_batch(&mut conn, &batch, &[])
     }
 
+    /// Saves a result that is cheap to compute again. The next [`CacheStore::flush`] writes it,
+    /// or drops it if another program is writing to the cache.
+    pub fn put_if_free(&self, key: CacheKey, output: &InferenceOutput) -> Result<(), CacheError> {
+        let finished = Finished {
+            key,
+            payload: encode_payload(output)?,
+            timing: None,
+        };
+        lock(&self.queue)?.optional.push(finished);
+        Ok(())
+    }
+
     /// Writes every waiting result, along with the hashes of files that had to be read.
     pub fn flush(&self, stamps: &[(FileStamp, String)]) -> Result<(), CacheError> {
-        let batch = std::mem::take(&mut lock(&self.queue)?.finished);
-        if batch.is_empty() && stamps.is_empty() {
-            return Ok(());
+        let (finished, optional) = {
+            let mut queue = lock(&self.queue)?;
+            (
+                std::mem::take(&mut queue.finished),
+                std::mem::take(&mut queue.optional),
+            )
+        };
+        let mut conn = lock(&self.conn)?;
+        if !finished.is_empty() {
+            write_batch(&mut conn, &finished, &[])?;
         }
-        write_batch(&mut *lock(&self.conn)?, &batch, stamps)
+        if !optional.is_empty() || !stamps.is_empty() {
+            conn.busy_timeout(Duration::ZERO)?;
+            // Without these the next search only has to read or decode the files again.
+            let _ = write_batch(&mut conn, &optional, stamps);
+            conn.busy_timeout(BUSY_TIMEOUT)?;
+        }
+        Ok(())
     }
 }
 
@@ -140,8 +168,7 @@ fn write_batch(
         }
     }
     for (stamp, blake3_hash) in stamps {
-        // Without a stamp the next search only has to read the file again.
-        let _ = write_stamp(&tx, stamp, blake3_hash);
+        write_stamp(&tx, stamp, blake3_hash)?;
     }
     tx.commit()?;
     Ok(())
@@ -184,6 +211,28 @@ mod tests {
         }
         let timings = store.get_timings_for_provider("cpu").unwrap();
         assert_eq!(timings.values().copied().collect::<Vec<_>>(), [4.0]);
+    }
+
+    #[test]
+    fn optional_results_are_saved_but_never_wait_for_another_writer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cache.sqlite");
+        let store = CacheStore::open(&path).unwrap();
+        let key = |i: usize| CacheKey::new(format!("hash{i}"), "builtin/similarity", "1", 0.0);
+        let put = |i| store.put_if_free(key(i), &tagged("x")).unwrap();
+
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let start = Instant::now();
+        (0..20).for_each(put);
+        store.flush(&[]).unwrap();
+        assert!(start.elapsed() < BUSY_TIMEOUT / 2);
+        other.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(store.stats().unwrap().total_entries, 0);
+
+        (0..20).for_each(put);
+        store.flush(&[]).unwrap();
+        assert_eq!(store.stats().unwrap().total_entries, 20);
     }
 
     #[test]
