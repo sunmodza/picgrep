@@ -1,11 +1,12 @@
 {
-  "version": "0.2.1",
-  "description": "ripgrep for images — fast, pluggable Vision Grep CLI in Rust with exact counts, spatial queries, OCR regex, visual similarity & 22 zero-code ONNX packs.",
+  "version": "0.3.3",
+  "description": "ripgrep for images — fast, pluggable Vision Grep CLI in Rust with object counts, spatial queries, OCR regex, visual similarity & 35 ONNX model packs.",
   "homepage": "https://sunmodza.github.io/picgrep/",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/sunmodza/picgrep/releases/download/v0.2.1/picgrep-x86_64-pc-windows-msvc.zip"
+      "url": "https://github.com/sunmodza/picgrep/releases/download/v0.3.3/picgrep-x86_64-pc-windows-msvc.zip",
+      "hash": "b5782b2d2623b4d55583804fadbeaaad6cda11b20ae509babf71bbbfc7fdf7eb"
     }
   },
   "bin": "picgrep.exe",

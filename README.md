@@ -47,7 +47,8 @@ irm https://sunmodza.github.io/picgrep/install.ps1 | iex
 picgrep update              # update to latest release (or `picgrep update --check`)
 
 # Package managers
-brew install --formula https://raw.githubusercontent.com/sunmodza/picgrep/main/packaging/homebrew/picgrep.rb
+brew tap sunmodza/picgrep https://github.com/sunmodza/picgrep
+brew install sunmodza/picgrep/picgrep
 scoop install https://raw.githubusercontent.com/sunmodza/picgrep/main/packaging/scoop/picgrep.json
 cargo binstall picgrep-cli   # or: cargo install --git https://github.com/sunmodza/picgrep picgrep-cli
 docker run -i --rm -v "$PWD:/data:ro" ghcr.io/sunmodza/picgrep:latest
