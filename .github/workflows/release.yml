@@ -323,6 +323,33 @@ jobs:
 
             > Every archive bundles **ONNX Runtime v1.20.1** and `THIRD_PARTY_NOTICES.txt`. Set `PICGREP_NO_STARTER=1` for binary-only install, or `--no-auto-install` / `PICGREP_OFFLINE=1` in air-gapped CI.
 
+  update-packaging:
+    name: Update Homebrew & Scoop files
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Point Homebrew and Scoop at the new release
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/SHA256SUMS.txt" -o "${RUNNER_TEMP}/SHA256SUMS.txt"
+          python3 scripts/update_packaging.py "${VERSION}" "${RUNNER_TEMP}/SHA256SUMS.txt"
+          git add Formula/picgrep.rb packaging/scoop/picgrep.json
+          if git diff --cached --quiet; then
+            echo "Already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(packaging): point Homebrew and Scoop at v${VERSION} [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
   publish-mcp:
     name: Publish OCI & Official MCP Registry
     needs: [prepare, publish]
