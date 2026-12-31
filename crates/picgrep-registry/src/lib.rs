@@ -402,7 +402,11 @@ impl PackageManager {
 
         for entry in map.values_mut() {
             entry.aliases.sort();
-            entry.collision = entry.providers.len() > 1;
+            // Packs sharing a namespace and role (`yolo/coco` + `yolo/coco-nano`) are size variants, not a
+            // collision: the query compiler picks one of them.
+            entry.collision = entry.providers.iter().any(|p| {
+                p.namespace != entry.providers[0].namespace || p.role != entry.providers[0].role
+            });
         }
 
         Ok(map.into_values().collect())
@@ -735,6 +739,26 @@ mod tests {
         let orange = vocab.iter().find(|v| v.term == "orange").unwrap();
         assert!(orange.collision);
         assert_eq!(orange.providers.len(), 2);
+    }
+
+    #[test]
+    fn vocab_does_not_flag_size_variants_as_collisions() {
+        let (_tmp, pm) = temp_pm();
+        let opts = InstallOptions {
+            manifest_only: true,
+            ..Default::default()
+        };
+        pm.install("@bundle/starter", &opts).unwrap();
+        pm.install("@bundle/lite", &opts).unwrap();
+
+        let vocab = pm.vocab().unwrap();
+        // `yolo/coco` and `yolo/coco-nano` both provide `cat`, which a bare `cat` query accepts.
+        let cat = vocab.iter().find(|v| v.term == "cat").unwrap();
+        assert_eq!(cat.providers.len(), 2);
+        assert!(!cat.collision);
+        // `orange` is still a color and a fruit.
+        let orange = vocab.iter().find(|v| v.term == "orange").unwrap();
+        assert!(orange.collision);
     }
 
     #[test]
