@@ -1123,7 +1123,38 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       });
     });
 
-    // 6. Responsive mobile navigation drawer
+    // 6. Live-sync header version badge with latest GitHub Release (cached 30 min in sessionStorage)
+    const brandVer = document.querySelector(".brand .brand-ver");
+    if (brandVer) {
+      const CACHE_KEY = "picgrep_latest_release_v1";
+      const applyVer = (tag) => {
+        if (tag && /^v\d+\.\d+\.\d+/.test(tag)) {
+          brandVer.textContent = `${tag} · MIT`;
+        }
+      };
+      try {
+        const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY) || "null");
+        if (cached && cached.tag && Date.now() - cached.ts < 30 * 60 * 1000) {
+          applyVer(cached.tag);
+        } else {
+          fetch("https://api.github.com/repos/sunmodza/picgrep/releases/latest", {
+            headers: { Accept: "application/vnd.github+json" },
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d && d.tag_name) {
+                applyVer(d.tag_name);
+                try {
+                  sessionStorage.setItem(CACHE_KEY, JSON.stringify({ tag: d.tag_name, ts: Date.now() }));
+                } catch (_) {}
+              }
+            })
+            .catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    // 7. Responsive mobile navigation drawer
     const topbar = document.querySelector(".topbar");
     const navToggle = document.querySelector(".nav-toggle");
     if (topbar && navToggle) {

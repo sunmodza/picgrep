@@ -124,10 +124,21 @@ jobs:
               "package.json",
               "gemini-extension.json",
               ".claude-plugin/plugin.json",
+              ".claude-plugin/marketplace.json",
               "claude-plugin/.claude-plugin/plugin.json",
+              "website/data/catalog.js",
           ]:
-              sub_file(jf, rf'"version": "{re.escape(old)}"', f'"version": "{new}"')
+              sub_file(jf, rf'"version":\s*"{re.escape(old)}"', f'"version": "{new}"')
           sub_file("server.json", rf'ghcr\.io/sunmodza/picgrep:{re.escape(old)}', f'ghcr.io/sunmodza/picgrep:{new}')
+          for hf in [
+              "website/index.html",
+              "website/packs.html",
+              "website/planner.html",
+              "website/benchmarks.html",
+              "website/submit.html",
+          ]:
+              sub_file(hf, r'<span class="brand-ver">v[0-9]+\.[0-9]+\.[0-9]+ · MIT</span>', f'<span class="brand-ver">v{new} · MIT</span>')
+          sub_file("website/index.html", r'"softwareVersion":\s*"[0-9]+\.[0-9]+\.[0-9]+"', f'"softwareVersion": "{new}"')
 
           # Update workspace package versions in Cargo.lock deterministically (no toolchain needed)
           lock = pathlib.Path("Cargo.lock")
@@ -143,7 +154,7 @@ jobs:
 
                   git config user.name "github-actions[bot]"
                   git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-                  git add Cargo.toml Cargo.lock server.json Dockerfile package.json gemini-extension.json .claude-plugin/plugin.json claude-plugin/.claude-plugin/plugin.json CITATION.cff
+                  git add Cargo.toml Cargo.lock server.json Dockerfile package.json gemini-extension.json .claude-plugin/plugin.json .claude-plugin/marketplace.json claude-plugin/.claude-plugin/plugin.json CITATION.cff website/index.html website/packs.html website/planner.html website/benchmarks.html website/submit.html website/data/catalog.js
                   git commit -m "chore(release): bump version to ${TAG} [skip ci]"
                   git push origin HEAD:main
                   REF="$(git rev-parse HEAD)"

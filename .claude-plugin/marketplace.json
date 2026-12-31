@@ -9,7 +9,7 @@
       "name": "picgrep",
       "source": "./",
       "description": "ripgrep for images — Vision Grep CLI, 35 zero-code ONNX packs, 11 curated bundles, Contact Sheet generator, and MCP server for Claude Code.",
-      "version": "0.2.1"
+      "version": "0.3.4"
     }
   ]
 }
