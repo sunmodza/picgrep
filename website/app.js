@@ -695,7 +695,7 @@
       html += `<div class="vlm-box">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
           <strong style="color:var(--violet)">vLLM Handoff (${report.vlmList.length} term${report.vlmList.length > 1 ? "s" : ""})</strong>
-          <span class="pill pill-vlm">10x–50x Fewer VLM Tokens</span>
+          <span class="pill pill-vlm">3.2x Fewer Tokens (AgenticBench)</span>
         </div>
         ${report.vlmList.map((v) => `
           <div style="margin-bottom:8px;padding:8px 10px;border-radius:8px;background:rgba(8,11,17,0.55);border:1px solid rgba(167,139,250,0.3);font-size:0.82rem">
@@ -1042,7 +1042,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
           renderPacks();
         });
       });
-      // Switch between `22 Packs` and `8 Bundles` cleanly on packs.html
+      // Switch between `35 Packs` and `11 Bundles` cleanly on packs.html
       document.querySelectorAll("[data-hub-tab]").forEach((btn) => {
         btn.addEventListener("click", () => {
           document.querySelectorAll("[data-hub-tab]").forEach((b) => b.classList.remove("active"));

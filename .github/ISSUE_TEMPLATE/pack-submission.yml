@@ -20,7 +20,7 @@ body:
     attributes:
       label: Model Role
       options:
-        - detector (bounding boxes + exact counts + spatial relations)
+        - detector (bounding boxes + object counts + spatial relations)
         - classifier (whole-image tags)
         - enricher (object attributes on detector crops)
         - ocr (text boxes + regex)

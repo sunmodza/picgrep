@@ -11,12 +11,12 @@ Always follow this 3-step loop when filtering image directories:
 2. **Validate & inspect plan**: Call `picgrep_explain` (or `picgrep --explain "<query>"`) before scanning large directories to catch static errors (`E101`..`E107`) immediately.
 3. **Filter & render Contact Sheet**: Call `picgrep_search` (with `--limit` / `contact_sheet`) or `picgrep_contact_sheet` to condense hundreds/thousands of images into a single labeled grid image for VLM inspection.
 
-## 2. Scene Query DSL Rules (Exact Semantics)
-- **Quantifiers**: `?` (0–1), `+` (≥1, no leading space), `*` (≥0), `{n}` (exact), `{m,n}` (inclusive), `{m,}` (≥m).
+## 2. Scene Query DSL Rules
+- **Quantifiers**: `?` (0–1), `+` (≥1, no leading space), `*` (≥0), `{n}` (count == n), `{m,n}` (inclusive), `{m,}` (≥m).
 - **Boolean Logic**:
   - OR: `a | b` (lowest precedence)
   - AND: whitespace (`a b`), comma (`a, b`), or spaced plus (`a + b`)
-  - Strict Negation: `-dog`, `-(cat | dog)` (guarantees count == 0)
+  - Negation: `-dog`, `-(cat | dog)` (requires zero detections)
 - **Spatial Relations**: `on`, `in`, `inside`, `near`, `left-of`, `right-of`, `above`, `below` (valid only on `detector` or `ocr` terms, never `classifier` tags).
 - **`@region` Binding Precedence**:
   - A trailing `@region` binds strictly to the **immediately preceding term**.

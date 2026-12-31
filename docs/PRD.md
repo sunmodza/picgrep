@@ -23,7 +23,7 @@ Convert a one-line query into an AST and evaluate deterministically on normalize
 | ID | Requirement | Details & Acceptance Criteria |
 |----|-------------|-------------------------------|
 | **FR-1.1** | Quantifiers | Support `?` (0–1), `+` (≥1), `*` (≥0), `{n}`, `{m,n}`, `{m,}` scoped to the sub-expression (e.g., `cat{2} on sofa`). |
-| **FR-1.2** | Logic & Negation | Support OR (`a \| b`), AND (whitespace, `,`, or ` + ` with spaces), and strict negation (`-term`, `-(a \| b)`) guaranteeing count == 0. |
+| **FR-1.2** | Logic & Negation | Support OR (`a \| b`), AND (whitespace, `,`, or ` + ` with spaces), and negation (`-term`, `-(a \| b)`) requiring zero detections. |
 | **FR-1.3** | Spatial Relations | Support `on`, `in`, `inside`, `near`, `left-of`, `right-of`, `above`, `below` between two object groups. |
 | **FR-1.4** | Frame Anchors | Support `@top`, `@bottom`, `@left`, `@right`, `@center`, `@top-left`, `@top-right`, `@bottom-left`, `@bottom-right`. |
 | **FR-1.5** | Attributes, Tags & OCR | Support object-prefix attributes (`red mug`, `smiling:person`), scene-level tags (`-blur`, `indoor`), and OCR text predicates (`text:"Error 500"`, `text:/INV-\d+/`). |

@@ -27,9 +27,11 @@ All numbers below are **real wall-clock and engine measurements** taken on local
 |------------------|-------|--------------------------|-----------------------|--------------------------|----------------------|---------------------|
 | **Receipt / Invoice QA**<br>120 COCO128 photos (60 blur, 30 no-person, 18 clean, 12 `INV-2026xx`) | `-blur person text:/INV-\d+/` | `23.35 s` | **`13.51 s`** (`1.73×`) | **`5.18 s`** (**`4.51×`**) | **`13 ms`** engine / `57.3 ms` wall (`407×`) | **-50% YOLO · -75% OCR** (90/120 short-circuited) |
 | **E-Commerce Catalog Audit (`OR` + `AND`)**<br>120 COCO128 product photos (blur, dark, sharp, `SALE-2026`) | `blur \| (-dark (bottle \| cup) text:/SALE-2026/)` | `23.17 s` | **`11.05 s`** (**`2.10×`**) | — | **`11 ms`** engine / `58.4 ms` wall (`397×`) | **-80% YOLO · -62% OCR** (96/120 short-circuited) |
-| **CCTV / Street Traffic Audit**<br>120 COCO128 street/vehicle frames (blur, night, daylight) | `-blur -dark (person near car \| person near bus \| person near truck)` | `9.10 s` | **`3.24 s`** (**`2.81×`**) | **`0.80 s`** (**`11.36×`**) | **`10 ms`** engine / `32.1 ms` wall (`283×`) | **-63% YOLO** (72 blurry/night frames skipped) |
+| **CCTV / Street Traffic Audit**<br>120 COCO128 street/vehicle frames (**72 of 120 blurry or dark**, skipped before YOLO) | `-blur -dark (person near car \| person near bus \| person near truck)` | `9.10 s` | **`3.24 s`** (**`2.81×`**) | **`0.80 s`** (**`11.36×`**) | **`10 ms`** engine / `32.1 ms` wall (`283×`) | **-63% YOLO** (72 blurry/night frames skipped) |
 | **Playwright 720p UI Regression**<br>120 1280×720 PNG dashboards | `-dark text:/Error 500/ @top` | `27.66 s` | **`17.90 s`** (`1.54×`) | — | **`10 ms`** engine / `57.6 ms` wall (`480×`) | **-40% OCR** (48 dark dashboards skipped) |
 | **Zero-ONNX Pure Rust Heuristics**<br>1,000 unique-BLAKE3 640×480 JPEGs | `-blur -dark red` | `435.2 ms` (`2,298 img/s`) | **`435.2 ms`** (`42.1 MB` peak RAM) | — | **`58.0 ms`** wall (`7.5×`) | Built-in SIMD decode + Laplacian + HSV |
+
+> **Conditions (`picgrep v0.1.0`):** The **`4.51×`** (Receipt QA) and **`11.36×`** (CCTV) speedups compare a smaller detector (**`YOLOX-Nano`**, 416px) against a naive **`YOLOX-S`** (640px) baseline. Holding the model constant (**`YOLOX-S` vs `YOLOX-S`**), short-circuiting alone achieves **`1.54×` to `2.81×`** (`1.54×` UI, `1.73×` Receipt, `2.10×` E-Commerce, `2.81×` CCTV). In the CCTV street dataset, **72 of 120 frames are blurry or dark**, allowing early cheap heuristics to skip them before YOLO runs.
 
 ---
 

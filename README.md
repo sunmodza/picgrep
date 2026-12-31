@@ -17,9 +17,9 @@ Count objects · Check spatial layout · Match OCR text · Filter exclusions · 
 
 <br />
 
-<img src="docs/assets/demo_contact_sheet.jpg" alt="Real picgrep output for cat{2} on sofa -dog showing 3 matched scenes and 3 filtered-out scenes" width="880" />
+<img src="docs/assets/demo_contact_sheet.jpg" alt="Detections from picgrep for cat{2} on sofa -dog showing 3 matched scenes and 3 filtered-out scenes (layout composed for illustration)" width="880" />
 
-<sub>Real <code>picgrep -r "cat{2} on sofa -dog"</code> output: <b>3 matches kept</b> (top), <b>3 filtered out</b> because of <code>-dog</code>, only 1 cat, or no sofa (bottom).</sub>
+<sub>Detections from <code>picgrep -r "cat{2} on sofa -dog"</code> (layout composed for illustration): <b>3 matches kept</b> (top), <b>3 filtered out</b> because of <code>-dog</code>, only 1 cat, or no sofa (bottom).</sub>
 
 </div>
 
@@ -47,7 +47,8 @@ irm https://sunmodza.github.io/picgrep/install.ps1 | iex
 picgrep update              # update to latest release (or `picgrep update --check`)
 
 # Package managers
-brew install --formula https://raw.githubusercontent.com/sunmodza/picgrep/main/packaging/homebrew/picgrep.rb
+brew tap sunmodza/picgrep https://github.com/sunmodza/picgrep
+brew install sunmodza/picgrep/picgrep
 scoop install https://raw.githubusercontent.com/sunmodza/picgrep/main/packaging/scoop/picgrep.json
 cargo binstall picgrep-cli   # or: cargo install --git https://github.com/sunmodza/picgrep picgrep-cli
 docker run -i --rm -v "$PWD:/data:ro" ghcr.io/sunmodza/picgrep:latest
@@ -85,7 +86,7 @@ Vision models hit image limits and burn millions of tokens when asked to inspect
 
 ### Real Coding Agent Results (`AgenticBench-V1`)
 
-Measured on unmodified **`@mariozechner/pi-coding-agent`** across **3 labs** (Claude Haiku 5.5, GPT-6 Luna, Qwen4 35B — 45 live trials on blind shuffled folders with identical Python/PIL tools in every arm). Read the full report in **[docs/AGENTIC_BENCHMARK.md](docs/AGENTIC_BENCHMARK.md)**.
+Measured on unmodified **`@mariozechner/pi-coding-agent`** across **3 labs** (Claude Haiku 5.5, GPT-6 Luna, Qwen4 35B — **45 live trials, 1 run per model × arm × task** on blind shuffled folders with identical Python/PIL tools in every arm, using `picgrep v0.2.1` vs `rclip v5.1.6`). Read the full report in **[docs/AGENTIC_BENCHMARK.md](docs/AGENTIC_BENCHMARK.md)**.
 
 <p align="center">
   <img src="docs/assets/agentic_benchmark.svg" alt="AgenticBench-V1: Unmodified Pi Coding Agent — Baseline vs rclip Skill vs picgrep Skill across 3 Labs" width="900" />
@@ -152,7 +153,7 @@ Published on the **[Official MCP Registry](https://registry.modelcontextprotocol
 
 ## Benchmarks
 
-Tested on CPU-only **Intel Core Ultra 7 270K Plus** (`picgrep v0.2.1` vs `rclip v5.1.6` vs `czkawka 12.0.2`) across official COCO128 labels, 720p UI screenshots, invoice OCR sets, and 1,000–5,000 image folders. See full methodology, exact CLI commands, and the 12-tool comparison in **[docs/COMPARISON.md](docs/COMPARISON.md)** and **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** (or explore interactively at **[sunmodza.github.io/picgrep/benchmarks.html](https://sunmodza.github.io/picgrep/benchmarks.html)**).
+Tested on CPU-only **Intel Core Ultra 7 270K Plus**: head-to-head comparison vs `rclip v5.1.6` & `czkawka 12.0.2` measured with **`picgrep v0.2.1`** ([docs/COMPARISON.md](docs/COMPARISON.md)); 5,000-image cache scaling and short-circuit speed tables measured with **`picgrep v0.1.0`** ([docs/BENCHMARKS.md](docs/BENCHMARKS.md) — same-model YOLOX-S short-circuit yields `1.54×`–`2.81×`, while `4.51×` / `11.36×` swap to smaller YOLOX-Nano, and 72 of 120 street frames are blurry/dark). Explore interactively at **[sunmodza.github.io/picgrep/benchmarks.html](https://sunmodza.github.io/picgrep/benchmarks.html)**.
 
 <p align="center">
   <img src="docs/assets/head_to_head.svg" alt="Head-to-head accuracy, speed, and memory comparison: picgrep vs rclip vs czkawka" width="900" />

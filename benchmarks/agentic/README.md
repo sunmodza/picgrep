@@ -23,7 +23,7 @@ Every arm receives the **exact same plain-English user prompt** with zero `picgr
 | **A1** | **Strict Visual UI QA** | 120 Playwright 720p PNGs (`GT = 24` light-mode `@top` `Error 500`, `12` `@bottom` decoys) | Spatial anchor (`@top`) + OCR + `-dark` |
 | **A2** | **Presence + Strict Multi-Class Negation** | 128 official COCO128 (`GT = 54` `person`, 0 `car/bus/truck`) | F1 + forbidden vehicle leak rate |
 | **A3** | **Multi-Turn Follow-Up Retuning** | 128 COCO128 (Turn 1: `person` → Turn 2: sharp, `>=2 people`, 0 `car`) | SQLite WAL cache reuse across agent refinement turns |
-| **A4** | **Hybrid Pre-Filter + VLM Reasoning** | 120 Invoice QA photos (`GT = 12` sharp `person` + `INV-XXXXXX`, `18` `QUOTE-` decoys) | Filtering 120→12 then reading exact codes + describing scenes via `--contact-sheet` (10×–50× fewer VLM images!) |
+| **A4** | **Hybrid Pre-Filter + VLM Reasoning** | 120 Invoice QA photos (`GT = 12` sharp `person` + `INV-XXXXXX`, `18` `QUOTE-` decoys) | Filtering 120→12 then reading codes + describing scenes via `--contact-sheet` (7.8× fewer images opened across AgenticBench-V1) |
 | **A5** | **Open Concept + Strict Negation (Top-10)** | 128 COCO128 (`GT` = wildlife with **0 people**) | Combining `clip:"..."` with strict `-blur -person` |
 | **A6** | **Autonomous Error Recovery (`E104`)** | 128 COCO128 + injected colliding `warehouse/audit` manifest (`bottle`) | Reading `E104` diagnostic and self-correcting to `yolo:bottle` |
 

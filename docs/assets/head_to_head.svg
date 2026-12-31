@@ -54,7 +54,7 @@
 
   <!-- T1 -->
   <g transform="translate(42, 138)">
-    <text x="0" y="11" class="lbl">T1 · Exact Count</text>
+    <text x="0" y="11" class="lbl">T1 · Object Count</text>
     <text x="108" y="11" class="mono">person{2} (10/128 COCO128)</text>
     <rect x="148" y="18" width="227" height="11" rx="3" fill="url(#pgBar)"/>
     <text x="0" y="28" class="mono">picgrep v0.2.1</text>
@@ -173,23 +173,23 @@
 
   <g transform="translate(642, 370)">
     <text x="0" y="11" class="mono">picgrep heur (0-ML)</text>
-    <rect x="152" y="1" width="27" height="12" rx="3" fill="url(#pgBar)"/>
-    <text x="187" y="11" class="v-pg">49.4 MB · 336 ms (2,979/s)</text>
+    <rect x="152" y="1" width="18" height="12" rx="3" fill="url(#pgBar)"/>
+    <text x="178" y="11" class="v-pg">49.4 MB · 336 ms (2,979/s)</text>
 
     <text x="0" y="37" class="mono">czkawka pHash (0-ML)</text>
-    <rect x="152" y="27" width="27" height="12" rx="3" fill="url(#czBar)"/>
-    <text x="187" y="37" class="v-cz">49.6 MB · 340 ms (2,940/s)</text>
+    <rect x="152" y="27" width="18" height="12" rx="3" fill="url(#czBar)"/>
+    <text x="178" y="37" class="v-cz">49.6 MB · 340 ms (2,940/s)</text>
 
     <text x="0" y="63" class="mono">picgrep Nano (1K NN)</text>
-    <rect x="152" y="53" width="42" height="12" rx="3" fill="url(#pgBar)"/>
-    <text x="202" y="63" class="v-pg">75.7 MB · 14.4s (70/s) · 89ms warm</text>
+    <rect x="152" y="53" width="28" height="12" rx="3" fill="url(#pgBar)"/>
+    <text x="188" y="63" class="v-pg">75.7 MB · 14.4s (70/s) · 89ms warm</text>
 
     <text x="0" y="89" class="mono">picgrep CLIP (1K NN)</text>
-    <rect x="152" y="79" width="145" height="12" rx="3" fill="url(#pgBar)"/>
-    <text x="305" y="89" class="val">263.2 MB · 15.5s (64/s)</text>
+    <rect x="152" y="79" width="97" height="12" rx="3" fill="url(#pgBar)"/>
+    <text x="257" y="89" class="val">263.2 MB · 15.5s (64/s)</text>
 
     <text x="0" y="115" class="mono">rclip CLIP (1K NN)</text>
-    <rect x="152" y="105" width="270" height="12" rx="3" fill="url(#rcBar)"/>
-    <text x="428" y="115" class="v-rc">489.5 MB · 14.4s</text>
+    <rect x="152" y="105" width="180" height="12" rx="3" fill="url(#rcBar)"/>
+    <text x="340" y="115" class="v-rc">489.5 MB · 14.4s</text>
   </g>
 </svg>

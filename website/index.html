@@ -16,7 +16,7 @@
   <meta property="og:url" content="https://sunmodza.github.io/picgrep/" />
   <meta property="og:site_name" content="picgrep" />
   <meta property="og:title" content="picgrep — ripgrep for images (Rust Vision Grep CLI)" />
-  <meta property="og:description" content="Object counting (cat{2} on sofa -dog), spatial relations, OCR regex, 35 zero-code ONNX packs, 35ms warm cache & hybrid vLLM/MCP pre-filtering." />
+  <meta property="og:description" content="Object counting (cat{2} on sofa -dog), spatial relations, OCR regex, 35 zero-code ONNX packs, ~34 ms cached re-query on 128 images &amp; hybrid vLLM/MCP pre-filtering." />
   <meta property="og:image" content="https://sunmodza.github.io/picgrep/assets/og-card.jpg" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
@@ -58,7 +58,7 @@
       </button>
       <nav class="nav">
         <a href="index.html" class="active">Overview</a>
-        <a href="packs.html">Packs (22)</a>
+        <a href="packs.html">Packs (35)</a>
         <a href="planner.html">Query Planner</a>
         <a href="benchmarks.html">Benchmarks</a>
         <a href="submit.html">Submit Pack</a>
@@ -79,7 +79,7 @@
           </h1>
           <p class="hero-sub">
             Search image folders with object counts (<code>cat{2}</code>), spatial queries (<code>on</code>, <code>left-of</code>),
-            OCR regex, and 22 zero-code ONNX packs.
+            OCR regex, and 35 zero-code ONNX packs.
           </p>
 
           <div class="install-box">
@@ -99,7 +99,7 @@
           </div>
 
           <div class="hero-links">
-            <a href="packs.html">Browse 22 Packs &rarr;</a>
+            <a href="packs.html">Browse 35 Packs &rarr;</a>
             <a href="planner.html" style="color:var(--text-muted)">Try Query Planner &rarr;</a>
             <a href="benchmarks.html" style="color:var(--text-muted)">Benchmarks &rarr;</a>
           </div>
@@ -107,10 +107,10 @@
 
         <div class="showcase-card">
           <div class="sheet-preview">
-            <img src="assets/demo_contact_sheet.jpg" alt="Real picgrep output for cat{2} on sofa -dog showing 3 matches and 3 filtered-out photos" />
+            <img src="assets/demo_contact_sheet.jpg" alt="Detections from picgrep for cat{2} on sofa -dog showing 3 matches and 3 filtered-out photos (layout composed for illustration)" />
             <div class="sheet-caption">
-              <span><strong>Real <code>cat{2} on sofa -dog</code></strong> · Megvii YOLOX-S</span>
-              <span>3 matched · 3 filtered out</span>
+              <span><strong>Detections from <code>picgrep</code></strong> (layout composed for illustration) &middot; YOLOX-S</span>
+              <span>3 matched &middot; 3 filtered out</span>
             </div>
           </div>
         </div>
@@ -127,13 +127,13 @@
             <p>Count <code>cat{2}</code>, filter exclusions <code>-dog</code>, join spatial boxes (<code>left-of</code>, <code>on</code>, <code>@top-right</code>), and match <code>text:/INV-\d+/</code>.</p>
           </div>
           <div class="card">
-            <span class="pill pill-info" style="margin-bottom:10px">22 Packs · 8 Bundles</span>
+            <span class="pill pill-info" style="margin-bottom:10px">35 Packs · 11 Bundles</span>
             <h3>Zero-Code ONNX Registry</h3>
-            <p>Install SHA-256 verified models in one command (<code>YOLOX</code>, <code>RapidOCR</code>, <code>Face</code>, <code>ANPR</code>, <code>DocLayout</code>, <code>NSFW</code>, <code>AI-Detect</code>) or drop your own <code>.onnx</code>.</p>
+            <p>Install SHA-256 verified models in one command (<code>YOLOX</code>, <code>RT-DETR</code>, <code>RapidOCR</code>, <code>SigLIP 2</code>, <code>MoveNet</code>, <code>SegFormer</code>, <code>Depth</code>) or drop your own <code>.onnx</code>.</p>
           </div>
           <div class="card">
             <span class="pill pill-vlm" style="margin-bottom:10px">MCP &amp; vLLM Ready</span>
-            <h3>10x–50x Fewer VLM Tokens</h3>
+            <h3>3.2x Fewer Tokens in Our Agent Benchmark</h3>
             <p>Run <code>picgrep plan</code> to see which terms run locally vs need <strong>vLLM</strong>, then pipe surviving frames as one labeled Contact Sheet.</p>
           </div>
         </div>
@@ -146,7 +146,7 @@
         <div class="section-head">
           <div>
             <h2>Short-Circuit Funnel &amp; Real Benchmarks</h2>
-            <p>Measured on 120 real photos with Megvii YOLOX-S + RapidOCR PP-OCRv4 (Intel Core Ultra 7 270K Plus, CPU).</p>
+            <p>Speed table measured with <code>picgrep v0.1.0</code> on 120 real photos (Intel Core Ultra 7 270K Plus, CPU). Same-model YOLOX-S short-circuiting yields 1.54&times;&ndash;2.81&times;; 4.51&times; &amp; 11.36&times; swap to smaller YOLOX-Nano (72 of 120 street frames are blurry/dark).</p>
           </div>
           <div class="tabs">
             <button class="tab active" type="button" data-diagram-tab="funnel">Short-Circuit Funnel</button>
@@ -187,16 +187,16 @@
                     <td>1.0&times;</td>
                   </tr>
                   <tr>
-                    <td><strong>Receipt QA Funnel + YOLOX-Nano</strong></td>
+                    <td><strong>Receipt QA Funnel + YOLOX-Nano</strong> <span style="font-size:0.78rem;color:var(--text-dim)">(vs naive YOLOX-S)</span></td>
                     <td><strong><code>5.18 s</code></strong></td>
                     <td><span class="pill pill-ready">-50% YOLO / -75% OCR</span></td>
-                    <td><strong>4.51&times;</strong></td>
+                    <td><strong>4.51&times;</strong> <span style="font-size:0.76rem;color:var(--text-dim)">(1.73&times; same-model)</span></td>
                   </tr>
                   <tr>
-                    <td><strong>CCTV Traffic Funnel + YOLOX-Nano</strong></td>
+                    <td><strong>CCTV Traffic Funnel + YOLOX-Nano</strong> <span style="font-size:0.78rem;color:var(--text-dim)">(72/120 blurry or dark)</span></td>
                     <td><strong><code>0.80 s</code></strong></td>
                     <td><span class="pill pill-ready">-63% YOLO (120 frames)</span></td>
-                    <td><strong>11.36&times;</strong></td>
+                    <td><strong>11.36&times;</strong> <span style="font-size:0.76rem;color:var(--text-dim)">(2.81&times; same-model)</span></td>
                   </tr>
                   <tr>
                     <td><strong>5,000 Unique JPEGs (Warm Cache)</strong></td>
@@ -226,7 +226,7 @@
         <div class="grid-3">
           <a href="packs.html" class="card" style="display:block;color:inherit;text-decoration:none">
             <span class="pill pill-info" style="margin-bottom:10px">Pack Hub</span>
-            <h3>Explore 22 Packs &amp; 8 Bundles &rarr;</h3>
+            <h3>Explore 35 Packs &amp; 11 Bundles &rarr;</h3>
             <p>Search 80+ COCO classes, Face, ANPR, PDF Layout, OCR, NSFW, AI-Detect, and Tier-2 vLLM bridges.</p>
           </a>
           <a href="planner.html" class="card" style="display:block;color:inherit;text-decoration:none">
