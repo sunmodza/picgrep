@@ -22,6 +22,8 @@ Count objects · Check spatial layout · Match OCR text · Filter exclusions · 
 
 <sub>Real <code>picgrep -r "cat{2} on sofa -dog"</code> output: <b>3 matches kept</b> (top), <b>3 filtered out</b> because of <code>-dog</code>, only 1 cat, or no sofa (bottom).</sub>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-sunmodza-picgrep-26dbd1c6/badge.svg)](https://www.tensorblock.co/mcp/servers/github-sunmodza-picgrep-26dbd1c6)
+
 </div>
 
 ---
