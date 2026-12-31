@@ -1209,7 +1209,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "picgrep-cache"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "lz4_flex",
  "picgrep-core",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "picgrep-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "clap",
  "hex",
@@ -1243,7 +1243,7 @@ dependencies = [
 
 [[package]]
 name = "picgrep-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "dirs",
  "postcard",
@@ -1257,7 +1257,7 @@ dependencies = [
 
 [[package]]
 name = "picgrep-dsl"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "picgrep-core",
  "regex",
@@ -1267,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "picgrep-engine"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "blake3",
  "crossbeam-channel",
@@ -1287,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "picgrep-mcp"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "picgrep-cache",
  "picgrep-core",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "picgrep-registry"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "hex",
  "picgrep-core",
@@ -1318,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "picgrep-runners"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "fast_image_resize",
  "image",
@@ -1335,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "picgrep-tui"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "crossterm",
  "picgrep-cache",

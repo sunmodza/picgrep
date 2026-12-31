@@ -3,7 +3,7 @@
   "name": "io.github.sunmodza/picgrep",
   "title": "picgrep — Vision Grep CLI & MCP Server",
   "description": "Local Vision Grep MCP: object counts, spatial relations, OCR regex, CLIP, and contact sheets.",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "repository": {
     "url": "https://github.com/sunmodza/picgrep",
     "source": "github"
@@ -12,7 +12,7 @@
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/sunmodza/picgrep:0.3.1",
+      "identifier": "ghcr.io/sunmodza/picgrep:0.3.2",
       "runtimeHint": "docker",
       "transport": {
         "type": "stdio"
