@@ -1,5 +1,5 @@
 //! A repeat search may skip reading unchanged files, but must notice every changed one.
-#![cfg(unix)]
+//! Windows offers no change time, so a file gets no stamp there and is read every time.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, FileTimes};
@@ -14,7 +14,7 @@ use picgrep_engine::{RunSummary, SearchEngine, SearchInput, SearchOptions};
 use picgrep_runners::{QualityRunner, Runner};
 
 /// Longer than the period during which a freshly written file gets no stamp.
-const SETTLED: Duration = Duration::from_millis(2100);
+const SETTLED: Duration = Duration::from_millis(if cfg!(unix) { 2100 } else { 0 });
 const FLAT: [u8; 3] = [100, 100, 100];
 
 fn engine(db: &Path) -> SearchEngine {
@@ -71,13 +71,14 @@ fn an_edit_that_keeps_size_and_modified_time_is_noticed() {
     assert_eq!(after.len(), before.len());
     assert_eq!(after.modified().unwrap(), before.modified().unwrap());
     sleep(SETTLED);
-    assert!(FileStamp::from_metadata(&after).is_some());
+    assert_eq!(FileStamp::from_metadata(&after).is_some(), cfg!(unix));
 
     let (found, summary) = search_blur(&db, &image);
     assert!(found.is_empty());
     assert_eq!(summary.cache_misses, 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn an_unchanged_file_is_found_by_its_stamp_and_gives_the_same_result() {
     let tmp = tempfile::tempdir().unwrap();
@@ -102,6 +103,18 @@ fn an_unchanged_file_is_found_by_its_stamp_and_gives_the_same_result() {
 }
 
 #[test]
+fn an_unchanged_file_gives_the_same_result_from_the_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, image) = (tmp.path().join("c.sqlite"), tmp.path().join("a.bmp"));
+    write_bmp(&image, |_, _| FLAT);
+    let first = search_blur(&db, &image);
+    let second = search_blur(&db, &image);
+    assert_eq!(first.0, std::slice::from_ref(&image));
+    assert_eq!(second.0, first.0);
+    assert_eq!((second.1.cache_hits, second.1.cache_misses), (1, 0));
+}
+
+#[test]
 fn a_file_written_moments_ago_gets_no_stamp() {
     let tmp = tempfile::tempdir().unwrap();
     let image = tmp.path().join("a.bmp");
@@ -112,6 +125,7 @@ fn a_file_written_moments_ago_gets_no_stamp() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_stale_stamp_never_caches_new_pixels_under_the_old_hash() {
     let tmp = tempfile::tempdir().unwrap();
@@ -128,4 +142,23 @@ fn a_stale_stamp_never_caches_new_pixels_under_the_old_hash() {
     assert!(found.is_empty());
     assert_eq!(summary.corrupt_skipped, 1);
     assert_eq!(store.stats().unwrap().total_entries, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_damaged_result_of_a_known_file_is_computed_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, image) = (tmp.path().join("c.sqlite"), tmp.path().join("a.bmp"));
+    write_bmp(&image, |_, _| FLAT);
+    sleep(SETTLED);
+    let first = search_blur(&db, &image);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE inference_cache SET payload = x'0011'", [])
+        .unwrap();
+    for misses in [1, 0] {
+        let (found, summary) = search_blur(&db, &image);
+        assert_eq!(found, first.0);
+        assert_eq!(summary.cache_misses, misses);
+    }
 }

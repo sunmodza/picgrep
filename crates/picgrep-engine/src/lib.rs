@@ -4,13 +4,16 @@ pub mod advisor;
 pub mod contact_sheet;
 mod discover;
 pub mod error;
+mod excludes;
 pub mod planner;
+mod rank;
+mod result_cache;
 mod similar;
 mod source;
+mod warnings;
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -19,19 +22,24 @@ pub use advisor::{
     advise_query, AdvisoryStage, ClauseAnalysis, ClauseCoverage, PackSummary, PlanReadiness,
     QueryPlanReport, VlmRequirement,
 };
-pub use contact_sheet::{generate_contact_sheet, ContactSheetOptions};
+pub use contact_sheet::{check_contact_sheet, generate_contact_sheet, ContactSheetOptions};
+pub use discover::missing_paths;
 use discover::Chunks;
 pub use error::EngineError;
-use picgrep_cache::{CacheKey, CacheStore, FileStamp, KnownFile};
-use picgrep_core::{InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths};
+use picgrep_cache::{CacheStore, Payload};
+use picgrep_core::{InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths, Role};
 use picgrep_dsl::{
-    compile_query, evaluate_partial, EvalContext, EvalTraceNode, MatchedBox, ResolvedQuery, TriBool,
+    compile_query_with, evaluate_partial, EvalContext, EvalTraceNode, MatchedBox, PackPreferences,
+    ResolvedQuery, ScopeNote, TriBool,
 };
 use picgrep_runners::{build_runner, cosine_similarity, Runner};
 pub use planner::{ExecutionPlan, PlanStage};
+pub use rank::{can_rank, rank_records};
 use rayon::prelude::*;
+use result_cache::{FileToSearch, NewStamp, ResultCache, StageKeys, DEFAULT_MAX_MEGAPIXELS};
 use serde::{Deserialize, Serialize};
 use source::{PixelPool, SourceImage};
+pub use warnings::{SearchWarning, WarningKind, Warnings};
 
 /// Standard Unix `grep`-compatible exit codes for `picgrep`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,15 +60,22 @@ pub struct SearchOptions {
     pub explain: bool,
     /// Bounded batch size for parallel chunk processing (keeps RAM constant even on 100k+ files).
     pub chunk_size: usize,
-    /// Glob/gitignore patterns passed via `--exclude` (supports `!pattern` to re-include).
+    /// Patterns of `--exclude` with the rules of `.gitignore`: the last match wins, `!pattern` re-includes.
+    /// They also apply to files that are named one by one. An invalid pattern is an error.
     pub exclude_patterns: Vec<String>,
     /// Maximum allowed image size in megapixels before skipping (prevents OOM / decompression bombs).
     pub max_megapixels: Option<f64>,
     /// Optional reference visual embedding for `--similar <image>` scoring & ranking.
     pub similarity_ref: Option<Vec<f32>>,
-    /// When `true` (e.g., `picgrep --top N 'clip:"..."'`), open-vocabulary CLIP stages score all
-    /// candidates down to `0.0` so the CLI can rank surviving matches descending by cosine similarity.
+    /// Ranks by open-vocabulary prompts (`picgrep --top N 'clip:"..."'`): wanted prompts without an explicit
+    /// `~confidence` accept every image, and each match gets a `similarity_score`.
+    /// Set it with [`SearchOptions::set_result_limits`]. It has no effect if [`can_rank`] is `false`.
     pub open_vocab_rank_mode: bool,
+    /// A contact sheet that will be written after the search. An earlier sheet at this path is not searched, and
+    /// the search fails at once if the path is one of the photos to search.
+    pub output_path: Option<PathBuf>,
+    /// Receives problems that do not stop the search. The default prints them to stderr.
+    pub warnings: Warnings,
 }
 
 impl Default for SearchOptions {
@@ -73,9 +88,11 @@ impl Default for SearchOptions {
             explain: false,
             chunk_size: 64,
             exclude_patterns: Vec::new(),
-            max_megapixels: Some(100.0),
+            max_megapixels: Some(DEFAULT_MAX_MEGAPIXELS),
             similarity_ref: None,
             open_vocab_rank_mode: false,
+            output_path: None,
+            warnings: Warnings::default(),
         }
     }
 }
@@ -121,6 +138,9 @@ pub struct RunSummary {
     pub cache_misses: u64,
     pub elapsed_ms: u64,
     pub explains: Vec<ImageExplain>,
+    /// Notes of the scope check, e.g. that a word falls back to an open-vocabulary model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<ScopeNote>,
 }
 
 impl RunSummary {
@@ -190,6 +210,9 @@ fn format_trace_tree(node: &EvalTraceNode, indent: usize, out: &mut String) {
 pub struct SearchEngine {
     manifests: Vec<Manifest>,
     runners: BTreeMap<String, Arc<dyn Runner>>,
+    /// Why the runner of a package could not be built. Only queries that need the package fail.
+    unusable: BTreeMap<String, String>,
+    preferences: PackPreferences,
     cache: Arc<CacheStore>,
     /// Execution provider tag (`"cpu"`, `"cuda"`, `"directml"`, `"coreml"`, `"auto"`)
     /// used to isolate adaptive EMA latency measurements per hardware backend.
@@ -198,6 +221,7 @@ pub struct SearchEngine {
 
 impl SearchEngine {
     /// Creates an engine using installed manifests, `~/.picgrep` paths/config, and SQLite WAL cache.
+    /// A package that cannot be used only fails the queries that need it.
     pub fn from_installed(
         manifests: Vec<Manifest>,
         paths: &PicgrepPaths,
@@ -205,13 +229,22 @@ impl SearchEngine {
         cache: Arc<CacheStore>,
     ) -> Result<Self, EngineError> {
         let mut runners: BTreeMap<String, Arc<dyn Runner>> = BTreeMap::new();
+        let mut unusable = BTreeMap::new();
         for m in &manifests {
-            let runner = build_runner(m, paths, config)?;
-            runners.insert(m.id.clone(), runner);
+            match build_runner(m, paths, config) {
+                Ok(runner) => {
+                    runners.insert(m.id.clone(), runner);
+                }
+                Err(err) => {
+                    unusable.insert(m.id.clone(), err.to_string());
+                }
+            }
         }
         Ok(Self {
             manifests,
             runners,
+            unusable,
+            preferences: pack_preferences(config),
             cache,
             provider: config.execution_provider.as_str().to_string(),
         })
@@ -236,14 +269,29 @@ impl SearchEngine {
         Self {
             manifests,
             runners,
+            unusable: BTreeMap::new(),
+            preferences: PackPreferences::default(),
             cache,
             provider: provider.into(),
         }
     }
 
+    fn runner(&self, package_id: &str) -> Result<&Arc<dyn Runner>, EngineError> {
+        self.runners
+            .get(package_id)
+            .ok_or_else(|| EngineError::UnusablePackage {
+                package_id: package_id.to_string(),
+                reason: self
+                    .unusable
+                    .get(package_id)
+                    .cloned()
+                    .unwrap_or_else(|| "it has no runner".to_string()),
+            })
+    }
+
     /// Compiles and plans a query without executing it (Dry-Run Plan), factoring in provider-scoped adaptive timings.
     pub fn plan_query(&self, query: &str) -> Result<(ResolvedQuery, ExecutionPlan), EngineError> {
-        let resolved = compile_query(query, &self.manifests)?;
+        let resolved = compile_query_with(query, &self.manifests, &self.preferences)?;
         let timings = self
             .cache
             .get_timings_for_provider(&self.provider)
@@ -266,61 +314,58 @@ impl SearchEngine {
     {
         let start = Instant::now();
         let (mut resolved, plan) = self.plan_query(query)?;
-        if opts.open_vocab_rank_mode {
-            lower_open_vocab_thresholds(&mut resolved.expr);
+        // Otherwise a broken package only shows up at the first image that gets this far.
+        for stage in &plan.stages {
+            self.runner(&stage.package_id)?;
+        }
+        let ranks = opts.open_vocab_rank_mode && can_rank(&resolved, opts.invert_match);
+        if ranks {
+            rank::lower_thresholds(&mut resolved.expr);
+        }
+        let notes = std::mem::take(&mut resolved.notes);
+
+        let (rx, walker_handle) = discover::spawn(input, opts)?;
+        for note in notes.iter().filter(|note| note.kind.always_shown()) {
+            let message = note.message.clone();
+            opts.warnings
+                .add(WarningKind::OpenVocabFallback, None, message);
         }
 
-        let (rx, walker_handle) = discover::spawn(input, opts);
-
-        let pool = PixelPool::default();
-        let total_scanned = AtomicU64::new(0);
-        let corrupt_skipped = AtomicU64::new(0);
-        let short_circuited = AtomicU64::new(0);
-        let cache_hits = AtomicU64::new(0);
-        let cache_misses = AtomicU64::new(0);
+        let run = Run {
+            engine: self,
+            resolved: &resolved,
+            stages: self.stage_runs(&plan, ranks, opts),
+            opts,
+            ranks,
+            cache: ResultCache::new(&self.cache, opts),
+            pool: PixelPool::default(),
+            counts: Counts::default(),
+        };
         let mut total_matched = 0u64;
         let mut explains = Vec::new();
         let mut chunks = Chunks::new(rx, opts);
-        let mut limit_reached = false;
+        let mut limit_reached = opts.limit == Some(0);
 
         while !limit_reached {
             let Some(batch_paths) = chunks.next() else {
                 break;
             };
-            let files = self.look_up(batch_paths, opts.no_cache, |blake3_hash| {
-                let mut keys: Vec<_> = plan
-                    .stages
-                    .iter()
-                    .map(|s| cache_key(s, blake3_hash))
-                    .collect();
+            let files = run.cache.look_up(batch_paths, |blake3_hash| {
+                let stages = run.stages.iter();
+                let mut keys: Vec<_> = stages.flat_map(|s| s.keys.to_read(blake3_hash)).collect();
                 if opts.similarity_ref.is_some() {
                     keys.push(similar::cache_key(blake3_hash, opts.max_megapixels));
                 }
                 keys
-            })?;
+            });
 
             // Evaluate chunk in parallel with Rayon; results remain in deterministic path order!
-            let outcomes: Vec<Result<Option<ImageOutcome>, EngineError>> = files
-                .into_par_iter()
-                .map(|file| {
-                    total_scanned.fetch_add(1, Ordering::Relaxed);
-                    self.process_single_image(
-                        file,
-                        &pool,
-                        &resolved,
-                        &plan,
-                        opts,
-                        &corrupt_skipped,
-                        &short_circuited,
-                        &cache_hits,
-                        &cache_misses,
-                    )
-                })
-                .collect();
+            let outcomes: Vec<Result<Option<ImageOutcome>, EngineError>> =
+                files.into_par_iter().map(|file| run.search(file)).collect();
 
             let seen = outcomes.iter().flatten().flatten();
             let new_stamps: Vec<_> = seen.filter_map(|o| o.new_stamp.clone()).collect();
-            self.cache.flush(&new_stamps)?;
+            run.cache.flush(&new_stamps);
 
             for item in outcomes {
                 let Some(outcome) = item? else {
@@ -345,230 +390,193 @@ impl SearchEngine {
         drop(chunks);
         let _ = walker_handle.join();
 
+        let counts = run.counts;
         Ok(RunSummary {
             plan,
-            total_scanned: total_scanned.load(Ordering::Relaxed),
+            total_scanned: counts.total_scanned.into_inner(),
             total_matched,
-            corrupt_skipped: corrupt_skipped.load(Ordering::Relaxed),
-            short_circuited: short_circuited.load(Ordering::Relaxed),
-            cache_hits: cache_hits.load(Ordering::Relaxed),
-            cache_misses: cache_misses.load(Ordering::Relaxed),
+            corrupt_skipped: counts.corrupt_skipped.into_inner(),
+            short_circuited: counts.short_circuited.into_inner(),
+            cache_hits: counts.cache_hits.into_inner(),
+            cache_misses: counts.cache_misses.into_inner(),
             elapsed_ms: start.elapsed().as_millis() as u64,
             explains,
+            notes,
         })
     }
 
-    /// Fetches everything already cached for a chunk of files, without reading the files.
-    /// `keys` lists the entries wanted for a content hash.
-    fn look_up(
-        &self,
-        paths: Vec<PathBuf>,
-        no_cache: bool,
-        keys: impl Fn(&str) -> Vec<CacheKey>,
-    ) -> Result<Vec<FileToSearch>, EngineError> {
-        let stamps: Vec<Option<FileStamp>> = if no_cache {
-            vec![None; paths.len()]
-        } else {
-            // Taken before reading, so a write during the read leaves a stamp that no longer matches.
-            let stamp = |path: &PathBuf| FileStamp::from_metadata(&fs::metadata(path).ok()?);
-            paths.par_iter().map(stamp).collect()
-        };
-        let known = self.cache.known_files(&stamps, keys)?;
-        let files = paths.into_iter().zip(stamps).zip(known);
-        Ok(files
-            .map(|((path, stamp), known)| FileToSearch { path, stamp, known })
-            .collect())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn process_single_image(
-        &self,
-        file: FileToSearch,
-        pool: &PixelPool,
-        resolved: &ResolvedQuery,
-        plan: &ExecutionPlan,
+    fn stage_runs<'a>(
+        &'a self,
+        plan: &'a ExecutionPlan,
+        ranks: bool,
         opts: &SearchOptions,
-        corrupt_skipped: &AtomicU64,
-        short_circuited: &AtomicU64,
-        cache_hits: &AtomicU64,
-        cache_misses: &AtomicU64,
-    ) -> Result<Option<ImageOutcome>, EngineError> {
+    ) -> Vec<StageRun<'a>> {
+        let stages = plan.stages.iter().map(|stage| {
+            let is_open_vocab = !stage.open_vocab_prompts.is_empty();
+            let floor = if ranks && is_open_vocab {
+                0.0
+            } else {
+                stage.conf_floor
+            };
+            let manifest = self.manifests.iter().find(|m| m.id == stage.package_id);
+            let rescores = is_open_vocab && manifest.is_some_and(result_cache::rescores_embeddings);
+            StageRun {
+                stage,
+                floor,
+                rescores,
+                is_open_vocab,
+                keys: StageKeys::new(stage, floor, rescores, opts),
+            }
+        });
+        stages.collect()
+    }
+}
+
+/// The packs the user prefers in `config.toml`, for [`compile_query_with`].
+pub fn pack_preferences(config: &PicgrepConfig) -> PackPreferences {
+    let preferred = |role| config.preferred_package(role).map(str::to_string);
+    PackPreferences {
+        ocr: preferred(Role::Ocr),
+        open_vocab: preferred(Role::OpenVocab),
+    }
+}
+
+/// A planned stage with everything that is the same for every image.
+struct StageRun<'a> {
+    stage: &'a PlanStage,
+    floor: f32,
+    /// A cached image embedding is compared with the prompts of this query.
+    rescores: bool,
+    is_open_vocab: bool,
+    keys: StageKeys,
+}
+
+#[derive(Default)]
+struct Counts {
+    total_scanned: AtomicU64,
+    corrupt_skipped: AtomicU64,
+    short_circuited: AtomicU64,
+    cache_hits: AtomicU64,
+    cache_misses: AtomicU64,
+}
+
+/// One search over many images.
+struct Run<'a> {
+    engine: &'a SearchEngine,
+    resolved: &'a ResolvedQuery,
+    stages: Vec<StageRun<'a>>,
+    opts: &'a SearchOptions,
+    ranks: bool,
+    cache: ResultCache<'a>,
+    pool: PixelPool,
+    counts: Counts,
+}
+
+impl Run<'_> {
+    /// Returns `None`, after a warning, for a file that cannot be read or decoded.
+    fn search(&self, file: FileToSearch) -> Result<Option<ImageOutcome>, EngineError> {
+        let count = |counter: &AtomicU64| counter.fetch_add(1, Ordering::Relaxed);
+        count(&self.counts.total_scanned);
         let path = file.path.as_path();
+        let skip = |err: &dyn std::fmt::Display| {
+            warn_skipped(&self.opts.warnings, path, err);
+            count(&self.counts.corrupt_skipped);
+            Ok(None)
+        };
         let (known_hash, fetched) = match file.known {
             Some(known) => (Some(known.blake3_hash), known.payloads),
             None => (None, Vec::new()),
         };
-        let mut source =
-            match SourceImage::open(pool, path, known_hash, file.stamp, opts.max_megapixels) {
-                Ok(source) => source,
-                Err(err) => {
-                    eprintln!(
-                        "warning: skipping unreadable file `{}`: {err}",
-                        path.display()
-                    );
-                    corrupt_skipped.fetch_add(1, Ordering::Relaxed);
-                    return Ok(None);
-                }
-            };
+        let max_megapixels = self.opts.max_megapixels;
+        let opened = SourceImage::open(&self.pool, path, known_hash, file.stamp, max_megapixels);
+        let mut source = match opened {
+            Ok(source) => source,
+            Err(err) => return skip(&err),
+        };
 
         let mut ctx = EvalContext::new();
         let mut stages_executed = Vec::new();
         let mut stages_cached = Vec::new();
         let mut did_short_circuit = false;
+        let mut verdict = TriBool::Unknown;
+        let mut fetched = fetched.as_slice();
 
-        for (stage_idx, stage) in plan.stages.iter().enumerate() {
-            let is_open_vocab_stage = !stage.open_vocab_prompts.is_empty();
-            let effective_conf_floor = if opts.open_vocab_rank_mode && is_open_vocab_stage {
-                0.0
-            } else {
-                stage.conf_floor
+        for run in &self.stages {
+            let stage = run.stage;
+            let (stage_fetched, rest) = fetched.split_at(run.keys.count().min(fetched.len()));
+            fetched = rest;
+            // Cost-based short-circuiting! A ranked match still needs the scores of the remaining prompts.
+            let is_decided = match verdict {
+                TriBool::Unknown => false,
+                TriBool::True => !(self.ranks && run.is_open_vocab),
+                TriBool::False => true,
             };
-            let cache_key = cache_key(stage, source.blake3());
+            if is_decided {
+                did_short_circuit = true;
+                continue;
+            }
 
-            let cached = if opts.no_cache {
-                None
-            } else if let Some(payload) = fetched.get(stage_idx).and_then(Option::as_ref) {
-                Some(self.cache.open_payload(payload)?)
-            } else {
-                self.cache.get(&cache_key)?
-            };
-
-            let output = if let Some(mut hit) = cached {
-                cache_hits.fetch_add(1, Ordering::Relaxed);
-                stages_cached.push(stage.package_id.clone());
-                if is_open_vocab_stage {
-                    if let (Some(emb), Some(runner)) = (
-                        hit.embedding.as_deref(),
-                        self.runners.get(&stage.package_id),
-                    ) {
-                        hit.scene_tags = runner.score_cached_embedding(
-                            emb,
-                            effective_conf_floor,
-                            &stage.open_vocab_prompts,
-                        )?;
-                    }
+            let runner = self.engine.runner(&stage.package_id)?;
+            let output = match self.cached_output(run, runner, &source, stage_fetched)? {
+                Some(hit) => {
+                    count(&self.counts.cache_hits);
+                    stages_cached.push(stage.package_id.clone());
+                    hit
                 }
-                hit
-            } else {
-                cache_misses.fetch_add(1, Ordering::Relaxed);
+                None => {
+                    count(&self.counts.cache_misses);
+                    let img = match source.decoded() {
+                        Ok(img) => img,
+                        Err(err) => return skip(&err),
+                    };
+                    let (mut batch_out, per_image_ms) =
+                        runner.infer_batch_timed(&[img], run.floor, &stage.open_vocab_prompts)?;
+                    let out = batch_out.pop().unwrap_or_default();
+                    stages_executed.push(stage.package_id.clone());
+                    let timing = (self.engine.provider.as_str(), per_image_ms);
+                    let key = run.keys.to_write(source.blake3(), source.megapixels());
+                    self.cache.save(key, &out, timing);
+                    out
+                }
+            };
+
+            // Attributes of detected objects (`red mug`) are not cached, so every run adds them anew.
+            for target in &stage.enrich_targets {
+                let Some(target) = ctx.outputs.get_mut(target) else {
+                    continue;
+                };
+                if target.detections.is_empty() {
+                    continue;
+                }
                 let img = match source.decoded() {
                     Ok(img) => img,
-                    Err(err) => {
-                        eprintln!("warning: skipping image `{}`: {err}", path.display());
-                        corrupt_skipped.fetch_add(1, Ordering::Relaxed);
-                        return Ok(None);
-                    }
+                    Err(err) => return skip(&err),
                 };
-                let runner = self.runners.get(&stage.package_id).ok_or_else(|| {
-                    picgrep_runners::RunnerError::UnsupportedRunner(stage.package_id.clone())
-                })?;
-
-                let batch_slice = &[img];
-                let (mut batch_out, per_image_ms) = runner.infer_batch_timed(
-                    batch_slice,
-                    effective_conf_floor,
-                    &stage.open_vocab_prompts,
-                )?;
-                let out = batch_out.pop().unwrap_or_default();
-
-                // If this stage is an enricher targeting detector boxes (e.g. `red mug`), enrich those boxes!
-                if !stage.enrich_targets.is_empty() {
-                    for target_pkg in &stage.enrich_targets {
-                        if let Some(target_out) = ctx.outputs.get_mut(target_pkg) {
-                            runner.enrich_detections(
-                                img,
-                                &mut target_out.detections,
-                                stage.conf_floor,
-                            )?;
-                        }
-                    }
-                }
-
-                stages_executed.push(stage.package_id.clone());
-                if !opts.no_cache {
-                    self.cache
-                        .put_soon(cache_key, &out, Some((&self.provider, per_image_ms)))?;
-                }
-                out
-            };
-
-            // Also run crop enrichment if enricher came from cache and target detections don't have attrs yet
-            if !stage.enrich_targets.is_empty()
-                && stages_cached.last().map(String::as_str) == Some(stage.package_id.as_str())
-            {
-                if let Some(runner) = self.runners.get(&stage.package_id) {
-                    let needs_enrich = stage.enrich_targets.iter().any(|t| {
-                        ctx.outputs
-                            .get(t)
-                            .is_some_and(|o| o.detections.iter().any(|d| d.attrs.is_empty()))
-                    });
-                    if needs_enrich {
-                        if let Ok(img) = source.decoded() {
-                            for target_pkg in &stage.enrich_targets {
-                                if let Some(target_out) = ctx.outputs.get_mut(target_pkg) {
-                                    let _ = runner.enrich_detections(
-                                        img,
-                                        &mut target_out.detections,
-                                        stage.conf_floor,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
+                runner.enrich_detections(img, &mut target.detections, stage.conf_floor)?;
             }
-
             ctx.insert(stage.package_id.clone(), output);
-
-            // Cost-based short-circuiting check after every stage!
-            let partial = evaluate_partial(&resolved.expr, &ctx);
-            if partial.verdict.is_known() && stage_idx + 1 < plan.stages.len() {
-                did_short_circuit = true;
-                short_circuited.fetch_add(1, Ordering::Relaxed);
-                break;
-            }
+            verdict = evaluate_partial(&self.resolved.expr, &ctx).verdict;
+        }
+        if did_short_circuit {
+            count(&self.counts.short_circuited);
         }
 
-        let eval = evaluate_partial(&resolved.expr, &ctx);
-        let raw_matched = eval.verdict == TriBool::True;
-        let final_matched = if opts.invert_match {
-            !raw_matched
-        } else {
-            raw_matched
-        };
-
-        let matched_record = if final_matched {
-            let similarity_score = if let Some(ref_emb) = opts.similarity_ref.as_deref() {
-                let fetched = fetched.get(plan.stages.len()).and_then(Option::as_ref);
-                self.visual_embedding(&mut source, fetched, opts)
-                    .ok()
-                    .map(|emb| cosine_similarity(ref_emb, &emb))
-            } else if opts.open_vocab_rank_mode {
-                ctx.outputs
-                    .values()
-                    .filter(|o| o.embedding.is_some())
-                    .flat_map(|o| o.scene_tags.iter().map(|t| t.conf))
-                    .reduce(f32::max)
-            } else {
-                None
-            };
-            Some(MatchRecord {
-                path: path.to_path_buf(),
-                blake3: source.blake3().to_string(),
-                similarity_score,
-                matched_boxes: eval.matched_boxes,
-                outputs: ctx.outputs,
-            })
-        } else {
-            None
-        };
+        let eval = evaluate_partial(&self.resolved.expr, &ctx);
+        let matched = (eval.verdict == TriBool::True) != self.opts.invert_match;
+        let matched_record = matched.then(|| MatchRecord {
+            path: path.to_path_buf(),
+            blake3: source.blake3().to_string(),
+            similarity_score: self.similarity_score(&mut source, fetched, &ctx),
+            matched_boxes: eval.matched_boxes,
+            outputs: ctx.outputs,
+        });
 
         Ok(Some(ImageOutcome {
             matched_record,
             new_stamp: source.new_stamp(),
             explain: ImageExplain {
                 path: path.to_path_buf(),
-                matched: final_matched,
+                matched,
                 short_circuited: did_short_circuit,
                 stages_executed,
                 stages_cached,
@@ -576,17 +584,51 @@ impl SearchEngine {
             },
         }))
     }
+
+    fn cached_output(
+        &self,
+        run: &StageRun,
+        runner: &Arc<dyn Runner>,
+        source: &SourceImage,
+        fetched: &[Option<Payload>],
+    ) -> Result<Option<InferenceOutput>, EngineError> {
+        let keys = run.keys.to_read(source.blake3());
+        let Some(mut hit) = self.cache.get(&keys, fetched) else {
+            return Ok(None);
+        };
+        if run.rescores {
+            let Some(embedding) = hit.embedding.as_deref() else {
+                return Ok(None);
+            };
+            let prompts = &run.stage.open_vocab_prompts;
+            hit.scene_tags = runner.score_cached_embedding(embedding, run.floor, prompts)?;
+        }
+        Ok(Some(hit))
+    }
+
+    fn similarity_score(
+        &self,
+        source: &mut SourceImage,
+        fetched: &[Option<Payload>],
+        ctx: &EvalContext,
+    ) -> Option<f32> {
+        if let Some(reference) = self.opts.similarity_ref.as_deref() {
+            let max_megapixels = self.opts.max_megapixels;
+            similar::visual_embedding(&self.cache, source, fetched, max_megapixels)
+                .ok()
+                .map(|embedding| cosine_similarity(reference, &embedding))
+        } else if self.ranks {
+            rank::score(&self.resolved.expr, ctx)
+        } else {
+            None
+        }
+    }
 }
 
-/// An image to search, with what the cache already knows about it.
-struct FileToSearch {
-    path: PathBuf,
-    stamp: Option<FileStamp>,
-    known: Option<KnownFile>,
+fn warn_skipped(warnings: &Warnings, path: &Path, err: &dyn std::fmt::Display) {
+    let message = format!("skipping `{}`: {err}", path.display());
+    warnings.add(WarningKind::SkippedImage, Some(path), message);
 }
-
-/// The stamp and content hash of a file that had to be read.
-type NewStamp = (FileStamp, String);
 
 struct ImageOutcome {
     matched_record: Option<MatchRecord>,
@@ -594,48 +636,9 @@ struct ImageOutcome {
     explain: ImageExplain,
 }
 
-/// Open-vocab results are cached for every confidence, because each query scores them again.
-fn cache_key(stage: &PlanStage, blake3_hash: &str) -> CacheKey {
-    let floor = if stage.open_vocab_prompts.is_empty() {
-        stage.conf_floor
-    } else {
-        0.0
-    };
-    CacheKey::new(
-        blake3_hash,
-        &stage.package_id,
-        &stage.package_version,
-        floor,
-    )
-}
-
-fn lower_open_vocab_thresholds(expr: &mut picgrep_dsl::ResolvedExpr) {
-    use picgrep_dsl::ResolvedExpr;
-    match expr {
-        ResolvedExpr::Term(t) => {
-            if t.role == picgrep_core::Role::OpenVocab {
-                t.conf_threshold = 0.0;
-            }
-        }
-        ResolvedExpr::And { items } => {
-            for item in items {
-                lower_open_vocab_thresholds(item);
-            }
-        }
-        ResolvedExpr::Or { branches } => {
-            for b in branches {
-                lower_open_vocab_thresholds(b);
-            }
-        }
-        ResolvedExpr::Not { inner } => lower_open_vocab_thresholds(inner),
-        ResolvedExpr::Group { inner, .. } => lower_open_vocab_thresholds(inner),
-        ResolvedExpr::Ocr(_) | ResolvedExpr::Spatial { .. } => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::fs;
     use std::sync::atomic::AtomicUsize;
 
     use image::{ImageBuffer, Rgb};

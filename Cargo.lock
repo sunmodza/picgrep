@@ -1298,6 +1298,7 @@ dependencies = [
  "picgrep-registry",
  "picgrep-runners",
  "rayon",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
