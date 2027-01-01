@@ -597,7 +597,7 @@ mod tests {
         assert!(before.contains("note: term `unicorn` not in"), "{before}");
 
         app.results_query = Some("unicorn".into());
-        let folder = "C:/Users/User/Pictures/holiday-2024/originals";
+        let folder = "C:/Users/Name/Pictures/holiday-2024/originals";
         app.warnings = vec![format!("{folder}: No such file or directory"), "x".into()];
         let after = draw(&app, 80, 24).0;
         for line in before.lines().skip(3).take(4) {
