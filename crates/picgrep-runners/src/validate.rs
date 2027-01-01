@@ -38,6 +38,8 @@ pub struct PackValidationReport {
     pub outputs: Vec<TensorSignature>,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    /// Things worth checking when a pack is first added. Nothing is wrong, so they are not warnings.
+    pub notes: Vec<String>,
 }
 
 /// Supported Tier-1 ONNX runner identifiers.
@@ -178,6 +180,7 @@ pub fn validate_pack_live(
 ) -> PackValidationReport {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
+    let mut notes = Vec::new();
     let mut inputs = Vec::new();
     let mut outputs = Vec::new();
 
@@ -216,6 +219,7 @@ pub fn validate_pack_live(
             outputs,
             errors,
             warnings,
+            notes,
         };
     }
 
@@ -241,6 +245,7 @@ pub fn validate_pack_live(
             outputs,
             errors,
             warnings,
+            notes,
         };
     }
 
@@ -261,6 +266,7 @@ pub fn validate_pack_live(
             outputs,
             errors,
             warnings,
+            notes,
         };
     }
 
@@ -290,8 +296,9 @@ pub fn validate_pack_live(
     ) && manifest.preprocess.scale == InputScale::Unit
         && (manifest.preprocess.mean.is_none() || manifest.preprocess.std.is_none())
     {
-        warnings.push(
-            "Input pixels are scaled to 0..1 (`preprocess.scale: unit`, the default). Check that the model expects that; many models need `imagenet` or `symmetric`."
+        // The manifest cannot tell a chosen `unit` from the default, so this must not look like a defect.
+        notes.push(
+            "Input pixels are scaled to 0..1 (`preprocess.scale: unit`, the default). That is right if the model expects it; many models need `imagenet` or `symmetric` instead."
                 .into(),
         );
     }
@@ -519,6 +526,7 @@ pub fn validate_pack_live(
         outputs,
         errors,
         warnings,
+        notes,
     }
 }
 

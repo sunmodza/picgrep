@@ -301,9 +301,11 @@ fn validate_notes_the_default_input_scale() {
     m.tags.truncate(1);
     let rep = validate(&home, &m);
     assert!(rep.supported, "{:?}", rep.errors);
-    assert!(mentions(&rep.warnings, "scaled to 0..1"));
+    assert!(mentions(&rep.notes, "scaled to 0..1"));
+    // `unit` may well be right, as in seg/mediapipe-selfie, so it is no warning.
+    assert!(rep.warnings.is_empty(), "{:?}", rep.warnings);
     m.preprocess.scale = InputScale::Imagenet;
-    assert!(!mentions(&validate(&home, &m).warnings, "scaled to 0..1"));
+    assert!(validate(&home, &m).notes.is_empty());
 }
 
 #[test]
