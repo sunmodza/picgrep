@@ -51,7 +51,11 @@ fn write_bmp(path: &Path, pixel: impl Fn(u32, u32) -> [u8; 3]) {
 }
 
 fn checkerboard(x: u32, y: u32) -> [u8; 3] {
-    [if (x / 4 + y / 4) % 2 == 0 { 255 } else { 0 }; 3]
+    [if (x / 4 + y / 4).is_multiple_of(2) {
+        255
+    } else {
+        0
+    }; 3]
 }
 
 #[test]

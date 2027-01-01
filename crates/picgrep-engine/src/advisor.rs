@@ -907,7 +907,7 @@ impl<'a> AdvisorCtx<'a> {
 
         let in_namespace = |m: &Manifest| {
             m.role != Role::OpenVocab
-                && namespace.map_or(true, |ns| m.namespace() == ns || m.id == ns)
+                && namespace.is_none_or(|ns| m.namespace() == ns || m.id == ns)
         };
         let is_detector = |m: &Manifest| m.role == Role::Detector && in_namespace(m);
         // Boxes are needed here, so a detector wins over a tag of the same name (`orange` the fruit).

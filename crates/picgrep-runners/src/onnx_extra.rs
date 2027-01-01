@@ -1160,7 +1160,7 @@ impl Runner for OnnxPoseRunner {
                 let mut buf = Vec::with_capacity((tw * th) as usize * ch);
                 let rgb_resized = resize_rgb(img, tw, th)?;
                 if ch == 4 {
-                    for px in rgb_resized.chunks_exact(3) {
+                    for px in rgb_resized.as_chunks::<3>().0 {
                         buf.push(px[0]);
                         buf.push(px[1]);
                         buf.push(px[2]);

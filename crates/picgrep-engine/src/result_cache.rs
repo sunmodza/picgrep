@@ -181,7 +181,7 @@ impl StageKeys {
 
     fn allows_more_than_default(&self) -> bool {
         self.limit
-            .map_or(true, |limit| limit > DEFAULT_MAX_MEGAPIXELS)
+            .is_none_or(|limit| limit > DEFAULT_MAX_MEGAPIXELS)
     }
 
     /// The suffixes belong to the image, because the cache drops results of other versions of a package.
