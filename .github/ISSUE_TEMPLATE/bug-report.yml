@@ -1,0 +1,73 @@
+name: Report a Bug
+description: A crash, an error, a failed install, or a wrong match
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Please don't attach private photos, and remove personal file paths from any output you paste.
+  - type: dropdown
+    id: area
+    attributes:
+      label: What went wrong?
+      options:
+        - Wrong match, missed match, or wrong count
+        - Crash or error message
+        - Install or update
+        - Model pack (install, add, or validate)
+        - MCP server or agent skill
+        - Slow or high memory use
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command you ran
+      render: shell
+      placeholder: picgrep -r 'cat{2} on sofa -dog' ./photos
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: For a wrong match or count, run the same command with `--explain`. It shows the count and threshold for each image.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: picgrep version
+      description: Output of `picgrep --version`
+      placeholder: picgrep 0.3.4
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+        - Docker
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `picgrep doctor`
+      description: Helps with crashes, install problems, and model errors. Remove your username from the paths.
+      render: text
+  - type: textarea
+    id: image
+    attributes:
+      label: Sample image
+      description: If you can share one publicly, drag it here. It makes wrong matches much easier to fix.

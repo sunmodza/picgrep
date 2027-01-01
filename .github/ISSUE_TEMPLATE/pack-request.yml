@@ -1,0 +1,42 @@
+name: Request a Model Pack
+description: Ask for something picgrep can't detect yet. No model or ONNX knowledge needed.
+title: "[Pack request] "
+labels: ["pack-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [docs/PACKS.md](https://github.com/sunmodza/picgrep/blob/main/docs/PACKS.md) or run `picgrep pack list` first, in case a pack already covers it.
+        Already have an `.onnx` file? Use **Submit a Model Pack** instead, or add it locally right now with `picgrep pack add`.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What do you want to find in your images?
+      placeholder: "Pick the most presentable photos out of a 20-year family collection."
+    validations:
+      required: true
+  - type: input
+    id: query
+    attributes:
+      label: The query you wish worked
+      placeholder: "-blur -dark pretty~0.7"
+  - type: textarea
+    id: model
+    attributes:
+      label: Models you know of
+      description: Links to Hugging Face, GitHub, or papers. Mention the license if you know it. Leave blank if you have none.
+  - type: dropdown
+    id: commercial
+    attributes:
+      label: Do you need a license that allows commercial use?
+      options:
+        - "Not sure / doesn't matter"
+        - "Yes (MIT, Apache-2.0, or similar)"
+        - "No, personal or research use"
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Can you help?
+      options:
+        - label: I can test the pack on my own images
+        - label: I'd like to try adding the pack myself

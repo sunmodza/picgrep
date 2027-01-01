@@ -9,6 +9,7 @@ Count objects · Check spatial layout · Match OCR text · Filter exclusions · 
 
 <br />
 
+[![#1 on Show HN](https://img.shields.io/badge/Show%20HN-%231-ff6600?logo=ycombinator&logoColor=white)](https://news.ycombinator.com/item?id=51129845)
 [![CI](https://github.com/sunmodza/picgrep/actions/workflows/ci.yml/badge.svg)](https://github.com/sunmodza/picgrep/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/sunmodza/picgrep?include_prereleases&label=release&color=0ea5e9)](https://github.com/sunmodza/picgrep/releases)
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-active-f59e0b)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sunmodza/picgrep)
@@ -65,8 +66,11 @@ picgrep -r "cat{2} on sofa -dog" ./photos
 # QA screenshots: sharp, light-mode pages with "Error 500" near the top
 picgrep -r -l '-dark text:/Error 500/ @top' ./screenshots
 
-# Receipts & invoices: sharp photos with a person and an invoice number
-picgrep -r '-blur person text:/INV-\d+/' ./invoices
+# Invoices: sharp scans with an invoice number printed on them
+picgrep -r '-blur text:/INV-\d+/' ./invoices
+
+# Race photos: a person is visible in the shot AND "1042" is readable (e.g. on a bib)
+picgrep -r '-blur person text:"1042"' ./race-photos
 
 # Open-ended CLIP search combined with object/quality filters
 picgrep -r --top 10 '-blur clip:"wild animals in nature" -person' ./photos
@@ -75,8 +79,16 @@ picgrep -r --top 10 '-blur clip:"wild animals in nature" -person' ./photos
 picgrep -r --similar ./ref.jpg --top 10 ./photos
 
 # Render matches into one labeled grid image (great for quick review or Vision LLMs)
-picgrep -r --limit 16 --contact-sheet review.jpg '-blur person text:/INV-\d+/' ./invoices
+picgrep -r --limit 16 --contact-sheet review.jpg '-blur person text:"1042"' ./race-photos
 ```
+
+**How to read a query:** bare words like `person`, `cat`, and `sofa` are **things visible in the picture**, found by an object detector. Only `text:` reads **words written in the picture**. So `person` matches a photo of someone, never the word "person" or a name on an invoice. Run `picgrep vocab` to list the words you can use, or see [docs/PACKS.md](docs/PACKS.md) for what each model pack detects.
+
+**Good to know before you trust a count:**
+
+- **Counts are per image.** Burst shots are not grouped first, so 5 shots of the same 2 cats are 5 matches for `cat{2}`. `--similar` finds lookalikes but does not merge them.
+- **Detectors make mistakes.** Add `--explain` to see the count and confidence threshold behind each result, or `--contact-sheet review.jpg` to see the boxes drawn on the matches.
+- **Too many false positives?** Raise the threshold: `cat~0.7{2}` counts only cats detected with at least 70% confidence.
 
 ---
 
@@ -221,6 +233,7 @@ picgrep pack add factory/defect --from ./defect.onnx --role detector --classes s
 picgrep pack validate --all
 ```
 - Supports private Hugging Face repos via `HF_TOKEN`, custom Python/PyTorch/VLM plugins over JSON-RPC (`picgrep trust <pkg>`), and community submissions via the **[Web Pack Builder](https://sunmodza.github.io/picgrep/submit.html)** ([`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md)).
+- Missing a model? **[Request a pack](https://github.com/sunmodza/picgrep/issues/new?template=pack-request.yml)**. Want to help? Start with a **[good first issue](https://github.com/sunmodza/picgrep/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**.
 
 ---
 

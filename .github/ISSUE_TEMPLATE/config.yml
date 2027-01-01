@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Build a pack in your browser
+    url: https://sunmodza.github.io/picgrep/submit.html
+    about: Generate and validate a manifest.yaml, then open the pull request from the page.
+  - name: Report a security problem
+    url: https://github.com/sunmodza/picgrep/security/advisories/new
+    about: Please report vulnerabilities privately here, not in a public issue.

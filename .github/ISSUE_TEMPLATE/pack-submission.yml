@@ -1,5 +1,5 @@
-name: Submit or Request a Model Pack
-description: Propose a new Tier-1 ONNX model pack or Tier-2 plugin for the picgrep registry
+name: Submit a Model Pack
+description: You have a model ready (weights URL and license) and want it in the picgrep registry
 title: "[Pack] <namespace>/<name>: <short description>"
 labels: ["pack-submission"]
 body:
