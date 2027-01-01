@@ -1,11 +1,15 @@
+mod embedding;
+mod resize;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use fast_image_resize::images::{Image as FirImage, ImageRef as FirImageRef};
-use fast_image_resize::{PixelType, ResizeAlg, ResizeOptions, Resizer};
 use picgrep_core::{BoundingBox, LetterboxAlign};
 use zune_jpeg::JpegDecoder;
 
+pub use self::embedding::compute_visual_embedding;
+pub(crate) use self::embedding::wrap_hue;
+pub use self::resize::resize_rgb;
 use crate::error::RunnerError;
 
 /// Decoded RGB8 image held in memory for inference.
@@ -134,17 +138,27 @@ pub fn decode_image_bytes_with_limit(
     bytes: &[u8],
     max_megapixels: Option<f64>,
 ) -> Result<DecodedImage, RunnerError> {
+    decode_image_bytes_reusing(path, bytes, max_megapixels, Vec::new())
+}
+
+/// Like [`decode_image_bytes_with_limit`], but decodes JPEGs into the memory of `buffer`.
+pub fn decode_image_bytes_reusing(
+    path: &Path,
+    bytes: &[u8],
+    max_megapixels: Option<f64>,
+    buffer: Vec<u8>,
+) -> Result<DecodedImage, RunnerError> {
     // 1. Camera RAW: extract largest embedded JPEG preview (pure safe Rust, zero C/LibRaw dependency)
     if is_raw_extension(path) {
         if let Some(jpeg_slice) = extract_largest_embedded_jpeg(bytes) {
-            return decode_jpeg_fast_with_limit(path, jpeg_slice, max_megapixels);
+            return decode_jpeg_fast_with_limit(path, jpeg_slice, max_megapixels, buffer);
         }
     }
 
     // 2. Apple HEIC/HEIF: attempt system converter (`sips` on macOS, `heif-convert` on Linux/Windows)
     if is_heic_extension(path) {
         if let Some(converted_bytes) = try_convert_heic_to_jpeg(path) {
-            return decode_jpeg_fast_with_limit(path, &converted_bytes, max_megapixels);
+            return decode_jpeg_fast_with_limit(path, &converted_bytes, max_megapixels, buffer);
         }
         return Err(RunnerError::ImageDecode {
             path: path.to_path_buf(),
@@ -155,7 +169,7 @@ pub fn decode_image_bytes_with_limit(
 
     // 3. Fast SIMD JPEG path via zune-jpeg for standard JPEGs (magic 0xFF 0xD8)
     if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
-        match decode_jpeg_fast_with_limit(path, bytes, max_megapixels) {
+        match decode_jpeg_fast_with_limit(path, bytes, max_megapixels, buffer) {
             Ok(decoded) => return Ok(decoded),
             Err(RunnerError::ImageDecode { reason, .. }) if reason.contains("megapixel limit") => {
                 return Err(RunnerError::ImageDecode {
@@ -185,7 +199,9 @@ pub fn decode_image_bytes_with_limit(
         Err(e) => {
             // Final fallback: TIFF-wrapped RAW container that wasn't named with a RAW extension
             if let Some(jpeg_slice) = extract_largest_embedded_jpeg(bytes) {
-                if let Ok(decoded) = decode_jpeg_fast_with_limit(path, jpeg_slice, max_megapixels) {
+                if let Ok(decoded) =
+                    decode_jpeg_fast_with_limit(path, jpeg_slice, max_megapixels, Vec::new())
+                {
                     return Ok(decoded);
                 }
             }
@@ -316,10 +332,21 @@ fn try_convert_heic_to_jpeg(path: &Path) -> Option<Vec<u8>> {
     data
 }
 
+/// The decoder leaves the rest of a damaged image unwritten, so old pixels must not remain here.
+fn zeroed(mut buffer: Vec<u8>, len: usize) -> Vec<u8> {
+    if buffer.capacity() < len {
+        return vec![0; len];
+    }
+    buffer.clear();
+    buffer.resize(len, 0);
+    buffer
+}
+
 fn decode_jpeg_fast_with_limit(
     path: &Path,
     bytes: &[u8],
     max_megapixels: Option<f64>,
+    buffer: Vec<u8>,
 ) -> Result<DecodedImage, RunnerError> {
     let mut decoder = JpegDecoder::new(bytes);
     decoder
@@ -339,10 +366,18 @@ fn decode_jpeg_fast_with_limit(
             check_megapixel_limit(path, width, height, max_mp)?;
         }
     }
-    let pixels = decoder.decode().map_err(|e| RunnerError::ImageDecode {
+    let failed = |reason: String| RunnerError::ImageDecode {
         path: path.to_path_buf(),
-        reason: format!("{e:?}"),
-    })?;
+        reason,
+    };
+    let size = decoder.output_buffer_size();
+    let mut pixels = zeroed(
+        buffer,
+        size.ok_or_else(|| failed("missing JPEG info".into()))?,
+    );
+    decoder
+        .decode_into(&mut pixels)
+        .map_err(|e| failed(format!("{e:?}")))?;
     let expected_rgb = (width as usize) * (height as usize) * 3;
     let rgb = if pixels.len() == expected_rgb {
         pixels
@@ -364,21 +399,6 @@ fn decode_jpeg_fast_with_limit(
         height,
         rgb,
     })
-}
-
-/// SIMD-accelerated RGB8 resize using `fast_image_resize`.
-pub fn resize_rgb(img: &DecodedImage, dst_w: u32, dst_h: u32) -> Result<Vec<u8>, RunnerError> {
-    let src = FirImageRef::new(img.width, img.height, &img.rgb, PixelType::U8x3)
-        .map_err(|e| RunnerError::Resize(e.to_string()))?;
-    let mut dst = FirImage::new(dst_w, dst_h, PixelType::U8x3);
-    let mut resizer = Resizer::new();
-    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(
-        fast_image_resize::FilterType::Bilinear,
-    ));
-    resizer
-        .resize(&src, &mut dst, Some(&opts))
-        .map_err(|e| RunnerError::Resize(e.to_string()))?;
-    Ok(dst.into_vec())
 }
 
 /// Letterboxes an RGB8 image into `(target_w, target_h)` preserving aspect ratio with centered 114 gray padding.
@@ -507,98 +527,13 @@ pub fn crop_rgb(img: &DecodedImage, bbox: BoundingBox) -> DecodedImage {
     }
 }
 
-/// Computes a fast, deterministic 80-dimensional L2-normalized visual fingerprint combining:
-/// - 32-bin saturation-weighted HSV color histogram (captures palette & tone)
-/// - 4x4 spatial RGB grid (48 dims — captures composition, layout, sky/ground & object placement)
-///
-/// Works 100% offline with zero external ML weights for `--similar <image>` ranking.
-pub fn compute_visual_embedding(img: &DecodedImage) -> Vec<f32> {
-    let mut hist = [0.0f32; 32];
-    let mut grid = [0.0f32; 48]; // 4 * 4 * 3
-    let mut grid_counts = [0.0f32; 16];
-
-    let w = img.width.max(1) as usize;
-    let h = img.height.max(1) as usize;
-    // Subsample evenly up to ~128x128 pixels for sub-millisecond speed even on 4K photos
-    let step_x = (w / 128).max(1);
-    let step_y = (h / 128).max(1);
-
-    let mut y = 0usize;
-    while y < h {
-        let gy = ((y * 4) / h).min(3);
-        let mut x = 0usize;
-        while x < w {
-            let gx = ((x * 4) / w).min(3);
-            let idx = (y * w + x) * 3;
-            let r = f32::from(img.rgb[idx]) / 255.0;
-            let g = f32::from(img.rgb[idx + 1]) / 255.0;
-            let b = f32::from(img.rgb[idx + 2]) / 255.0;
-
-            let cell = gy * 4 + gx;
-            grid[cell * 3] += r;
-            grid[cell * 3 + 1] += g;
-            grid[cell * 3 + 2] += b;
-            grid_counts[cell] += 1.0;
-
-            let maxc = r.max(g).max(b);
-            let minc = r.min(g).min(b);
-            let delta = maxc - minc;
-            let sat = if maxc > 1e-6 { delta / maxc } else { 0.0 };
-            if sat < 0.14 {
-                // 4 grayscale / luminance bins (28..32)
-                let vbin = ((maxc * 4.0) as usize).min(3);
-                hist[28 + vbin] += 0.5;
-            } else {
-                // 28 hue bins (0..28) weighted by saturation & brightness
-                let mut hue = if delta < 1e-6 {
-                    0.0
-                } else if (maxc - r).abs() < 1e-6 {
-                    ((g - b) / delta).rem_euclid(6.0)
-                } else if (maxc - g).abs() < 1e-6 {
-                    (b - r) / delta + 2.0
-                } else {
-                    (r - g) / delta + 4.0
-                };
-                hue /= 6.0;
-                let hbin = ((hue * 28.0) as usize).min(27);
-                hist[hbin] += 0.35 + sat;
-            }
-            x += step_x;
-        }
-        y += step_y;
-    }
-
-    // L2-normalize histogram (weight 0.55) and spatial grid (weight 0.45) separately so both contribute
-    let h_norm = hist.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
-    for v in &mut hist {
-        *v = (*v / h_norm) * 0.55;
-    }
-
-    for cell in 0..16 {
-        let c = grid_counts[cell].max(1.0);
-        grid[cell * 3] /= c;
-        grid[cell * 3 + 1] /= c;
-        grid[cell * 3 + 2] /= c;
-    }
-    let g_norm = grid.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
-    for v in &mut grid {
-        *v = (*v / g_norm) * 0.45;
-    }
-
-    let mut vec = Vec::with_capacity(80);
-    vec.extend_from_slice(&hist);
-    vec.extend_from_slice(&grid);
-    let total_norm = vec.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
-    for v in &mut vec {
-        *v /= total_norm;
-    }
-    vec
-}
-
 #[cfg(test)]
 mod decode_extra_tests {
+    use std::io::Cursor;
+
+    use image::{ImageBuffer, ImageFormat, Rgb};
+
     use super::*;
-    use image::{ImageBuffer, Rgb};
 
     #[test]
     fn raw_embedded_jpeg_preview_extracts_and_decodes() {
@@ -618,6 +553,27 @@ mod decode_extra_tests {
         assert_eq!(decoded.height, 24);
         assert!(is_raw_extension(Path::new("photo.NEF")));
         assert!(is_supported_image_extension(Path::new("photo.dng")));
+    }
+
+    #[test]
+    fn a_damaged_jpeg_never_shows_pixels_left_in_the_reused_buffer() {
+        let noise = |x: u32, y: u32| Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8]);
+        let mut jpeg = Vec::new();
+        ImageBuffer::from_fn(320, 240, noise)
+            .write_to(&mut Cursor::new(&mut jpeg), ImageFormat::Jpeg)
+            .unwrap();
+        for len in (0..jpeg.len()).step_by(97) {
+            let decode = |buffer| {
+                decode_image_bytes_reusing(Path::new("a.jpg"), &jpeg[..len], None, buffer)
+                    .map(|img| img.rgb)
+                    .map_err(|e| e.to_string())
+            };
+            assert_eq!(
+                decode(vec![0xAB; 1 << 20]),
+                decode(Vec::new()),
+                "{len} bytes"
+            );
+        }
     }
 
     #[test]

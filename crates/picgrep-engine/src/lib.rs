@@ -2,15 +2,17 @@
 
 pub mod advisor;
 pub mod contact_sheet;
+mod discover;
 pub mod error;
 pub mod planner;
+mod similar;
+mod source;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::thread;
 use std::time::Instant;
 
 pub use advisor::{
@@ -18,22 +20,18 @@ pub use advisor::{
     QueryPlanReport, VlmRequirement,
 };
 pub use contact_sheet::{generate_contact_sheet, ContactSheetOptions};
-use crossbeam_channel::bounded;
+use discover::Chunks;
 pub use error::EngineError;
-use ignore::overrides::OverrideBuilder;
-use ignore::WalkBuilder;
-use picgrep_cache::{CacheKey, CacheStore};
+use picgrep_cache::{CacheKey, CacheStore, FileStamp, KnownFile};
 use picgrep_core::{InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths};
 use picgrep_dsl::{
     compile_query, evaluate_partial, EvalContext, EvalTraceNode, MatchedBox, ResolvedQuery, TriBool,
 };
-use picgrep_runners::{
-    build_runner, compute_visual_embedding, cosine_similarity, decode_image_bytes_with_limit,
-    is_raw_extension, is_supported_image_extension, DecodedImage, Runner,
-};
+use picgrep_runners::{build_runner, cosine_similarity, Runner};
 pub use planner::{ExecutionPlan, PlanStage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use source::{PixelPool, SourceImage};
 
 /// Standard Unix `grep`-compatible exit codes for `picgrep`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,60 +78,6 @@ impl Default for SearchOptions {
             open_vocab_rank_mode: false,
         }
     }
-}
-
-/// Default noisy system, dependency, and photo-library cache directories skipped during recursive scans.
-const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
-    ".git",
-    "node_modules",
-    "bower_components",
-    "site-packages",
-    "dist-packages",
-    "__pycache__",
-    "$RECYCLE.BIN",
-    "System Volume Information",
-    "@eaDir",
-    "#recycle",
-    "#snapshot",
-    "@Recycle",
-    "@Recently-Snapshot",
-];
-
-fn is_default_excluded_dir(name: &str) -> bool {
-    if DEFAULT_EXCLUDED_DIRS
-        .iter()
-        .any(|d| d.eq_ignore_ascii_case(name))
-    {
-        return true;
-    }
-    let lower = name.to_ascii_lowercase();
-    lower.ends_with(".lrdata")
-        || lower.ends_with(".lrlibrary")
-        || lower.ends_with(".photoslibrary")
-        || lower.starts_with("appdata_")
-}
-
-/// Skips a camera RAW file when a sibling JPEG with the exact same stem exists in the same folder
-/// (prevents double-counting RAW+JPEG camera pairs unless `.jpg` files are excluded).
-fn has_sibling_jpeg(path: &Path, skip_jpg: bool) -> bool {
-    if skip_jpg || !is_raw_extension(path) {
-        return false;
-    }
-    let Some(stem) = path.file_stem() else {
-        return false;
-    };
-    let Some(parent) = path.parent() else {
-        return false;
-    };
-    for ext in ["jpg", "jpeg", "JPG", "JPEG"] {
-        let mut candidate = stem.to_os_string();
-        candidate.push(".");
-        candidate.push(ext);
-        if parent.join(candidate).is_file() {
-            return true;
-        }
-    }
-    false
 }
 
 /// Input targets for a query run: filesystem paths or piped stdin paths.
@@ -326,82 +270,9 @@ impl SearchEngine {
             lower_open_vocab_thresholds(&mut resolved.expr);
         }
 
-        // Bounded discovery channel keeps memory constant even over 100k+ image trees.
-        let (tx, rx) = bounded::<PathBuf>(512);
-        let recursive = opts.recursive;
-        let exclude_patterns = opts.exclude_patterns.clone();
+        let (rx, walker_handle) = discover::spawn(input, opts);
 
-        let walker_handle = thread::spawn(move || match input {
-            SearchInput::StdinPaths(paths) => {
-                for p in paths {
-                    if tx.send(p).is_err() {
-                        break;
-                    }
-                }
-            }
-            SearchInput::Paths(roots) => {
-                let targets = if roots.is_empty() {
-                    vec![PathBuf::from(".")]
-                } else {
-                    roots
-                };
-                let skip_jpg = exclude_patterns
-                    .iter()
-                    .any(|p| p.to_ascii_lowercase().contains("*.jpg"));
-                let reinclude_hidden = exclude_patterns.iter().any(|p| p.starts_with('!'));
-                for root in targets {
-                    if root.is_file() {
-                        if tx.send(root).is_err() {
-                            return;
-                        }
-                        continue;
-                    }
-                    let mut wb = WalkBuilder::new(&root);
-                    wb.standard_filters(false)
-                        .hidden(false)
-                        .sort_by_file_name(|a, b| a.cmp(b));
-                    if !recursive {
-                        wb.max_depth(Some(1));
-                    }
-                    if !exclude_patterns.is_empty() {
-                        let mut ob = OverrideBuilder::new(&root);
-                        for pat in &exclude_patterns {
-                            if let Some(stripped) = pat.strip_prefix('!') {
-                                let _ = ob.add(stripped);
-                            } else {
-                                let _ = ob.add(&format!("!{pat}"));
-                            }
-                        }
-                        if let Ok(ov) = ob.build() {
-                            wb.overrides(ov);
-                        }
-                    }
-                    if !reinclude_hidden {
-                        wb.filter_entry(|e| {
-                            if e.depth() == 0 {
-                                return true;
-                            }
-                            if e.file_type().is_some_and(|ft| ft.is_dir()) {
-                                let name = e.file_name().to_string_lossy();
-                                return !is_default_excluded_dir(&name);
-                            }
-                            true
-                        });
-                    }
-                    for entry in wb.build().flatten() {
-                        let path = entry.path();
-                        if path.is_file()
-                            && is_supported_image_extension(path)
-                            && !has_sibling_jpeg(path, skip_jpg)
-                            && tx.send(path.to_path_buf()).is_err()
-                        {
-                            return;
-                        }
-                    }
-                }
-            }
-        });
-
+        let pool = PixelPool::default();
         let total_scanned = AtomicU64::new(0);
         let corrupt_skipped = AtomicU64::new(0);
         let short_circuited = AtomicU64::new(0);
@@ -409,31 +280,33 @@ impl SearchEngine {
         let cache_misses = AtomicU64::new(0);
         let mut total_matched = 0u64;
         let mut explains = Vec::new();
-        let chunk_size = opts.chunk_size.max(1);
+        let mut chunks = Chunks::new(rx, opts);
         let mut limit_reached = false;
 
-        loop {
-            if limit_reached {
+        while !limit_reached {
+            let Some(batch_paths) = chunks.next() else {
                 break;
-            }
-            let mut batch_paths = Vec::with_capacity(chunk_size);
-            while batch_paths.len() < chunk_size {
-                match rx.recv() {
-                    Ok(p) => batch_paths.push(p),
-                    Err(_) => break,
+            };
+            let files = self.look_up(batch_paths, opts.no_cache, |blake3_hash| {
+                let mut keys: Vec<_> = plan
+                    .stages
+                    .iter()
+                    .map(|s| cache_key(s, blake3_hash))
+                    .collect();
+                if opts.similarity_ref.is_some() {
+                    keys.push(similar::cache_key(blake3_hash, opts.max_megapixels));
                 }
-            }
-            if batch_paths.is_empty() {
-                break;
-            }
+                keys
+            })?;
 
-            // Evaluate chunk in parallel with Rayon; results remain in deterministic `batch_paths` order!
-            let outcomes: Vec<Result<Option<ImageOutcome>, EngineError>> = batch_paths
-                .par_iter()
-                .map(|path| {
+            // Evaluate chunk in parallel with Rayon; results remain in deterministic path order!
+            let outcomes: Vec<Result<Option<ImageOutcome>, EngineError>> = files
+                .into_par_iter()
+                .map(|file| {
                     total_scanned.fetch_add(1, Ordering::Relaxed);
                     self.process_single_image(
-                        path,
+                        file,
+                        &pool,
                         &resolved,
                         &plan,
                         opts,
@@ -444,6 +317,10 @@ impl SearchEngine {
                     )
                 })
                 .collect();
+
+            let seen = outcomes.iter().flatten().flatten();
+            let new_stamps: Vec<_> = seen.filter_map(|o| o.new_stamp.clone()).collect();
+            self.cache.flush(&new_stamps)?;
 
             for item in outcomes {
                 let Some(outcome) = item? else {
@@ -465,7 +342,7 @@ impl SearchEngine {
             }
         }
 
-        drop(rx);
+        drop(chunks);
         let _ = walker_handle.join();
 
         Ok(RunSummary {
@@ -481,165 +358,33 @@ impl SearchEngine {
         })
     }
 
-    /// Standalone visual similarity search (`--similar <image>` without a DSL filter):
-    /// walks `input`, decodes images with the megapixel guard, scores every valid image against
-    /// `ref_embedding` via cosine similarity, and returns all scored `MatchRecord`s sorted descending.
-    pub fn execute_similarity_only(
+    /// Fetches everything already cached for a chunk of files, without reading the files.
+    /// `keys` lists the entries wanted for a content hash.
+    fn look_up(
         &self,
-        ref_embedding: &[f32],
-        input: SearchInput,
-        opts: &SearchOptions,
-    ) -> Result<(Vec<MatchRecord>, u64, u64), EngineError> {
-        let (tx, rx) = bounded::<PathBuf>(512);
-        let recursive = opts.recursive;
-        let exclude_patterns = opts.exclude_patterns.clone();
-
-        let walker_handle = thread::spawn(move || match input {
-            SearchInput::StdinPaths(paths) => {
-                for p in paths {
-                    if tx.send(p).is_err() {
-                        break;
-                    }
-                }
-            }
-            SearchInput::Paths(roots) => {
-                let targets = if roots.is_empty() {
-                    vec![PathBuf::from(".")]
-                } else {
-                    roots
-                };
-                let skip_jpg = exclude_patterns
-                    .iter()
-                    .any(|p| p.to_ascii_lowercase().contains("*.jpg"));
-                let reinclude_hidden = exclude_patterns.iter().any(|p| p.starts_with('!'));
-                for root in targets {
-                    if root.is_file() {
-                        if tx.send(root).is_err() {
-                            return;
-                        }
-                        continue;
-                    }
-                    let mut wb = WalkBuilder::new(&root);
-                    wb.standard_filters(false)
-                        .hidden(false)
-                        .sort_by_file_name(|a, b| a.cmp(b));
-                    if !recursive {
-                        wb.max_depth(Some(1));
-                    }
-                    if !exclude_patterns.is_empty() {
-                        let mut ob = OverrideBuilder::new(&root);
-                        for pat in &exclude_patterns {
-                            if let Some(stripped) = pat.strip_prefix('!') {
-                                let _ = ob.add(stripped);
-                            } else {
-                                let _ = ob.add(&format!("!{pat}"));
-                            }
-                        }
-                        if let Ok(ov) = ob.build() {
-                            wb.overrides(ov);
-                        }
-                    }
-                    if !reinclude_hidden {
-                        wb.filter_entry(|e| {
-                            if e.depth() == 0 {
-                                return true;
-                            }
-                            if e.file_type().is_some_and(|ft| ft.is_dir()) {
-                                let name = e.file_name().to_string_lossy();
-                                return !is_default_excluded_dir(&name);
-                            }
-                            true
-                        });
-                    }
-                    for entry in wb.build().flatten() {
-                        let path = entry.path();
-                        if path.is_file()
-                            && is_supported_image_extension(path)
-                            && !has_sibling_jpeg(path, skip_jpg)
-                            && tx.send(path.to_path_buf()).is_err()
-                        {
-                            return;
-                        }
-                    }
-                }
-            }
-        });
-
-        let total_scanned = AtomicU64::new(0);
-        let corrupt_skipped = AtomicU64::new(0);
-        let mut records: Vec<MatchRecord> = Vec::new();
-        let chunk_size = opts.chunk_size.max(1);
-
-        loop {
-            let mut batch_paths = Vec::with_capacity(chunk_size);
-            while batch_paths.len() < chunk_size {
-                match rx.recv() {
-                    Ok(p) => batch_paths.push(p),
-                    Err(_) => break,
-                }
-            }
-            if batch_paths.is_empty() {
-                break;
-            }
-            let scored: Vec<Option<MatchRecord>> = batch_paths
-                .par_iter()
-                .map(|path| {
-                    total_scanned.fetch_add(1, Ordering::Relaxed);
-                    let bytes = match fs::read(path) {
-                        Ok(b) => b,
-                        Err(err) => {
-                            eprintln!(
-                                "warning: skipping unreadable file `{}`: {err}",
-                                path.display()
-                            );
-                            corrupt_skipped.fetch_add(1, Ordering::Relaxed);
-                            return None;
-                        }
-                    };
-                    let blake3_hash = blake3::hash(&bytes).to_hex().to_string();
-                    let img = match decode_image_bytes_with_limit(path, &bytes, opts.max_megapixels)
-                    {
-                        Ok(i) => i,
-                        Err(err) => {
-                            eprintln!("warning: skipping image `{}`: {err}", path.display());
-                            corrupt_skipped.fetch_add(1, Ordering::Relaxed);
-                            return None;
-                        }
-                    };
-                    let emb = compute_visual_embedding(&img);
-                    let score = cosine_similarity(ref_embedding, &emb);
-                    Some(MatchRecord {
-                        path: path.to_path_buf(),
-                        blake3: blake3_hash,
-                        similarity_score: Some(score),
-                        matched_boxes: Vec::new(),
-                        outputs: BTreeMap::new(),
-                    })
-                })
-                .collect();
-            records.extend(scored.into_iter().flatten());
-        }
-
-        drop(rx);
-        let _ = walker_handle.join();
-
-        records.sort_by(|a, b| {
-            let sb = b.similarity_score.unwrap_or(f32::NEG_INFINITY);
-            let sa = a.similarity_score.unwrap_or(f32::NEG_INFINITY);
-            sb.total_cmp(&sa).then_with(|| a.path.cmp(&b.path))
-        });
-
-        Ok((
-            records,
-            total_scanned.load(Ordering::Relaxed),
-            corrupt_skipped.load(Ordering::Relaxed),
-        ))
+        paths: Vec<PathBuf>,
+        no_cache: bool,
+        keys: impl Fn(&str) -> Vec<CacheKey>,
+    ) -> Result<Vec<FileToSearch>, EngineError> {
+        let stamps: Vec<Option<FileStamp>> = if no_cache {
+            vec![None; paths.len()]
+        } else {
+            // Taken before reading, so a write during the read leaves a stamp that no longer matches.
+            let stamp = |path: &PathBuf| FileStamp::from_metadata(&fs::metadata(path).ok()?);
+            paths.par_iter().map(stamp).collect()
+        };
+        let known = self.cache.known_files(&stamps, keys)?;
+        let files = paths.into_iter().zip(stamps).zip(known);
+        Ok(files
+            .map(|((path, stamp), known)| FileToSearch { path, stamp, known })
+            .collect())
     }
 
     #[allow(clippy::too_many_arguments)]
     fn process_single_image(
         &self,
-        path: &Path,
+        file: FileToSearch,
+        pool: &PixelPool,
         resolved: &ResolvedQuery,
         plan: &ExecutionPlan,
         opts: &SearchOptions,
@@ -648,21 +393,25 @@ impl SearchEngine {
         cache_hits: &AtomicU64,
         cache_misses: &AtomicU64,
     ) -> Result<Option<ImageOutcome>, EngineError> {
-        let bytes = match fs::read(path) {
-            Ok(b) => b,
-            Err(err) => {
-                eprintln!(
-                    "warning: skipping unreadable file `{}`: {err}",
-                    path.display()
-                );
-                corrupt_skipped.fetch_add(1, Ordering::Relaxed);
-                return Ok(None);
-            }
+        let path = file.path.as_path();
+        let (known_hash, fetched) = match file.known {
+            Some(known) => (Some(known.blake3_hash), known.payloads),
+            None => (None, Vec::new()),
         };
-        let blake3_hash = blake3::hash(&bytes).to_hex().to_string();
+        let mut source =
+            match SourceImage::open(pool, path, known_hash, file.stamp, opts.max_megapixels) {
+                Ok(source) => source,
+                Err(err) => {
+                    eprintln!(
+                        "warning: skipping unreadable file `{}`: {err}",
+                        path.display()
+                    );
+                    corrupt_skipped.fetch_add(1, Ordering::Relaxed);
+                    return Ok(None);
+                }
+            };
 
         let mut ctx = EvalContext::new();
-        let mut decoded_cache: Option<DecodedImage> = None;
         let mut stages_executed = Vec::new();
         let mut stages_cached = Vec::new();
         let mut did_short_circuit = false;
@@ -674,20 +423,12 @@ impl SearchEngine {
             } else {
                 stage.conf_floor
             };
-            let cache_floor = if is_open_vocab_stage {
-                0.0
-            } else {
-                stage.conf_floor
-            };
-            let cache_key = CacheKey::new(
-                &blake3_hash,
-                &stage.package_id,
-                &stage.package_version,
-                cache_floor,
-            );
+            let cache_key = cache_key(stage, source.blake3());
 
             let cached = if opts.no_cache {
                 None
+            } else if let Some(payload) = fetched.get(stage_idx).and_then(Option::as_ref) {
+                Some(self.cache.open_payload(payload)?)
             } else {
                 self.cache.get(&cache_key)?
             };
@@ -710,17 +451,14 @@ impl SearchEngine {
                 hit
             } else {
                 cache_misses.fetch_add(1, Ordering::Relaxed);
-                if decoded_cache.is_none() {
-                    match decode_image_bytes_with_limit(path, &bytes, opts.max_megapixels) {
-                        Ok(img) => decoded_cache = Some(img),
-                        Err(err) => {
-                            eprintln!("warning: skipping image `{}`: {err}", path.display());
-                            corrupt_skipped.fetch_add(1, Ordering::Relaxed);
-                            return Ok(None);
-                        }
+                let img = match source.decoded() {
+                    Ok(img) => img,
+                    Err(err) => {
+                        eprintln!("warning: skipping image `{}`: {err}", path.display());
+                        corrupt_skipped.fetch_add(1, Ordering::Relaxed);
+                        return Ok(None);
                     }
-                }
-                let img = decoded_cache.as_ref().unwrap();
+                };
                 let runner = self.runners.get(&stage.package_id).ok_or_else(|| {
                     picgrep_runners::RunnerError::UnsupportedRunner(stage.package_id.clone())
                 })?;
@@ -731,14 +469,6 @@ impl SearchEngine {
                     effective_conf_floor,
                     &stage.open_vocab_prompts,
                 )?;
-                if !opts.no_cache {
-                    let _ = self.cache.record_timing(
-                        &stage.package_id,
-                        &stage.package_version,
-                        &self.provider,
-                        per_image_ms,
-                    );
-                }
                 let out = batch_out.pop().unwrap_or_default();
 
                 // If this stage is an enricher targeting detector boxes (e.g. `red mug`), enrich those boxes!
@@ -756,7 +486,8 @@ impl SearchEngine {
 
                 stages_executed.push(stage.package_id.clone());
                 if !opts.no_cache {
-                    self.cache.put(&cache_key, &out)?;
+                    self.cache
+                        .put_soon(cache_key, &out, Some((&self.provider, per_image_ms)))?;
                 }
                 out
             };
@@ -772,14 +503,7 @@ impl SearchEngine {
                             .is_some_and(|o| o.detections.iter().any(|d| d.attrs.is_empty()))
                     });
                     if needs_enrich {
-                        if decoded_cache.is_none() {
-                            if let Ok(img) =
-                                decode_image_bytes_with_limit(path, &bytes, opts.max_megapixels)
-                            {
-                                decoded_cache = Some(img);
-                            }
-                        }
-                        if let Some(img) = decoded_cache.as_ref() {
+                        if let Ok(img) = source.decoded() {
                             for target_pkg in &stage.enrich_targets {
                                 if let Some(target_out) = ctx.outputs.get_mut(target_pkg) {
                                     let _ = runner.enrich_detections(
@@ -815,17 +539,10 @@ impl SearchEngine {
 
         let matched_record = if final_matched {
             let similarity_score = if let Some(ref_emb) = opts.similarity_ref.as_deref() {
-                if decoded_cache.is_none() {
-                    if let Ok(img) =
-                        decode_image_bytes_with_limit(path, &bytes, opts.max_megapixels)
-                    {
-                        decoded_cache = Some(img);
-                    }
-                }
-                decoded_cache.as_ref().map(|img| {
-                    let emb = compute_visual_embedding(img);
-                    cosine_similarity(ref_emb, &emb)
-                })
+                let fetched = fetched.get(plan.stages.len()).and_then(Option::as_ref);
+                self.visual_embedding(&mut source, fetched, opts)
+                    .ok()
+                    .map(|emb| cosine_similarity(ref_emb, &emb))
             } else if opts.open_vocab_rank_mode {
                 ctx.outputs
                     .values()
@@ -837,7 +554,7 @@ impl SearchEngine {
             };
             Some(MatchRecord {
                 path: path.to_path_buf(),
-                blake3: blake3_hash,
+                blake3: source.blake3().to_string(),
                 similarity_score,
                 matched_boxes: eval.matched_boxes,
                 outputs: ctx.outputs,
@@ -848,6 +565,7 @@ impl SearchEngine {
 
         Ok(Some(ImageOutcome {
             matched_record,
+            new_stamp: source.new_stamp(),
             explain: ImageExplain {
                 path: path.to_path_buf(),
                 matched: final_matched,
@@ -860,9 +578,35 @@ impl SearchEngine {
     }
 }
 
+/// An image to search, with what the cache already knows about it.
+struct FileToSearch {
+    path: PathBuf,
+    stamp: Option<FileStamp>,
+    known: Option<KnownFile>,
+}
+
+/// The stamp and content hash of a file that had to be read.
+type NewStamp = (FileStamp, String);
+
 struct ImageOutcome {
     matched_record: Option<MatchRecord>,
+    new_stamp: Option<NewStamp>,
     explain: ImageExplain,
+}
+
+/// Open-vocab results are cached for every confidence, because each query scores them again.
+fn cache_key(stage: &PlanStage, blake3_hash: &str) -> CacheKey {
+    let floor = if stage.open_vocab_prompts.is_empty() {
+        stage.conf_floor
+    } else {
+        0.0
+    };
+    CacheKey::new(
+        blake3_hash,
+        &stage.package_id,
+        &stage.package_version,
+        floor,
+    )
 }
 
 fn lower_open_vocab_thresholds(expr: &mut picgrep_dsl::ResolvedExpr) {
@@ -891,11 +635,12 @@ fn lower_open_vocab_thresholds(expr: &mut picgrep_dsl::ResolvedExpr) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::atomic::AtomicUsize;
 
     use image::{ImageBuffer, Rgb};
     use picgrep_core::{BoundingBox, CostTier, Detection, Role};
-    use picgrep_runners::{ColorRunner, QualityRunner, RunnerError};
+    use picgrep_runners::{ColorRunner, DecodedImage, QualityRunner, RunnerError};
 
     use super::*;
 

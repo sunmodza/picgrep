@@ -499,16 +499,15 @@ fn run_similar_or_hybrid(cli: &Cli, paths: PicgrepPaths) -> ExitCode {
         ..Default::default()
     };
 
-    let cache = Arc::new(CacheStore::open_in_memory().expect("in-memory cache"));
-    let engine = SearchEngine::with_runners(Vec::new(), std::collections::BTreeMap::new(), cache);
-    let (mut records, _scanned, _corrupt) =
-        match engine.execute_similarity_only(&ref_embedding, input, &opts) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("picgrep: {e}");
-                return ExitCode::Error;
-            }
-        };
+    let ranked = SearchEngine::for_similarity(&paths, opts.no_cache)
+        .and_then(|engine| engine.execute_similarity_only(&ref_embedding, input, &opts));
+    let (mut records, _scanned, _corrupt) = match ranked {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("picgrep: {e}");
+            return ExitCode::Error;
+        }
+    };
 
     let top_n = effective_cli.top.or(effective_cli.limit).unwrap_or(10);
     if records.len() > top_n {
