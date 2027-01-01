@@ -172,10 +172,12 @@ pub fn decode_image_bytes_reusing(
         // The decoders paint whatever is missing in one color and report success.
         if !bytes.ends_with(&[0xFF, 0xD9]) {
             let layout = walk_jpeg(bytes);
-            if !layout.complete && layout.scan_bytes < MIN_SCAN_BYTES {
+            if layout.cut && layout.scan_bytes < MIN_SCAN_BYTES {
                 return Err(decode_error(path, "the JPEG ends before its image data"));
             }
-            if !layout.complete {
+            // Stray bytes between the segments also stop the walk, but the decoders skip them.
+            let has_end = || bytes[layout.len..].windows(2).any(|w| w == [0xFF, 0xD9]);
+            if !layout.complete && !has_end() {
                 eprintln!(
                     "warning: image `{}` is truncated; results may be wrong",
                     path.display()
@@ -325,7 +327,7 @@ fn decode_embedded_jpeg(
     mut buffer: Vec<u8>,
 ) -> Option<Result<DecodedImage, RunnerError>> {
     // Many cameras write the orientation only into the container.
-    let container_orientation = Orientation::from_exif_chunk(bytes);
+    let container_orientation = container_orientation(bytes);
     let mut error: Option<RunnerError> = None;
     for jpeg in embedded_jpegs(bytes) {
         let buffer = mem::take(&mut buffer);
@@ -338,6 +340,24 @@ fn decode_embedded_jpeg(
         }
     }
     error.map(Err)
+}
+
+/// The orientation in the header of a Camera RAW file. Most of them are TIFF files.
+fn container_orientation(bytes: &[u8]) -> Option<Orientation> {
+    // The first directory of the formats below is near the start.
+    let header = &bytes[..bytes.len().min(1 << 16)];
+    // Canon CR3 is an ISO media file with a TIFF block in its `CMT1` box.
+    if header.get(4..12) == Some(b"ftypcrx ") {
+        let at = header.windows(6).position(|w| w == b"CMT1II")?;
+        return Orientation::from_exif_chunk(&header[at + 4..]);
+    }
+    let standard: &[u8] = match header.get(..4)? {
+        // Olympus and Panasonic write their own number into an otherwise normal TIFF header.
+        b"IIRO" | b"IIRS" | b"IIU\0" => b"II*\0",
+        b"MMOR" => b"MM\0*",
+        _ => return Orientation::from_exif_chunk(bytes),
+    };
+    Orientation::from_exif_chunk(&[standard, &header[4..]].concat())
 }
 
 /// The complete JPEG previews inside `bytes`, those with the most pixels first.
@@ -374,6 +394,8 @@ struct JpegLayout {
     len: usize,
     /// Whether the end marker was reached.
     complete: bool,
+    /// Whether the bytes ran out before the end marker.
+    cut: bool,
     /// Width times height, or 0 when the coding is not one that previews use. The sensor data of
     /// some RAW formats is a lossless JPEG, which no normal decoder reads.
     pixels: u64,
@@ -389,13 +411,14 @@ fn walk_jpeg(bytes: &[u8]) -> JpegLayout {
     loop {
         jpeg.len = pos.min(bytes.len());
         // Any number of 0xFF bytes may stand before the marker itself.
-        if bytes.get(pos) != Some(&0xFF) {
+        if bytes.get(pos).is_some_and(|&byte| byte != 0xFF) {
             return jpeg;
         }
         while bytes.get(pos) == Some(&0xFF) {
             pos += 1;
         }
         let Some(&marker) = bytes.get(pos) else {
+            jpeg.cut = true;
             return jpeg;
         };
         pos += 1;
@@ -410,6 +433,7 @@ fn walk_jpeg(bytes: &[u8]) -> JpegLayout {
             _ => {}
         }
         let Some(&[high, low]) = bytes.get(pos..pos + 2) else {
+            jpeg.cut = true;
             return jpeg;
         };
         let size = usize::from(u16::from_be_bytes([high, low]));
@@ -728,11 +752,12 @@ pub(crate) fn crop_pixels(img: &DecodedImage, [x1, y1, x2, y2]: [u32; 4]) -> Dec
 /// Splits an image that is much longer than wide (or wider than high) into tiles along its long
 /// side, as `[x1, y1, x2, y2]` pixel boxes. Each is `max(short side, tile)` long and shares at least
 /// 1/8 of that with the next one. Full-page captures keep their detail this way, where shrinking
-/// the whole image would lose it. `None` for ordinary images, 16:9 included.
+/// the whole image would lose it. `None` for ordinary images, 16:9 included, and for images that
+/// are hardly longer than a tile, because shrinking them costs next to nothing.
 pub(crate) fn long_image_tiles(width: u32, height: u32, tile: u32) -> Option<Vec<[u32; 4]>> {
     let (long, short) = (width.max(height), width.min(height));
     let tile = tile.max(short);
-    if f64::from(long) <= 1.8 * f64::from(short) || long <= tile {
+    if f64::from(long) <= 1.8 * f64::from(short) || u64::from(long) * 4 <= u64::from(tile) * 5 {
         return None;
     }
     let overlap = tile / 8;
@@ -895,6 +920,18 @@ mod decode_extra_tests {
             [RED, GREEN, BLUE]
         );
         assert_eq!(decode(vec![0xAA; 32], &jpeg), [RED, GREEN, BLUE]);
+        // Olympus ORF and Panasonic RW2 headers.
+        for magic in [b"IIRO", b"IIRS", b"IIU\0"] {
+            let container = [&magic[..], &exif(6)[4..]].concat();
+            assert_eq!(decode(container, &jpeg), [BLUE, RED, WHITE], "{magic:?}");
+        }
+        let mut big_endian = b"MMOR\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06".to_vec();
+        big_endian.extend([0; 6]);
+        assert_eq!(decode(big_endian, &jpeg), [BLUE, RED, WHITE]);
+        // Canon CR3.
+        let boxes = b"\0\0\0\x18ftypcrx \0\0\0\x01crx isom\0\0\0\x22CMT1";
+        let cr3 = [&boxes[..], &exif(6)].concat();
+        assert_eq!(decode(cr3, &jpeg), [BLUE, RED, WHITE]);
     }
 
     #[test]
@@ -1056,6 +1093,26 @@ mod decode_extra_tests {
     }
 
     #[test]
+    fn a_complete_jpeg_with_stray_bytes_is_not_taken_for_a_cut_one() {
+        let jpeg = encoded(quadrants(), ImageFormat::Jpeg);
+        let second_segment = 4 + usize::from(u16::from_be_bytes([jpeg[4], jpeg[5]]));
+        let stray = [
+            &jpeg[..second_segment],
+            b"\0\0",
+            &jpeg[second_segment..],
+            b"TRAILER",
+        ]
+        .concat();
+        let layout = walk_jpeg(&stray);
+        assert!(!layout.complete && !layout.cut);
+        let img = decode_image_bytes(Path::new("a.jpg"), &stray).unwrap();
+        assert_eq!((img.width, img.height), (48, 32));
+        assert_eq!(corners(&img), [RED, GREEN, BLUE]);
+        // Every cut before the stray bytes is seen as one.
+        assert!((2..second_segment).all(|len| walk_jpeg(&stray[..len]).cut));
+    }
+
+    #[test]
     fn a_jpeg_named_heic_is_decoded_and_a_short_file_is_an_error() {
         let jpeg = encoded(quadrants(), ImageFormat::Jpeg);
         let img = decode_image_bytes(Path::new("a.heic"), &jpeg).unwrap();
@@ -1145,7 +1202,9 @@ mod decode_extra_tests {
 
     #[test]
     fn only_long_images_are_split_into_tiles() {
-        for (w, h) in [(4032, 3024), (1920, 1080), (1080, 1920), (300, 900), (0, 0)] {
+        let ordinary = [(4032, 3024), (1920, 1080), (1080, 1920), (300, 900), (0, 0)];
+        let hardly_longer = [(1000, 540), (1024, 512), (512, 1024), (1200, 60)];
+        for (w, h) in ordinary.into_iter().chain(hardly_longer) {
             assert_eq!(long_image_tiles(w, h, 960), None, "{w}x{h}");
         }
         assert_eq!(

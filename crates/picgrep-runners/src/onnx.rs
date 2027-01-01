@@ -1058,6 +1058,18 @@ impl OnnxOcrRunner {
             let mask = Self::detect_text(det_session, img, preprocess)?;
             return Ok(mask.map_or_else(whole_image, TextMask::into_boxes));
         };
+        // Phone screenshots are this long too, but their letters are large. Shrunk, they are read
+        // as well as in tiles, and faster.
+        if whole_image_may_do(img.width, img.height) {
+            let Some(mask) = Self::detect_text(det_session, img, preprocess)? else {
+                return Ok(whole_image());
+            };
+            let mask_height = mask.height as f32;
+            let boxes = mask.into_boxes();
+            if lines_are_tall(&boxes, mask_height) && boxes_hold_the_detail(img, &boxes) {
+                return Ok(boxes);
+            }
+        }
         // The marks of all tiles go into one mask, so a line that crosses a tile edge stays whole
         // and a line that two tiles see is not found twice.
         let mut stitched = StitchedMask::new(img.width, img.height);
@@ -1200,6 +1212,67 @@ impl Runner for OnnxOcrRunner {
 
 /// Longest side at which the text detector sees an image, or each tile of a very long one.
 const OCR_DET_SIDE: u32 = 960;
+/// Whether shrinking a long image to `OCR_DET_SIDE` can leave its text large enough. Beyond these
+/// limits small text can vanish without a trace, and then nothing tells that tiles are needed.
+fn whole_image_may_do(width: u32, height: u32) -> bool {
+    let (long, short) = (width.max(height), width.min(height));
+    u64::from(long) * 2 <= u64::from(short) * 5 && long <= OCR_DET_SIDE * 10 / 3
+}
+
+/// Whether nearly all text boxes are at least `MIN_LINE_HEIGHT` high in a mask of `mask_height`.
+/// A few small labels or specks do not count.
+fn lines_are_tall(boxes: &[BoundingBox], mask_height: f32) -> bool {
+    /// In mask pixels. The detector reads letters of about 12 pixels well, and their boxes are
+    /// 18 high. The next smaller boxes are 15 to 16 high, and there it starts to miss words.
+    const MIN_LINE_HEIGHT: f32 = 17.0;
+    let small = boxes
+        .iter()
+        .filter(|b| (b.y2 - b.y1) * mask_height < MIN_LINE_HEIGHT)
+        .count();
+    !boxes.is_empty() && small * 8 <= boxes.len()
+}
+
+/// Whether the boxes hold nearly all of the sharp detail of an image. Small letters that the
+/// detector missed are such detail. Icons and soft photos have little of it.
+fn boxes_hold_the_detail(img: &DecodedImage, boxes: &[BoundingBox]) -> bool {
+    const CELL: usize = 16;
+    /// Edges in a cell, and the brightness step that makes one. Gray text on white has over 100.
+    const MANY_EDGES: usize = 24;
+    const EDGE: u8 = 40;
+    let (width, height) = (img.width as usize, img.height as usize);
+    let (mut inside, mut outside) = (0usize, 0usize);
+    for top in (0..height).step_by(CELL) {
+        for left in (0..width).step_by(CELL) {
+            let (bottom, right) = ((top + CELL).min(height), (left + CELL).min(width));
+            let edges: usize = (top..bottom)
+                .map(|y| {
+                    let row = &img.rgb[(y * width + left) * 3..(y * width + right) * 3];
+                    let green = row.iter().skip(1).step_by(3);
+                    let next = green.clone().skip(1);
+                    green
+                        .zip(next)
+                        .filter(|(a, b)| a.abs_diff(**b) >= EDGE)
+                        .count()
+                })
+                .sum();
+            if edges < MANY_EDGES {
+                continue;
+            }
+            let x = (left + right) as f32 / (2 * width) as f32;
+            let y = (top + bottom) as f32 / (2 * height) as f32;
+            if boxes
+                .iter()
+                .any(|b| b.x1 <= x && x <= b.x2 && b.y1 <= y && y <= b.y2)
+            {
+                inside += 1;
+            } else {
+                outside += 1;
+            }
+        }
+    }
+    outside * 10 <= inside
+}
+
 /// Input height of the PP-OCRv4 recognizer.
 const OCR_REC_HEIGHT: u32 = 48;
 /// Widest recognizer input. Longer lines are read in pieces.
@@ -2561,6 +2634,68 @@ mod tests {
         let boxes = stitch(6000, 60, &strip).into_boxes();
         assert_eq!(boxes.len(), 1);
         assert_eq!(boxes, strip.into_boxes());
+    }
+
+    #[test]
+    fn a_long_image_is_read_in_tiles_unless_its_text_is_large() {
+        for (w, h) in [
+            (1080, 2400),
+            (1290, 2796),
+            (1440, 3200),
+            (2400, 1080),
+            (1280, 2400),
+        ] {
+            assert!(whole_image_may_do(w, h), "{w}x{h}");
+        }
+        for (w, h) in [
+            (1280, 4800),
+            (1280, 7390),
+            (2560, 4800),
+            (1900, 60),
+            (400, 1600),
+        ] {
+            assert!(!whole_image_may_do(w, h), "{w}x{h}");
+        }
+
+        // Marks of text lines with these heights, as the detector gives them for a phone screen.
+        let tall = |heights: &[usize]| {
+            let mut mask = TextMask::empty(432, 960);
+            for (i, &height) in heights.iter().enumerate() {
+                for y in 30 + i * 40..30 + i * 40 + height {
+                    mask.marked[y * 432 + 40..y * 432 + 300].fill(true);
+                }
+            }
+            let boxes = mask.into_boxes();
+            assert_eq!(boxes.len(), heights.len());
+            lines_are_tall(&boxes, 960.0)
+        };
+        assert!(tall(&[7; 20]));
+        assert!(!tall(&[6; 20]));
+        // One small label among many lines does not matter, small text below a headline does.
+        assert!(tall(&[7, 7, 9, 12, 7, 8, 7, 7, 4]));
+        assert!(!tall(&[20, 20, 20, 5, 5]));
+        // Without any text in sight only the tiles can tell.
+        assert!(!tall(&[]));
+
+        // A headline that was found, and below it small letters that were not.
+        let page = |letters: std::ops::Range<u32>| DecodedImage {
+            path: PathBuf::new(),
+            width: 320,
+            height: 640,
+            rgb: (0..640)
+                .flat_map(|y| (0..320).map(move |x| (x, y)))
+                .flat_map(|(x, y)| {
+                    [if letters.contains(&y) && x % 4 < 2 {
+                        90u8
+                    } else {
+                        250
+                    }; 3]
+                })
+                .collect(),
+        };
+        let headline = [BoundingBox::new(0.0, 0.0, 1.0, 0.2)];
+        assert!(boxes_hold_the_detail(&page(16..112), &headline));
+        assert!(!boxes_hold_the_detail(&page(16..240), &headline));
     }
 
     #[test]
