@@ -437,7 +437,7 @@ impl<'a> Parser<'a> {
                         colon.span,
                         "missing OCR pattern",
                     )
-                    .with_help("use `text:\"Error 500\"` for substring match or `text:/INV-\\d+/` for regex"),
+                    .with_help("use `text:\"Error 500\"` for substring match or `text:/INV-\\d+/` for regex; if your shell removed the quotes, write `text:/Error 500/`"),
                 ));
             }
         };
