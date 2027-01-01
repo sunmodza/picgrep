@@ -252,6 +252,10 @@ impl ColorRunner {
     }
 }
 
+/// Share of an object that must have a color before the object counts as `red`. Another clause of the query can lower
+/// the floor of the whole stage (`red~0.01`), which must not give every object more colors.
+const MIN_OBJECT_COLOR_SHARE: f32 = 0.15;
+
 impl Runner for ColorRunner {
     fn package_id(&self) -> &str {
         &self.package_id
@@ -280,7 +284,7 @@ impl Runner for ColorRunner {
     ) -> Result<(), RunnerError> {
         for det in detections.iter_mut() {
             let crop = crop_rgb(img, det.bbox);
-            let color_tags = self.classify_colors(&crop, conf_floor);
+            let color_tags = self.classify_colors(&crop, conf_floor.max(MIN_OBJECT_COLOR_SHARE));
             for tag in color_tags {
                 if !det.attrs.contains(&tag.tag) {
                     det.attrs.push(tag.tag);
@@ -376,6 +380,33 @@ mod tests {
         let mut tags = ColorRunner::new("core/color").classify_colors(&img, 0.5);
         assert_eq!(tags.len(), 1, "{rgb:?} should get exactly one name");
         tags.remove(0).tag
+    }
+
+    #[test]
+    fn a_low_threshold_elsewhere_gives_an_object_no_more_colors() {
+        let mut rgb = [220, 20, 20].repeat(95);
+        rgb.extend([30, 80, 220].repeat(5));
+        let img = DecodedImage {
+            path: PathBuf::from("mostly_red.png"),
+            width: 10,
+            height: 10,
+            rgb,
+        };
+        let colors = |conf_floor| {
+            let mut found = [Detection {
+                label: "cup".into(),
+                bbox: picgrep_core::BoundingBox::new(0.0, 0.0, 1.0, 1.0),
+                conf: 0.9,
+                attrs: vec![],
+            }];
+            let runner = ColorRunner::new("core/color");
+            runner
+                .enrich_detections(&img, &mut found, conf_floor)
+                .unwrap();
+            found[0].attrs.clone()
+        };
+        assert_eq!(colors(0.01), ["red"]);
+        assert_eq!(colors(0.01), colors(0.15));
     }
 
     #[test]

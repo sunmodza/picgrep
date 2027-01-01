@@ -636,6 +636,8 @@ pub fn letterbox_rgb_with_options(
     pad_value: u8,
     align: LetterboxAlign,
 ) -> Result<(Vec<u8>, LetterboxInfo), RunnerError> {
+    // A manifest with an input side of 0 would otherwise panic below.
+    let (target_w, target_h) = (target_w.max(1), target_h.max(1));
     let scale_w = target_w as f32 / img.width.max(1) as f32;
     let scale_h = target_h as f32 / img.height.max(1) as f32;
     let scale = scale_w.min(scale_h);
@@ -1226,20 +1228,40 @@ mod decode_extra_tests {
     }
 
     #[test]
+    fn letterboxing_to_a_side_of_zero_does_not_panic() {
+        let img = DecodedImage {
+            path: PathBuf::from("a.png"),
+            width: 4,
+            height: 2,
+            rgb: vec![9; 24],
+        };
+        for (width, height) in [(0, 8), (8, 0), (0, 0)] {
+            let (pixels, info) = letterbox_rgb(&img, width, height).unwrap();
+            assert_eq!(
+                pixels.len() as u32,
+                info.target_w * info.target_h * 3,
+                "{width}x{height}"
+            );
+        }
+    }
+
+    #[test]
     fn a_damaged_jpeg_never_shows_pixels_left_in_the_reused_buffer() {
         let noise = |x: u32, y: u32| Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8]);
         let mut jpeg = Vec::new();
-        ImageBuffer::from_fn(320, 240, noise)
+        let (width, height) = (48, 40);
+        ImageBuffer::from_fn(width, height, noise)
             .write_to(&mut Cursor::new(&mut jpeg), ImageFormat::Jpeg)
             .unwrap();
-        for len in (0..jpeg.len()).step_by(97) {
+        let size = (width * height * 3) as usize;
+        for len in (0..jpeg.len()).step_by(7) {
             let decode = |buffer| {
                 decode_image_bytes_reusing(Path::new("a.jpg"), &jpeg[..len], None, buffer)
                     .map(|img| img.rgb)
                     .map_err(|e| e.to_string())
             };
             assert_eq!(
-                decode(vec![0xAB; 1 << 20]),
+                decode(vec![0xAB; 2 * size]),
                 decode(Vec::new()),
                 "{len} bytes"
             );

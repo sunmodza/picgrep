@@ -24,10 +24,10 @@ pub use error::RunnerError;
 pub use onnx::{
     cosine_similarity, ctc_greedy_decode, decode_yolo_output, decode_yolo_output_with_options,
     detect_runtime_info, execution_provider_order, extract_dbnet_boxes, extract_dbnet_boxes_valid,
-    fill_nchw_configured, fill_nchw_preprocess, get_or_init_ort_env, greedy_nms, l2_normalize,
-    onnxruntime_lib_name, probe_runtime_diagnostics, sigmoid, softmax, CtcDictionary,
-    ExecutionProvider, OnnxClassifierRunner, OnnxClipRunner, OnnxOcrRunner, OnnxYoloRunner,
-    RuntimeDiagnostics, RuntimeInfo,
+    fill_nchw_configured, get_or_init_ort_env, greedy_nms, l2_normalize, onnxruntime_lib_name,
+    probe_runtime_diagnostics, sigmoid, softmax, CtcDictionary, ExecutionProvider,
+    OnnxClassifierRunner, OnnxClipRunner, OnnxOcrRunner, OnnxYoloRunner, RuntimeDiagnostics,
+    RuntimeInfo,
 };
 pub use onnx_extra::{
     decode_depth_map_tags, decode_detr_outputs, decode_movenet_keypoints,
