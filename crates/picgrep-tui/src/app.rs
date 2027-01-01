@@ -466,12 +466,13 @@ impl TuiApp {
         );
         f.render_widget(sugg_list, mid[0]);
 
+        let width = usize::from(mid[1].width.saturating_sub(2));
         let match_items: Vec<ListItem<'_>> = self
             .matched_paths
             .iter()
             .skip(self.match_offset)
             .take(rows)
-            .map(|p| ListItem::new(p.display().to_string()))
+            .map(|p| ListItem::new(end_of_path(p.display().to_string(), width)))
             .collect();
         let mut match_block = Block::default()
             .borders(Borders::ALL)
@@ -507,4 +508,21 @@ impl TuiApp {
             .unwrap_or(self.cursor);
         (&self.query[start..], column(start) as u16)
     }
+}
+
+/// Cuts a path that is wider than `width` display columns at the front, because the file name is at its end.
+fn end_of_path(path: String, width: usize) -> String {
+    let fits = |text: &str, width: usize| Span::raw(text).width() <= width;
+    if fits(&path, width) {
+        return path;
+    }
+    let Some(width) = width.checked_sub(1) else {
+        return String::new();
+    };
+    let start = path
+        .char_indices()
+        .map(|(at, _)| at)
+        .find(|&at| fits(&path[at..], width))
+        .unwrap_or(path.len());
+    format!("…{}", &path[start..])
 }
