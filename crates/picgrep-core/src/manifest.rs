@@ -488,7 +488,15 @@ impl Manifest {
 
     /// Resolves an alias to its canonical class/tag name if present in this manifest.
     pub fn resolve_alias<'a>(&'a self, term: &'a str) -> &'a str {
-        self.aliases.get(term).map(String::as_str).unwrap_or(term)
+        match self.aliases.get(term) {
+            // An alias must not hide a class or tag of the same name.
+            Some(canonical) if !self.declares(term) => canonical,
+            _ => term,
+        }
+    }
+
+    fn declares(&self, term: &str) -> bool {
+        self.classes.iter().chain(&self.tags).any(|t| t == term)
     }
 
     /// Effective confidence floor used for caching/inference so raising or lowering term thresholds
@@ -513,8 +521,7 @@ impl Manifest {
 
     /// Checks whether `term` (or its alias) is declared in this manifest's classes or tags.
     pub fn supports_term(&self, term: &str) -> bool {
-        let canonical = self.resolve_alias(term);
-        self.classes.iter().any(|c| c == canonical) || self.tags.iter().any(|t| t == canonical)
+        self.declares(self.resolve_alias(term))
     }
 }
 
@@ -551,6 +558,20 @@ weights:
         assert!(!m.supports_term("unicorn"));
         assert!(m.is_commercial_friendly());
         assert!(!m.is_tier2());
+    }
+
+    #[test]
+    fn an_alias_does_not_hide_a_class_of_the_same_name() {
+        // seg/segformer 1.0.0 had this alias and is still installed on user machines.
+        let mut m = base();
+        m.classes = vec!["water".into(), "sea".into()];
+        m.aliases = [("sea", "water"), ("ocean", "water"), ("lake", "gone")]
+            .map(|(alias, class)| (alias.to_string(), class.to_string()))
+            .into();
+        assert_eq!(m.resolve_alias("sea"), "sea");
+        assert_eq!(m.resolve_alias("ocean"), "water");
+        assert!(m.supports_term("sea"));
+        assert!(!m.supports_term("lake"));
     }
 
     #[test]
