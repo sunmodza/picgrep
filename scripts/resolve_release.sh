@@ -90,7 +90,7 @@ next_version() {
 }
 
 release_main() {
-  local attempt current latest next
+  local attempt current latest next hint
   for attempt in 1 2 3; do
     if [ "$EVENT_NAME" = "workflow_run" ]; then
       # Commits on top of the tested one are fine as long as they do not change the binary
@@ -103,6 +103,13 @@ release_main() {
     if ! git rev-parse -q --verify "refs/tags/v${current}" > /dev/null; then
       echo "Version ${current} in Cargo.toml has no tag yet; releasing it."
       emit "v${current}" "$(git rev-parse HEAD)" true
+    fi
+    # After a published pre-release only a person decides what comes next: a bump would turn
+    # code that is still being tested into the stable version that everybody gets.
+    if [[ "$current" == *-* ]]; then
+      hint="v${current} is a published pre-release. To release again, set the next version in Cargo.toml (scripts/sync_version.py --set)."
+      [ "$EVENT_NAME" = "workflow_run" ] || fail "$hint"
+      skip "::notice::$hint"
     fi
     latest="$(highest_tag)"
     if [ -n "$latest" ] && unchanged_since "$latest"; then

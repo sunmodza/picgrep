@@ -237,6 +237,50 @@ git push -q origin v9.9.9
 run push refs/tags/v9.9.9 "" ""
 expect "a pushed tag that differs from Cargo.toml fails" 1
 
+# A published pre-release stays one until Cargo.toml names the next version.
+new_origin
+set_version 0.4.0-rc.1
+commit crates/picgrep-core/lib.rs "chore: 0.4.0-rc.1"
+git push -q origin main
+run workflow_run refs/heads/main "" "$(sha main)"
+expect "an untagged pre-release in Cargo.toml is released as a pre-release" 0 \
+  should_release=true tag=v0.4.0-rc.1 is_latest=false prerelease=true "ref=$(sha main)"
+git tag v0.4.0-rc.1
+git push -q origin v0.4.0-rc.1
+run workflow_run refs/heads/main "" "$(sha main)"
+expect "CI on a commit that is already tagged as a pre-release releases nothing" 0 should_release=false is_latest=false
+commit docs/a.md "docs: after the pre-release"
+git push -q origin main
+run workflow_run refs/heads/main "" "$(sha main)"
+expect "a docs commit after a pre-release releases nothing" 0 should_release=false is_latest=false
+commit crates/picgrep-core/lib.rs "fix: after the pre-release"
+git push -q origin main
+run workflow_run refs/heads/main "" "$(sha main)"
+expect "a code commit after a pre-release does not become a stable release" 0 should_release=false is_latest=false
+run workflow_dispatch refs/heads/main "" ""
+expect "a manual run without a tag after a pre-release asks for the next version" 1
+same "and main is not touched" "$(sha origin/main)" "$(sha main)"
+set_version 0.4.0-rc.2
+commit Cargo.toml "chore: 0.4.0-rc.2"
+git push -q origin main
+run workflow_run refs/heads/main "" "$(sha main)"
+expect "the next pre-release is released when Cargo.toml names it" 0 \
+  should_release=true tag=v0.4.0-rc.2 is_latest=false prerelease=true "ref=$(sha main)"
+git tag v0.4.0-rc.2
+git push -q origin v0.4.0-rc.2
+set_version 0.4.0
+commit Cargo.toml "chore: 0.4.0"
+git push -q origin main
+run workflow_run refs/heads/main "" "$(sha main)"
+expect "the final version is released when Cargo.toml names it" 0 \
+  should_release=true tag=v0.4.0 is_latest=true prerelease=false "ref=$(sha main)"
+git tag v0.4.0
+git push -q origin v0.4.0
+commit crates/picgrep-core/lib.rs "fix: after the final version"
+git push -q origin main
+run workflow_run refs/heads/main "" "$(sha main)"
+expect "automatic patch releases go on after the final version" 0 should_release=true tag=v0.4.1 is_latest=true
+
 new_origin
 commit crates/picgrep-core/lib.rs "fix: code"
 sed 's/brand-ver">v/brand-ver">version /' website/index.html > "$CASE/index"
