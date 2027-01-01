@@ -1,20 +1,31 @@
 //! Model Context Protocol (MCP) JSON-RPC 2.0 stdio server (`picgrep mcp`, FR-5.5).
 
+mod arguments;
+mod server;
+
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
+use arguments::Arguments;
 use picgrep_cache::CacheStore;
-use picgrep_core::{ColorOrder, InputScale, PicgrepConfig, PicgrepPaths, PreprocessSpec, Role};
-use picgrep_engine::{
-    advise_query, generate_contact_sheet, ContactSheetOptions, MatchRecord, SearchEngine,
-    SearchInput, SearchOptions,
+use picgrep_core::{
+    validate_package_id, BundleManifest, PicgrepConfig, PicgrepPaths, PreprocessSpec, Role,
 };
-use picgrep_registry::{CustomPackSpec, InstallOptions, PackageManager};
-use picgrep_runners::{compute_visual_embedding, decode_image_file_with_limit};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use picgrep_dsl::ScopeNote;
+use picgrep_engine::{
+    advise_query_with, check_contact_sheet, generate_contact_sheet, missing_paths, pack_for_term,
+    pack_preferences, rank_records, ContactSheetOptions, MatchRecord, SearchEngine, SearchInput,
+    SearchOptions, WarningKind, Warnings,
+};
+use picgrep_registry::{
+    CustomPackSpec, InstallOptions, PackAddition, PackageManager, PackageSource, RegistryError,
+};
+use picgrep_runners::{compute_visual_embedding, decode_image_file_with_limit, validate_pack_live};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Map, Value};
+use server::Cancelled;
 
 /// Standard MCP tool names exposed by `picgrep mcp`.
 pub const MCP_TOOLS: &[&str] = &[
@@ -29,170 +40,40 @@ pub const MCP_TOOLS: &[&str] = &[
     "picgrep_contact_sheet",
 ];
 
-#[derive(Debug, Deserialize)]
-struct JsonRpcRequest {
-    #[allow(dead_code)]
-    jsonrpc: Option<String>,
-    #[serde(default)]
-    id: Option<Value>,
-    method: String,
-    #[serde(default)]
-    params: Value,
-}
-
-#[derive(Debug, Serialize)]
-struct JsonRpcResponse {
-    jsonrpc: &'static str,
-    id: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    result: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<JsonRpcError>,
-}
-
-#[derive(Debug, Serialize)]
-struct JsonRpcError {
-    code: i64,
-    message: String,
-}
-
 /// Starts the MCP JSON-RPC 2.0 server on process `stdin`/`stdout`.
 pub fn run_stdio_server(paths: PicgrepPaths) -> Result<(), String> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let reader = BufReader::new(stdin.lock());
-    let mut writer = stdout.lock();
-    serve_io(reader, &mut writer, paths).map_err(|e| e.to_string())
+    let reader = BufReader::new(io::stdin().lock());
+    // Not locked for the whole session: a stray `println!` on another thread would then wait for ever.
+    serve_io(reader, &mut io::stdout(), paths).map_err(|e| e.to_string())
 }
 
 /// Runs the MCP JSON-RPC 2.0 loop over arbitrary `BufRead` and `Write` streams (testable in-process).
-pub fn serve_io<R: BufRead, W: Write>(
-    mut reader: R,
+pub fn serve_io<R: BufRead, W: Write + Send>(
+    reader: R,
     writer: &mut W,
     paths: PicgrepPaths,
 ) -> io::Result<()> {
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
-            break;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let req: JsonRpcRequest = match serde_json::from_str(trimmed) {
-            Ok(r) => r,
-            Err(err) => {
-                let resp = JsonRpcResponse {
-                    jsonrpc: "2.0",
-                    id: Value::Null,
-                    result: None,
-                    error: Some(JsonRpcError {
-                        code: -32700,
-                        message: format!("parse error: {err}"),
-                    }),
-                };
-                writeln!(
-                    writer,
-                    "{}",
-                    serde_json::to_string(&resp).unwrap_or_default()
-                )?;
-                writer.flush()?;
-                continue;
-            }
-        };
-
-        // Notifications omit `id` and expect no response.
-        let Some(id) = req.id else {
-            continue;
-        };
-
-        let response = handle_request(id, &req.method, &req.params, &paths);
-        writeln!(
-            writer,
-            "{}",
-            serde_json::to_string(&response).unwrap_or_default()
-        )?;
-        writer.flush()?;
-    }
-    Ok(())
+    server::serve(
+        reader,
+        writer,
+        Arc::new(move |tool, arguments, cancelled| {
+            dispatch_tool(tool, arguments, &paths, cancelled).unwrap_or_else(tool_err)
+        }),
+    )
 }
 
-fn handle_request(
-    id: Value,
-    method: &str,
-    params: &Value,
-    paths: &PicgrepPaths,
-) -> JsonRpcResponse {
-    match method {
-        "initialize" => {
-            let negotiated_version = match params.get("protocolVersion").and_then(Value::as_str) {
-                Some("2024-11-05") => "2024-11-05",
-                _ => "2025-03-26",
-            };
-            JsonRpcResponse {
-                jsonrpc: "2.0",
-                id,
-                result: Some(json!({
-                    "protocolVersion": negotiated_version,
-                    "capabilities": {
-                        "tools": {}
-                    },
-                    "serverInfo": {
-                        "name": "picgrep",
-                        "version": env!("CARGO_PKG_VERSION")
-                    }
-                })),
-                error: None,
-            }
-        }
-        "ping" => JsonRpcResponse {
-            jsonrpc: "2.0",
-            id,
-            result: Some(json!({})),
-            error: None,
-        },
-        "tools/list" => JsonRpcResponse {
-            jsonrpc: "2.0",
-            id,
-            result: Some(json!({ "tools": tool_definitions() })),
-            error: None,
-        },
-        "tools/call" => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let tool_result = dispatch_tool(name, &args, paths);
-            JsonRpcResponse {
-                jsonrpc: "2.0",
-                id,
-                result: Some(tool_result),
-                error: None,
-            }
-        }
-        other => JsonRpcResponse {
-            jsonrpc: "2.0",
-            id,
-            result: None,
-            error: Some(JsonRpcError {
-                code: -32601,
-                message: format!("method not found: `{other}`"),
-            }),
-        },
-    }
+/// The advertised tools. Their input schemas are also what [`arguments::check`] enforces.
+fn tool_definitions() -> &'static Value {
+    static DEFINITIONS: OnceLock<Value> = OnceLock::new();
+    DEFINITIONS.get_or_init(define_tools)
 }
 
-fn tool_definitions() -> Value {
+fn define_tools() -> Value {
     json!([
         {
             "name": "picgrep_search",
             "title": "Search Local Images",
-            "description": "Search and filter local image files or folders using the picgrep Scene Query DSL (object counts like `cat{2}`, exclusions like `-dog`, spatial relations like `on`/`@top`, OCR regex like `text:/INV-\\d+/`, quality/color tags like `-blur`/`-dark`, and open-vocab `clip:\"...\"`) and/or zero-ML visual similarity (`similar`). Use this tool when you want structured JSON matches or matching file paths; use `picgrep_contact_sheet` instead when you need a single labeled grid image for visual inspection, or `picgrep_plan`/`picgrep_explain` first to check required packs without scanning images. Read-only on image folders; updates the local SQLite cache unless `no_cache: true`, and only writes an image file if `contact_sheet` is set (overwriting if it already exists). Returns JSON with `total_scanned`, `total_matched`, `corrupt_skipped`, `elapsed_ms`, optional `contact_sheet`, and either `paths` (when `paths_only: true`) or detailed `matches`.",
+            "description": "Search local image files and folders and return the matching files. Query examples: `cat{2} on sofa -dog` (objects, counts, relations, exclusions), `-blur text:/INV-\\d+/` (printed text), `red car | bicycle`, `clip:\"a rainy street\"` (free description; needs an open-vocabulary pack such as `clip/open`). A bare word is a visible object or tag; `text:` reads printed words. `similar` ranks images by likeness to a reference image and needs no model. If you are not sure which packs a query needs, call `picgrep_plan` first; to look at the matches, use `picgrep_contact_sheet`. Full matches are long: set `paths_only`, `limit` or `top` for large folders. Never changes the images; results are kept in the picgrep cache. Returns JSON with `total_scanned`, `total_matched`, `matches` (or `paths`), `missing_paths` and `notes`. Read `notes`: they report skipped files and words that no installed pack knows exactly.",
             "annotations": {
                 "title": "Search Local Images",
                 "readOnlyHint": false,
@@ -206,56 +87,56 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Scene Query DSL expression (e.g. `cat{2} on sofa -dog`, `-dark text:/Error 500/ @top`, or `clip:\"wild animals\"`). Required unless `similar` is provided."
+                        "description": "What to look for, e.g. `cat{2} on sofa -dog`, `-dark text:/Error 500/ @top` or `clip:\"wild animals\"`. Required unless `similar` is given."
                     },
                     "paths": {
                         "type": "array",
                         "items": { "type": "string" },
                         "minItems": 1,
-                        "description": "One or more local file or directory paths to scan for images."
+                        "description": "Files or folders to search. If some do not exist, the others are searched and the result lists `missing_paths`. `~` is not expanded."
                     },
                     "recursive": {
                         "type": "boolean",
                         "default": true,
-                        "description": "Recursively descend into subdirectories when scanning directory paths."
+                        "description": "Also search subfolders."
                     },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Stop scanning after finding this many matching images (ignored during similarity/CLIP ranking until final truncation)."
+                        "description": "Stop after this many matches. Ranked results (see `top`) are cut to this number at the end. If `top` is set too, the smaller number counts."
                     },
                     "top": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Rank matches descending by similarity or CLIP score and return only the top N results."
+                        "description": "Return only the N best matches. `similar` and wanted open-vocabulary prompts such as `clip:\"...\"` give a ranking; for any other query this is the same as `limit`."
                     },
                     "similar": {
                         "type": "string",
-                        "description": "Local path to a reference image for zero-ML visual similarity or near-duplicate ranking. Can be used alone or combined with `query`."
+                        "description": "Path of a reference image. Ranks images by similar colors and layout, for near-duplicates. Works alone or together with `query`."
                     },
                     "paths_only": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When true, return only matching file paths in `paths` instead of full detection bounding boxes (saves ~30x tokens)."
+                        "description": "Return only the file paths, in `paths`, without boxes, scores and recognized text. Much shorter."
                     },
                     "exclude": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Glob patterns for paths to skip during traversal (e.g. `*.png`, `thumbs/**`)."
+                        "description": "Files and folders to skip, with the rules of .gitignore, e.g. `*.png`, `thumbs/` or `!keep.png`."
                     },
                     "invert_match": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Invert query matching to return images that do NOT match `query` (analogous to `grep -v`)."
+                        "description": "Return the images that do not match `query`."
                     },
                     "no_cache": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Bypass the persistent SQLite WAL cache and use an in-memory cache for this call."
+                        "description": "Neither read nor write the saved results of earlier searches."
                     },
                     "contact_sheet": {
                         "type": "string",
-                        "description": "Optional destination image path (e.g. `./review.jpg`) to render matched images into a labeled grid; overwrites any existing file at that path."
+                        "description": "Also draw the matches into one labeled grid image at this path, e.g. `./review.jpg`. The file must not exist yet; `picgrep_contact_sheet` can replace one. Without matches no file is written."
                     }
                 },
                 "required": ["paths"]
@@ -264,7 +145,7 @@ fn tool_definitions() -> Value {
         {
             "name": "picgrep_models",
             "title": "List Installed Models",
-            "description": "List locally installed picgrep model packs with their IDs, versions, roles, compute costs, classes/tags, and licenses. Use this tool to inspect what is already installed locally; use `picgrep_packs` to browse uninstalled registry packs/bundles, or `picgrep_vocab` to inspect queryable terms and namespace collisions. Safe read-only local check (auto-seeds built-in `core/quality` and `core/color` manifests if empty) with no network calls. Returns JSON `{ \"models\": [...] }`.",
+            "description": "List the installed model packs with version, role, cost, classes, tags and license. Use `picgrep_packs` for packs that can be installed and `picgrep_vocab` for the words that queries can use. No network access; adds the built-in packs `core/quality` and `core/color` if they are missing. Returns JSON `{ \"models\": [...] }`, plus `broken` if an installed pack cannot be used.",
             "annotations": {
                 "title": "List Installed Models",
                 "readOnlyHint": true,
@@ -281,7 +162,7 @@ fn tool_definitions() -> Value {
         {
             "name": "picgrep_packs",
             "title": "Browse Registry Model Packs",
-            "description": "Search or list available model packs and curated `@bundle/*` collections in the built-in picgrep registry, showing license, commercial-safety flag, compute cost, sample classes/tags, Tier-1 MCP installability, and local install status. Use this tool before calling `picgrep_install` to discover pack IDs, or use `picgrep_models` to view only already-installed packs. Safe read-only local catalog lookup with no network calls. Returns JSON `{ \"total_packs\": N, \"packs\": [...], \"bundles\": [...] }`.",
+            "description": "List or search the packs and bundles that can be installed, with license, cost, sample classes and tags, and whether they are installed. Packs with `is_tier2: true` are templates for external programs: the user must supply the program and install the pack in a terminal. No network access. Returns JSON `{ \"total_packs\": N, \"packs\": [...], \"bundles\": [...] }`; an id can occur once per registry.",
             "annotations": {
                 "title": "Browse Registry Model Packs",
                 "readOnlyHint": true,
@@ -295,17 +176,17 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Optional case-insensitive keyword filter matched against pack IDs, descriptions, classes, tags, and bundle names (e.g. `ocr`, `face`, `clip`, `plate`, `nsfw`)."
+                        "description": "Keyword to look for in ids, descriptions, roles, classes, tags and aliases, and in the names, descriptions and members of bundles, e.g. `ocr`, `face` or `plate`."
                     },
                     "commercial_only": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When true, restrict results to commercial-friendly licenses (MIT, Apache-2.0, BSD)."
+                        "description": "List only packs with a license that allows commercial use (e.g. MIT, Apache-2.0, BSD), and bundles that contain only such packs."
                     },
                     "include_bundles": {
                         "type": "boolean",
                         "default": true,
-                        "description": "When true, include matching curated `@bundle/*` entries in the returned `bundles` array."
+                        "description": "Also list matching bundles."
                     }
                 }
             }
@@ -313,7 +194,7 @@ fn tool_definitions() -> Value {
         {
             "name": "picgrep_install",
             "title": "Install Registry Model Pack",
-            "description": "Install a SHA-256 verified Tier-1 ONNX model pack (e.g. `clip/open`, `face/yolo`, `ocr/english`) or bundle (e.g. `@bundle/starter`, `@bundle/docs`) from the picgrep registry. Use `picgrep_packs` or `picgrep_plan` first to find registry pack IDs; use `picgrep_add_pack` instead for custom Hugging Face, HTTPS, or local `.onnx` models not in the registry. Refuses Tier-2 external code plugins for security (those must be installed and trusted from a terminal) and honors `PICGREP_OFFLINE=1`. Side effects: downloads verified weights and writes manifests under `PICGREP_HOME/packs` and `PICGREP_HOME/weights` unless `manifest_only: true`. Returns JSON `{ \"package\": ..., \"installed_count\": N, \"installed\": [...] }`.",
+            "description": "Install a model pack such as `clip/open` or `ocr/english`, or a bundle such as `@bundle/starter`, from the registry. Find ids with `picgrep_packs` or `picgrep_plan`; use `picgrep_add_pack` for your own ONNX model. Downloads the model files, which can be hundreds of MB, checks their SHA-256 and writes below `PICGREP_HOME/packages` and `PICGREP_HOME/weights`. Refuses packs that run external programs (Tier-2) and manifest files; the user installs those in a terminal. With PICGREP_OFFLINE set, only packs that need no download can be installed. Returns JSON `{ \"package\": ..., \"installed_count\": N, \"installed\": [...] }`.",
             "annotations": {
                 "title": "Install Registry Model Pack",
                 "readOnlyHint": false,
@@ -327,17 +208,21 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "package": {
                         "type": "string",
-                        "description": "Registry pack ID (e.g. `clip/open`, `yolo/coco`, `ocr/rapid`) or bundle ID (e.g. `@bundle/starter`, `@bundle/multilingual`)."
+                        "description": "Pack id (e.g. `yolo/coco`, `ocr/rapid`) or bundle id (e.g. `@bundle/starter`). Not a file path."
                     },
                     "commercial_only": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When true, refuse installing any pack with a non-commercial or copyleft (e.g. AGPL-3.0) license."
+                        "description": "Refuse packs whose license does not allow commercial use or is copyleft (e.g. AGPL-3.0)."
+                    },
+                    "registry": {
+                        "type": "string",
+                        "description": "Registry to install from: `official`, or the name of one that the user added. Needed only if both offer a different pack under this id; ask the user then."
                     },
                     "manifest_only": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When true, install only pack manifest metadata without downloading ONNX weight files from the network."
+                        "description": "Write only the manifest, without the model files. Queries can then be planned but not run."
                     }
                 },
                 "required": ["package"]
@@ -346,11 +231,11 @@ fn tool_definitions() -> Value {
         {
             "name": "picgrep_add_pack",
             "title": "Add Custom ONNX Model Pack",
-            "description": "Register and install a custom Tier-1 ONNX model pack from Hugging Face (`hf://owner/repo/model.onnx` or `https://huggingface.co/...`), an HTTPS URL, or a local `.onnx` file. Use this tool for custom models outside the built-in registry; use `picgrep_install` for curated registry packs and `picgrep_packs` to browse existing packs first. Automatically computes SHA-256, discovers `id2label` classes/tags from Hugging Face `config.json` when omitted, and runs a live 256x256 ONNX Runtime compatibility check unless `skip_validate: true`. Side effects: downloads or copies model weights and writes a manifest under `PICGREP_HOME/packs/<id>`, rolling back and deleting the pack directory automatically if live validation fails. Returns JSON `{ \"added\": ..., \"validation\": ... }` (or the install report when `skip_validate: true`).",
+            "description": "Install your own ONNX model as a pack, from Hugging Face, an HTTPS address or a local `.onnx` file. Use `picgrep_install` for packs from the registry. Records the SHA-256, reads missing labels from the Hugging Face `config.json`, and test-runs the model with ONNX Runtime unless `skip_validate` is true. Writes below `PICGREP_HOME/packages/<id>` and `PICGREP_HOME/weights`, and replaces an installed pack with the same id. If anything fails, installed packs stay as they were. Returns JSON `{ \"added\": ..., \"validation\": ... }`, or only the install report with `skip_validate: true`.",
             "annotations": {
                 "title": "Add Custom ONNX Model Pack",
                 "readOnlyHint": false,
-                "destructiveHint": false,
+                "destructiveHint": true,
                 "idempotentHint": true,
                 "openWorldHint": true
             },
@@ -360,82 +245,85 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "id": {
                         "type": "string",
-                        "description": "Unique pack ID in `namespace/name` format (e.g. `my/helmet` or `factory/defect`)."
+                        "description": "Id for the pack: `namespace/name` with letters, digits, `.`, `_` and `-`, e.g. `my/helmet`."
                     },
                     "from": {
                         "type": "string",
-                        "description": "Model source: `hf://owner/repo/model.onnx`, Hugging Face blob/resolve URL, direct HTTPS URL, or local `.onnx` file path."
+                        "description": "The model: `hf://owner/repo/model.onnx`, a Hugging Face or other HTTPS address, or the path of a local `.onnx` file."
                     },
                     "role": {
                         "type": "string",
-                        "enum": ["detector", "classifier", "enricher", "ocr", "open_vocab"],
+                        "enum": ["detector", "classifier", "enricher", "ocr"],
                         "default": "detector",
-                        "description": "Model role determining how outputs map to DSL predicates (`detector`, `classifier`, `enricher`, `ocr`, or `open_vocab`)."
+                        "description": "What the model does: `detector` finds objects, `classifier` tags whole images, `enricher` tags detected objects, `ocr` reads text. Open-vocabulary models (CLIP, SigLIP) and OCR models with their own dictionary need several files; describe them in a manifest.yaml and install it in a terminal."
                     },
                     "runner": {
                         "type": "string",
-                        "enum": ["onnx-yolo", "onnx-detr", "onnx-classifier", "onnx-enricher", "onnx-seg", "onnx-pose", "onnx-ocr", "onnx-clip", "onnx-siglip", "onnx-embed", "onnx-score"],
-                        "description": "Optional Tier-1 ONNX runner architecture override (auto-selected from `role` if omitted)."
+                        "enum": ["onnx-yolo", "onnx-detr", "onnx-classifier", "onnx-enricher", "onnx-seg", "onnx-pose", "onnx-ocr", "onnx-embed", "onnx-score"],
+                        "description": "How to run the model. Chosen from `role` if omitted."
                     },
                     "classes": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Ordered class names for object detectors or segmentation models (optional when Hugging Face `config.json` includes `id2label`)."
+                        "description": "Class names of a detector, in the order of the model outputs. Every class needs a name. Optional if the Hugging Face `config.json` has `id2label`."
                     },
                     "tags": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Ordered tag names for image classifiers or crop enrichers (optional when Hugging Face `config.json` includes `id2label`)."
+                        "description": "Tag names of a classifier or enricher, in the order of the model outputs. Every output needs a name. Optional if the Hugging Face `config.json` has `id2label`."
                     },
                     "sha256": {
                         "type": "string",
-                        "description": "Optional expected lowercase hex SHA-256 checksum to verify against the model file (auto-computed if omitted)."
+                        "description": "Expected SHA-256 of the model file, as hex. Any other file is refused."
                     },
                     "license": {
                         "type": "string",
                         "default": "custom",
-                        "description": "SPDX license identifier or label stored in the pack manifest (e.g. `MIT`, `Apache-2.0`, `custom`)."
+                        "description": "License of the model, as an SPDX id such as `MIT` or `Apache-2.0`."
                     },
                     "description": {
                         "type": "string",
-                        "description": "Short human-readable summary of what this custom model detects or classifies."
+                        "description": "One sentence about what the model recognizes."
                     },
                     "conf": {
                         "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
                         "default": 0.35,
-                        "description": "Default confidence threshold in [0.0, 1.0] applied when queries omit an explicit `~conf` threshold."
+                        "description": "Confidence threshold for queries that set none with `~`, e.g. `helmet~0.5`."
                     },
                     "input_size": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Square input tensor width/height in pixels (e.g. `640` for YOLO, `224` for ViT classifiers)."
+                        "maximum": 8192,
+                        "description": "Width and height of the square model input in pixels. Default: 640 for detectors, 224 for classifiers and enrichers."
                     },
                     "color_order": {
                         "type": "string",
                         "enum": ["rgb", "bgr"],
                         "default": "rgb",
-                        "description": "Channel color order expected by the ONNX model (`rgb` or `bgr`)."
+                        "description": "Channel order that the model expects."
                     },
                     "scale": {
                         "type": "string",
                         "enum": ["unit", "raw255", "symmetric", "imagenet"],
                         "default": "unit",
-                        "description": "Pixel normalization scheme: `unit` ([0,1]), `raw255` ([0,255]), `symmetric` ([-1,1]), or `imagenet` (ImageNet mean/std)."
+                        "description": "Pixel values that the model expects: `unit` 0 to 1, `raw255` 0 to 255, `symmetric` -1 to 1, `imagenet` ImageNet mean and deviation."
                     },
                     "decode_grid": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Enable YOLOX raw stride-grid decoding (set true for YOLOX exports without built-in grid decoding)."
+                        "description": "Set to true for YOLOX models exported without grid decoding."
                     },
                     "commercial_only": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When true, reject adding the pack if `license` is not commercial-friendly (MIT/Apache-2.0/BSD)."
+                        "description": "Refuse the pack if `license` does not allow commercial use."
                     },
                     "skip_validate": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When true, skip the automatic live ONNX Runtime load and 256x256 dry-run compatibility check after registration."
+                        "description": "Install without the test run."
                     }
                 },
                 "required": ["id", "from"]
@@ -444,7 +332,7 @@ fn tool_definitions() -> Value {
         {
             "name": "picgrep_vocab",
             "title": "List Queryable Vocabulary",
-            "description": "List all queryable DSL terms, owning model packs, aliases, and cross-pack namespace collisions (e.g. `yolo:orange` vs `core:orange`) derived from installed model manifests. Call this tool when you need to check which exact class/tag names exist before writing a `picgrep_search` query or when resolving an `E104` ambiguity error; use `picgrep_models` for package metadata or `picgrep_packs` to discover uninstalled packs. Safe read-only local lookup with no side effects or network calls. Returns JSON `{ \"vocab\": { ... } }`.",
+            "description": "List every word that queries can use with the installed packs, which packs know it, its aliases, and words that several packs claim (write `yolo:orange` or `core:orange` then). Use it to find exact class and tag names or to resolve an `E104` error. No network access; adds the built-in packs if they are missing. Returns JSON `{ \"vocab\": [...] }`.",
             "annotations": {
                 "title": "List Queryable Vocabulary",
                 "readOnlyHint": true,
@@ -461,7 +349,7 @@ fn tool_definitions() -> Value {
         {
             "name": "picgrep_plan",
             "title": "Plan Query Against Registry",
-            "description": "Analyze a picgrep Scene Query DSL expression against both installed AND registry model packs to report which packs are already ready, which missing packs can be installed via `picgrep_install`, and which uncovered semantic terms need VLM assistance alongside a recommended local pre-filter query. Use this tool before `picgrep_search` when unsure whether the required models are installed; use `picgrep_explain` instead to inspect the exact cost-ordered dry-run stages using only already-installed packs. Safe read-only analysis with no filesystem or network writes. Returns JSON `{ \"report\": ..., \"rendered\": \"...\" }`.",
+            "description": "Find out what a query needs: which installed packs cover it, which packs to add with `picgrep_install`, and which parts only a vision model such as you can judge, with a local query to narrow down the images first. Use `picgrep_explain` for the exact steps with the installed packs. Scans no images and uses no network; creates the picgrep folder with the built-in packs if it is missing. Returns JSON `{ \"report\": ..., \"rendered\": \"...\" }`.",
             "annotations": {
                 "title": "Plan Query Against Registry",
                 "readOnlyHint": true,
@@ -475,12 +363,12 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Scene Query DSL expression to analyze (e.g. `-blur cat{2} on sofa -dog`, `person text:/INV-\\d+/`, or `red mug near forklift`)."
+                        "description": "The query to analyze, e.g. `-blur cat{2} on sofa -dog`, `-blur text:/INV-\\d+/` or `red mug near forklift`."
                     },
                     "commercial_only": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When true, only consider commercial-friendly (MIT/Apache-2.0/BSD) installed and registry packs during planning."
+                        "description": "Use only packs with a license that allows commercial use (e.g. MIT, Apache-2.0, BSD)."
                     }
                 },
                 "required": ["query"]
@@ -489,7 +377,7 @@ fn tool_definitions() -> Value {
         {
             "name": "picgrep_explain",
             "title": "Explain Query Execution Plan",
-            "description": "Validate a picgrep Scene Query DSL expression statically against currently installed model packs and return its cost-ordered short-circuit dry-run execution plan (with self-healing `E101`/`E104` hints if invalid or ambiguous). Use this tool to verify DSL syntax and check execution cost before running `picgrep_search`; use `picgrep_plan` instead when you also want recommendations for uninstalled registry packs. Safe read-only local dry run that scans no images and performs no network or disk writes. Returns JSON `{ \"plan\": ..., \"rendered\": \"...\" }`.",
+            "description": "Check a query against the installed packs and show the steps of the search in the order in which they would run, with measured times if earlier searches have saved some. Mistakes come back as an error with a code such as `E101` or `E104` and a suggested fix. Use `picgrep_plan` to find packs that are not installed. Scans no images and uses no network; creates the picgrep folder with the built-in packs if it is missing. Returns JSON `{ \"plan\": ..., \"rendered\": \"...\" }`.",
             "annotations": {
                 "title": "Explain Query Execution Plan",
                 "readOnlyHint": true,
@@ -503,7 +391,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Scene Query DSL expression to validate and plan against installed packs (e.g. `-blur person text:/INV-\\d+/` or `yolo:orange`)."
+                        "description": "The query to check, e.g. `-blur text:/INV-\\d+/` or `yolo:orange`."
                     }
                 },
                 "required": ["query"]
@@ -512,11 +400,11 @@ fn tool_definitions() -> Value {
         {
             "name": "picgrep_contact_sheet",
             "title": "Generate Labeled Contact Sheet",
-            "description": "Execute a picgrep Scene Query DSL search and render matching images into a single labeled contact-sheet grid image (with optional bounding boxes and filenames) for fast VLM inspection. Choose this tool instead of `picgrep_search` when you want to visually review multiple matched images in one image read; set `return_image: true` to also receive the rendered contact sheet inline as base64 MCP image content. Side effects: writes (and overwrites if it already exists) the image file at `output_path` and updates the local SQLite cache; returns an error without writing a file if zero images match. Returns JSON `{ \"output_path\": ..., \"total_matched\": N, \"total_scanned\": M }` plus an optional inline MCP `image` content block.",
+            "description": "Search like `picgrep_search` and draw the matches into one grid image with numbered file names and boxes, so that many matches can be reviewed at a glance. Set `return_image` to also get the image in the answer. Writes `output_path` and replaces an existing file there, but never one of the searched photos. Returns an error and writes nothing if no image matches or the sheet would be too large; set `limit` to keep it small. Returns JSON `{ \"output_path\": ..., \"total_matched\": N, \"total_scanned\": M, \"missing_paths\": [...], \"notes\": [...] }`.",
             "annotations": {
                 "title": "Generate Labeled Contact Sheet",
                 "readOnlyHint": false,
-                "destructiveHint": false,
+                "destructiveHint": true,
                 "idempotentHint": true,
                 "openWorldHint": false
             },
@@ -526,59 +414,61 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Scene Query DSL expression used to select images for the contact sheet (e.g. `cat{2} on sofa -dog` or `-blur person text:/INV-\\d+/`)."
+                        "description": "Which images to show, e.g. `cat{2} on sofa -dog` or `-blur text:/INV-\\d+/`."
                     },
                     "paths": {
                         "type": "array",
                         "items": { "type": "string" },
                         "minItems": 1,
-                        "description": "One or more local file or directory paths to scan for matching images."
+                        "description": "Files or folders to search. If some do not exist, the others are searched and the result lists `missing_paths`. `~` is not expanded."
                     },
                     "output_path": {
                         "type": "string",
-                        "description": "Destination image file path (e.g. `./review.jpg`, `.png`, or `.webp`). Existing files at this path are overwritten."
+                        "description": "Image file to write, e.g. `./review.jpg`, .png or .webp. An existing file is replaced."
                     },
                     "recursive": {
                         "type": "boolean",
                         "default": true,
-                        "description": "Recursively descend into subdirectories when scanning directory paths."
+                        "description": "Also search subfolders."
                     },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Maximum number of matched images to include as tiles in the contact sheet (e.g. `16` for a 4x4 review grid)."
+                        "description": "Stop after this many matches, e.g. `16` for a grid of 4 x 4."
                     },
                     "tile_width": {
                         "type": "integer",
                         "minimum": 32,
+                        "maximum": 2048,
                         "default": 320,
-                        "description": "Width of each thumbnail tile in pixels."
+                        "description": "Width of each picture in the grid, in pixels."
                     },
                     "tile_height": {
                         "type": "integer",
                         "minimum": 32,
+                        "maximum": 2048,
                         "default": 240,
-                        "description": "Height of each thumbnail tile in pixels."
+                        "description": "Height of each picture in the grid, in pixels."
                     },
                     "columns": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Optional fixed number of grid columns (auto-calculated from match count when omitted)."
+                        "description": "Number of columns, at most one per match. Chosen from the number of matches if omitted, then at most 6."
                     },
                     "draw_boxes": {
                         "type": "boolean",
                         "default": true,
-                        "description": "When true, draw detected object and OCR bounding boxes onto each thumbnail tile."
+                        "description": "Draw boxes around the objects and text that matched."
                     },
                     "draw_labels": {
                         "type": "boolean",
                         "default": true,
-                        "description": "When true, draw class/OCR labels and the source filename on each thumbnail tile."
+                        "description": "Write the number and file name under each picture, and labels at the boxes."
                     },
                     "return_image": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When true, also return the rendered contact sheet inline as a base64 MCP `image` content block (ideal for Claude Desktop and VLM clients)."
+                        "description": "Also return the sheet as an MCP image. Needs a .jpg, .jpeg, .png or .webp `output_path`."
                     }
                 },
                 "required": ["query", "paths", "output_path"]
@@ -587,94 +477,99 @@ fn tool_definitions() -> Value {
     ])
 }
 
-fn dispatch_tool(name: &str, args: &Value, paths: &PicgrepPaths) -> Value {
+type ToolResult = Result<Value, String>;
+
+fn dispatch_tool(
+    name: &str,
+    given: &Map<String, Value>,
+    paths: &PicgrepPaths,
+    cancelled: &Cancelled,
+) -> ToolResult {
+    let mut tools = tool_definitions().as_array().into_iter().flatten();
+    let tool = tools
+        .find(|tool| tool["name"] == name)
+        .ok_or_else(|| format!("unknown tool `{name}`"))?;
+    let args = arguments::check(&tool["inputSchema"], given)?;
     match name {
         "picgrep_models" => tool_models(paths),
-        "picgrep_packs" => tool_packs(args, paths),
-        "picgrep_install" => tool_install(args, paths),
-        "picgrep_add_pack" => tool_add_pack(args, paths),
+        "picgrep_packs" => tool_packs(&args, paths),
+        "picgrep_install" => tool_install(&args, paths),
+        "picgrep_add_pack" => tool_add_pack(&args, paths, cancelled),
         "picgrep_vocab" => tool_vocab(paths),
-        "picgrep_plan" => tool_plan(args, paths),
-        "picgrep_explain" => tool_explain(args, paths),
-        "picgrep_search" => tool_search(args, paths),
-        "picgrep_contact_sheet" => tool_contact_sheet(args, paths),
-        other => tool_err(format!("unknown tool `{other}`")),
+        "picgrep_plan" => tool_plan(&args, paths),
+        "picgrep_explain" => tool_explain(&args, paths),
+        "picgrep_search" => tool_search(&args, paths, cancelled),
+        "picgrep_contact_sheet" => tool_contact_sheet(&args, paths, cancelled),
+        other => Err(format!("unknown tool `{other}`")),
     }
+}
+
+fn text(e: impl ToString) -> String {
+    e.to_string()
 }
 
 fn tool_ok(payload: Value) -> Value {
     json!({
-        "content": [{
-            "type": "text",
-            "text": serde_json::to_string_pretty(&payload).unwrap_or_default()
-        }],
+        "content": [{ "type": "text", "text": payload.to_string() }],
         "isError": false
     })
 }
 
 fn tool_err(message: String) -> Value {
     json!({
-        "content": [{
-            "type": "text",
-            "text": message
-        }],
+        "content": [{ "type": "text", "text": message }],
         "isError": true
     })
 }
 
-fn load_pm_and_engine(
-    paths: &PicgrepPaths,
-    no_cache: bool,
-) -> Result<(PackageManager, SearchEngine), String> {
-    let pm = PackageManager::new(paths.clone()).map_err(|e| e.to_string())?;
-    if pm.list_installed().map(|m| m.is_empty()).unwrap_or(false) {
-        let _ = pm.ensure_builtins_installed();
-    }
-    let manifests = pm.list_installed().map_err(|e| e.to_string())?;
-    let config = PicgrepConfig::load(&paths.config_file()).map_err(|e| e.to_string())?;
+/// The manager that every tool uses. It never installs external code, and the built-in packs exist, so that
+/// `blur` or `red` also work in a home where only other packs were installed.
+fn open_manager(paths: &PicgrepPaths) -> Result<PackageManager, String> {
+    let pm = PackageManager::new(paths.clone())
+        .map_err(text)?
+        .refuse_tier2();
+    // In a home that cannot be written, the installed packs still work.
+    let _ = pm.ensure_builtins_installed();
+    Ok(pm)
+}
+
+fn load_engine(
+    pm: &PackageManager,
+    config: &PicgrepConfig,
+    cache: CacheStore,
+) -> Result<SearchEngine, String> {
+    let manifests = pm.list_installed().map_err(text)?;
+    SearchEngine::from_installed(manifests, pm.paths(), config, Arc::new(cache)).map_err(text)
+}
+
+/// For tools that search.
+fn load_search_engine(pm: &PackageManager, no_cache: bool) -> Result<SearchEngine, String> {
     let cache = if no_cache {
         CacheStore::open_in_memory()
     } else {
-        CacheStore::open(&paths.cache_db())
-    }
-    .map_err(|e| e.to_string())?;
-    let engine = SearchEngine::from_installed(manifests, paths, &config, Arc::new(cache))
-        .map_err(|e| e.to_string())?;
-    Ok((pm, engine))
+        CacheStore::open_or_recreate(&pm.paths().cache_db())
+    };
+    load_engine(pm, &pm.load_config().map_err(text)?, cache.map_err(text)?)
 }
 
-fn tool_models(paths: &PicgrepPaths) -> Value {
-    let pm = match PackageManager::new(paths.clone()) {
-        Ok(pm) => pm,
-        Err(e) => return tool_err(e.to_string()),
-    };
-    if pm.list_installed().map(|m| m.is_empty()).unwrap_or(false) {
-        let _ = pm.ensure_builtins_installed();
+fn tool_models(paths: &PicgrepPaths) -> ToolResult {
+    let pm = open_manager(paths)?;
+    let mut result = json!({ "models": pm.list_installed().map_err(text)? });
+    // The warning about them goes to stderr, which an agent does not see.
+    let broken = pm.broken_packages().unwrap_or_default();
+    if !broken.is_empty() {
+        let broken = broken.iter().map(
+            |pack| json!({ "id": pack.package_id, "problem": pack.problem, "repair": pack.repair }),
+        );
+        result["broken"] = broken.collect();
     }
-    match pm.list_installed() {
-        Ok(models) => tool_ok(json!({ "models": models })),
-        Err(e) => tool_err(e.to_string()),
-    }
+    Ok(tool_ok(result))
 }
 
-fn tool_packs(args: &Value, paths: &PicgrepPaths) -> Value {
-    let query = args.get("query").and_then(Value::as_str);
-    let commercial_only = args
-        .get("commercial_only")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let include_bundles = args
-        .get("include_bundles")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-
-    let pm = match PackageManager::new(paths.clone()) {
-        Ok(pm) => pm,
-        Err(e) => return tool_err(e.to_string()),
-    };
-    if pm.list_installed().map(|m| m.is_empty()).unwrap_or(false) {
-        let _ = pm.ensure_builtins_installed();
-    }
+fn tool_packs(args: &Arguments, paths: &PicgrepPaths) -> ToolResult {
+    let query = args.non_blank("query").unwrap_or_default();
+    let commercial_only = args.flag("commercial_only");
+    let pm = open_manager(paths)?;
 
     let installed_ids: BTreeSet<String> = pm
         .list_installed()
@@ -683,14 +578,11 @@ fn tool_packs(args: &Value, paths: &PicgrepPaths) -> Value {
         .map(|m| m.id)
         .collect();
 
-    let manifests = match pm.search(query.unwrap_or(""), commercial_only) {
-        Ok(m) => m,
-        Err(e) => return tool_err(e.to_string()),
-    };
-
-    let packs_json: Vec<Value> = manifests
+    let packages = pm.search_packages(query, commercial_only).map_err(text)?;
+    let packs_json: Vec<Value> = packages
         .iter()
-        .map(|m| {
+        .map(|package| {
+            let m = &package.manifest;
             json!({
                 "id": m.id,
                 "version": m.version,
@@ -701,39 +593,41 @@ fn tool_packs(args: &Value, paths: &PicgrepPaths) -> Value {
                 "is_tier2": m.is_tier2(),
                 "mcp_installable": !m.is_tier2(),
                 "installed": installed_ids.contains(&m.id),
+                "registry": registry_name(&package.source),
                 "description": m.description,
                 "classes_count": m.classes.len(),
                 "tags_count": m.tags.len(),
-                "sample_terms": m.classes.iter().chain(m.tags.iter()).take(12).cloned().collect::<Vec<_>>()
+                "sample_terms": m.classes.iter().chain(m.tags.iter()).take(12).collect::<Vec<_>>()
             })
         })
         .collect();
 
-    let bundles_json: Vec<Value> = if include_bundles {
-        let needle = query.map(|q| q.to_ascii_lowercase());
-        pm.available_bundles()
-            .unwrap_or_default()
+    let bundles_json: Vec<Value> = if args.flag("include_bundles") {
+        // All packs and not only those that fit `query`, or a bundle would seem to have unknown members.
+        let friendly_ids: BTreeSet<String> = pm
+            .available_manifests()
+            .map_err(text)?
             .into_iter()
-            .filter(|b| match &needle {
-                None => true,
-                Some(n) => {
-                    b.name.to_ascii_lowercase().contains(n)
-                        || b.description.to_ascii_lowercase().contains(n)
-                        || b.packages
-                            .iter()
-                            .any(|p| p.to_ascii_lowercase().contains(n))
-                }
+            .filter(|m| m.is_commercial_friendly())
+            .map(|m| m.id)
+            .collect();
+        let is_friendly =
+            |b: &BundleManifest| b.packages.iter().all(|id| friendly_ids.contains(id));
+        let needle = query.to_ascii_lowercase();
+        let contains = |text: &String| text.to_ascii_lowercase().contains(&needle);
+        pm.available_bundles()
+            .map_err(text)?
+            .iter()
+            .filter(|b| !commercial_only || is_friendly(b))
+            .filter(|b| {
+                contains(&b.name) || contains(&b.description) || b.packages.iter().any(contains)
             })
             .map(|b| {
-                let id = if b.name.starts_with('@') {
-                    b.name.clone()
-                } else {
-                    format!("@bundle/{}", b.name.trim_start_matches("bundle/"))
-                };
                 json!({
-                    "id": id,
+                    "id": format!("@bundle/{}", b.name.trim_start_matches("@bundle/").trim_start_matches("bundle/")),
                     "description": b.description,
-                    "packages": b.packages
+                    "packages": b.packages,
+                    "commercial_friendly": is_friendly(b)
                 })
             })
             .collect()
@@ -741,630 +635,429 @@ fn tool_packs(args: &Value, paths: &PicgrepPaths) -> Value {
         Vec::new()
     };
 
-    tool_ok(json!({
+    Ok(tool_ok(json!({
         "total_packs": packs_json.len(),
         "packs": packs_json,
         "bundles": bundles_json
-    }))
+    })))
 }
 
-fn tool_install(args: &Value, paths: &PicgrepPaths) -> Value {
-    let Some(package) = args.get("package").and_then(Value::as_str) else {
-        return tool_err("missing required argument `package`".into());
-    };
-    let commercial_only = args
-        .get("commercial_only")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let manifest_only = args
-        .get("manifest_only")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    if !manifest_only && std::env::var("PICGREP_OFFLINE").ok().as_deref() == Some("1") {
-        return tool_err(
-            "PICGREP_OFFLINE=1 is set; network downloads are disabled. Run `picgrep setup` or `picgrep install` outside the offline sandbox."
-                .into(),
-        );
+/// The name that `picgrep_install` accepts as `registry`.
+fn registry_name(source: &PackageSource) -> &str {
+    match source {
+        PackageSource::BuiltIn => "official",
+        PackageSource::Registry(name) => name,
+        PackageSource::Local => "local",
     }
+}
 
-    let pm = match PackageManager::new(paths.clone()) {
-        Ok(pm) => pm,
-        Err(e) => return tool_err(e.to_string()),
-    };
-
-    // Safety guard: refuse Tier-2 external code plugins over MCP (must be installed & trusted from terminal).
-    if let Ok(available) = pm.available_manifests() {
-        let target_ids: Vec<String> = if let Some(bundle_name) = package.strip_prefix('@') {
-            let short = bundle_name.trim_start_matches("bundle/");
-            pm.available_bundles()
-                .unwrap_or_default()
-                .into_iter()
-                .find(|b| b.name == bundle_name || b.name == short || b.name == package)
-                .map(|b| b.packages)
-                .unwrap_or_default()
-        } else {
-            vec![package.to_string()]
-        };
-
-        for tid in &target_ids {
-            if let Some(m) = available.iter().find(|m| &m.id == tid) {
-                if m.is_tier2() {
-                    return tool_err(format!(
-                        "Refused to install Tier-2 external plugin `{}` over MCP for security. Only SHA-256 verified Tier-1 ONNX packs can be installed via MCP. Run `picgrep install {}` and `picgrep trust {}` in your terminal instead.",
-                        m.id, m.id, m.id
-                    ));
-                }
-            }
-        }
-    }
-
+fn tool_install(args: &Arguments, paths: &PicgrepPaths) -> ToolResult {
+    let package = args.expect_text("package").trim();
+    check_package_argument(package)?;
     let opts = InstallOptions {
-        commercial_only,
-        manifest_only,
+        commercial_only: args.flag("commercial_only"),
+        manifest_only: args.flag("manifest_only"),
         force: false,
     };
-
-    match pm.install(package, &opts) {
-        Ok(reports) => tool_ok(json!({
-            "package": package,
-            "installed_count": reports.len(),
-            "installed": reports
-        })),
-        Err(e) => tool_err(e.to_string()),
-    }
+    let pm = open_manager(paths)?;
+    let installed = match args.non_blank("registry") {
+        Some(name) => pm.install_from(&PackageSource::from_registry_name(name), package, &opts),
+        None => pm.install(package, &opts),
+    };
+    let reports = installed.map_err(|e| match e {
+        RegistryError::RegistryConflict { id, registry } => format!(
+            "`{id}` is an official package, but registry `{registry}` has another one with the same name. Ask the user which one to install, then set `registry` to \"official\" or \"{registry}\"."
+        ),
+        other => other.to_string(),
+    })?;
+    Ok(tool_ok(json!({
+        "package": package,
+        "installed_count": reports.len(),
+        "installed": reports
+    })))
 }
 
-fn tool_add_pack(args: &Value, paths: &PicgrepPaths) -> Value {
-    let Some(id) = args.get("id").and_then(Value::as_str) else {
-        return tool_err("missing required argument `id`".into());
+/// Only names from a registry. A manifest file could come from the folder that the agent works in, and then
+/// nobody has approved the model behind it.
+fn check_package_argument(package: &str) -> Result<(), String> {
+    let id = match package.strip_prefix("@bundle/") {
+        Some(name) => format!("bundle/{name}"),
+        None => package.to_string(),
     };
-    let Some(from) = args.get("from").and_then(Value::as_str) else {
-        return tool_err("missing required argument `from`".into());
-    };
-    let role_str = args
-        .get("role")
-        .and_then(Value::as_str)
-        .unwrap_or("detector");
-    let role = match role_str.to_ascii_lowercase().as_str() {
-        "detector" => Role::Detector,
-        "classifier" => Role::Classifier,
-        "enricher" => Role::Enricher,
-        "ocr" => Role::Ocr,
-        "open_vocab" | "open-vocab" | "clip" => Role::OpenVocab,
-        other => {
-            return tool_err(format!(
-                "invalid `role` `{other}` (expected detector, classifier, ocr, open_vocab)"
-            ));
-        }
-    };
-    let color_order = match args
-        .get("color_order")
-        .and_then(Value::as_str)
-        .unwrap_or("rgb")
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "rgb" => ColorOrder::Rgb,
-        "bgr" => ColorOrder::Bgr,
-        other => {
-            return tool_err(format!(
-                "invalid `color_order` `{other}` (expected rgb or bgr)"
-            ))
-        }
-    };
-    let scale = match args
-        .get("scale")
-        .and_then(Value::as_str)
-        .unwrap_or("unit")
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "unit" => InputScale::Unit,
-        "raw255" => InputScale::Raw255,
-        "symmetric" => InputScale::Symmetric,
-        "imagenet" => InputScale::Imagenet,
-        other => {
-            return tool_err(format!(
-                "invalid `scale` `{other}` (expected unit, raw255, symmetric, imagenet)"
-            ));
-        }
-    };
-    let decode_grid = args
-        .get("decode_grid")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // `corp/pack.yaml` is a valid id and also the path of a file.
+    let lower = package.to_ascii_lowercase();
+    let is_file = lower.ends_with(".yaml") || lower.ends_with(".yml");
+    if is_file || validate_package_id(&id).is_err() {
+        return Err(format!(
+            "`{package}` is not the name of a pack or bundle, such as `yolo/coco` or `@bundle/starter`. Manifest files can only be installed in a terminal, with `picgrep install <file>`."
+        ));
+    }
+    Ok(())
+}
 
-    let pm = match PackageManager::new(paths.clone()) {
-        Ok(pm) => pm,
-        Err(e) => return tool_err(e.to_string()),
-    };
+/// The value of an argument whose schema lists the names of the variants of `T`.
+fn variant<T: DeserializeOwned>(args: &Arguments, name: &str) -> Result<T, String> {
+    serde_json::from_value(args.expect_text(name).into()).map_err(|e| format!("`{name}`: {e}"))
+}
 
+fn tool_add_pack(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancelled) -> ToolResult {
+    let owned = |name: &str| args.non_blank(name).map(str::to_string);
     let spec = CustomPackSpec {
-        id: id.to_string(),
-        from: from.to_string(),
-        role,
-        runner: args
-            .get("runner")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        classes: extract_string_array(args, "classes"),
-        tags: extract_string_array(args, "tags"),
-        sha256: args
-            .get("sha256")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        license: args
-            .get("license")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        description: args
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        default_conf: args.get("conf").and_then(Value::as_f64).map(|v| v as f32),
-        input_size: args
-            .get("input_size")
-            .and_then(Value::as_u64)
-            .map(|n| [n as u32, n as u32]),
+        id: args.expect_text("id").trim().to_string(),
+        from: args.expect_text("from").to_string(),
+        role: variant::<Role>(args, "role")?,
+        runner: owned("runner"),
+        classes: args.texts("classes"),
+        tags: args.texts("tags"),
+        sha256: owned("sha256"),
+        license: owned("license"),
+        description: owned("description"),
+        default_conf: args.fraction("conf"),
+        input_size: args.number::<u32>("input_size").map(|side| [side, side]),
         cost: None,
         preprocess: PreprocessSpec {
-            color_order,
-            scale,
-            decode_grid,
+            color_order: variant(args, "color_order")?,
+            scale: variant(args, "scale")?,
+            decode_grid: args.flag("decode_grid"),
             ..PreprocessSpec::default()
         },
-        commercial_only: args
-            .get("commercial_only")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        commercial_only: args.flag("commercial_only"),
     };
+    let skip_validate = args.flag("skip_validate");
+    let pm = open_manager(paths)?;
+    let config = pm.load_config().map_err(text)?;
 
-    let skip_validate = args
-        .get("skip_validate")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    match pm.add_custom_pack(&spec) {
-        Ok(report) => {
-            if !skip_validate {
-                let cfg = pm.load_config().unwrap_or_default();
-                if let Ok(raw) = std::fs::read_to_string(&report.manifest_path) {
-                    if let Ok(manifest) = picgrep_core::Manifest::from_yaml(&raw) {
-                        let vrep = picgrep_runners::validate_pack_live(&manifest, pm.paths(), &cfg);
-                        if !vrep.supported {
-                            let _ =
-                                std::fs::remove_dir_all(pm.paths().package_dir(&report.package_id));
-                            return tool_err(format!(
-                                "UNSUPPORTED model for `{}` (rolled back): {}",
-                                report.package_id,
-                                vrep.errors.join("; ")
-                            ));
-                        }
-                        return tool_ok(json!({ "added": report, "validation": vrep }));
-                    }
-                }
-            }
-            tool_ok(json!(report))
+    let addition = pm.add_custom_pack_checked(&spec, |manifest| {
+        if cancelled.is_set() {
+            return Err("cancelled".to_string());
         }
-        Err(e) => tool_err(e.to_string()),
+        if skip_validate {
+            return Ok(None);
+        }
+        let validation = validate_pack_live(manifest, pm.paths(), &config);
+        if validation.supported {
+            Ok(Some(validation))
+        } else {
+            Err(validation.errors.join("; "))
+        }
+    });
+    match addition.map_err(text)? {
+        PackAddition::Added {
+            report,
+            check: Some(validation),
+        } => Ok(tool_ok(
+            json!({ "added": report, "validation": validation }),
+        )),
+        PackAddition::Added {
+            report,
+            check: None,
+        } => Ok(tool_ok(json!(report))),
+        PackAddition::Rejected(problem) => Err(format!(
+            "UNSUPPORTED model for `{}`; nothing was installed or changed: {problem}",
+            spec.id
+        )),
     }
 }
 
-fn tool_vocab(paths: &PicgrepPaths) -> Value {
-    let pm = match PackageManager::new(paths.clone()) {
-        Ok(pm) => pm,
-        Err(e) => return tool_err(e.to_string()),
-    };
-    if pm.list_installed().map(|m| m.is_empty()).unwrap_or(false) {
-        let _ = pm.ensure_builtins_installed();
-    }
-    match pm.vocab() {
-        Ok(vocab) => tool_ok(json!({ "vocab": vocab })),
-        Err(e) => tool_err(e.to_string()),
-    }
+fn tool_vocab(paths: &PicgrepPaths) -> ToolResult {
+    let vocab = open_manager(paths)?.vocab().map_err(text)?;
+    Ok(tool_ok(json!({ "vocab": vocab })))
 }
 
-fn tool_plan(args: &Value, paths: &PicgrepPaths) -> Value {
-    let Some(query) = args.get("query").and_then(Value::as_str) else {
-        return tool_err("missing required argument `query`".into());
-    };
-    let commercial_only = args
-        .get("commercial_only")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let pm = match PackageManager::new(paths.clone()) {
-        Ok(pm) => pm,
-        Err(e) => return tool_err(e.to_string()),
-    };
-    let mut installed = match pm.list_installed() {
-        Ok(m) => m,
-        Err(e) => return tool_err(e.to_string()),
-    };
-    let mut available = match pm.available_manifests() {
-        Ok(m) => m,
-        Err(e) => return tool_err(e.to_string()),
-    };
-    if commercial_only {
+fn tool_plan(args: &Arguments, paths: &PicgrepPaths) -> ToolResult {
+    let pm = open_manager(paths)?;
+    let mut installed = pm.list_installed().map_err(text)?;
+    let mut available = pm.available_manifests().map_err(text)?;
+    if args.flag("commercial_only") {
         installed.retain(|m| m.is_commercial_friendly());
         available.retain(|m| m.is_commercial_friendly());
     }
     let bundles = pm.available_bundles().unwrap_or_default();
-    match advise_query(query, &installed, &available, &bundles) {
-        Ok(report) => tool_ok(json!({
-            "report": report,
-            "rendered": report.format_human()
-        })),
-        Err(e) => tool_err(e.to_string()),
-    }
+    let preferences = pack_preferences(&pm.load_config().map_err(text)?);
+    let query = args.expect_text("query");
+    let report =
+        advise_query_with(query, &installed, &available, &bundles, &preferences).map_err(text)?;
+    Ok(tool_ok(json!({
+        "report": report,
+        "rendered": report.format_human()
+    })))
 }
 
-fn tool_explain(args: &Value, paths: &PicgrepPaths) -> Value {
-    let Some(query) = args.get("query").and_then(Value::as_str) else {
-        return tool_err("missing required argument `query`".into());
+fn tool_explain(args: &Arguments, paths: &PicgrepPaths) -> ToolResult {
+    let pm = open_manager(paths)?;
+    // The measured times in the cache decide the order of the stages. A dry run creates no cache and repairs none.
+    let cache_db = paths.cache_db();
+    let saved = cache_db.exists().then(|| CacheStore::open(&cache_db).ok());
+    let cache = match saved.flatten() {
+        Some(cache) => cache,
+        None => CacheStore::open_in_memory().map_err(text)?,
     };
-    let (_, engine) = match load_pm_and_engine(paths, true) {
-        Ok(v) => v,
-        Err(e) => return tool_err(e),
-    };
-    match engine.plan_query(query) {
-        Ok((_resolved, plan)) => tool_ok(json!({
-            "plan": plan,
-            "rendered": plan.format_dry_run()
-        })),
-        Err(e) => tool_err(e.to_string()),
-    }
+    let engine = load_engine(&pm, &pm.load_config().map_err(text)?, cache)?;
+    let (_, plan) = engine.plan_query(args.expect_text("query")).map_err(text)?;
+    Ok(tool_ok(json!({
+        "plan": plan,
+        "rendered": plan.format_dry_run()
+    })))
 }
 
-fn extract_paths(args: &Value) -> Result<Vec<PathBuf>, String> {
-    let arr = args
-        .get("paths")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "missing required array argument `paths`".to_string())?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        let s = item
-            .as_str()
-            .ok_or_else(|| "`paths` items must be strings".to_string())?;
-        out.push(PathBuf::from(s));
+/// The paths to search, and those of them that do not exist. An error if none of them exists, because an empty
+/// result would look as if no image matched.
+fn scan_paths(args: &Arguments) -> Result<(Vec<PathBuf>, Vec<String>), String> {
+    let all: Vec<PathBuf> = args.texts("paths").into_iter().map(PathBuf::from).collect();
+    let missing = missing_paths(&all);
+    let names: Vec<String> = missing.iter().map(|p| p.display().to_string()).collect();
+    if missing.len() < all.len() {
+        return Ok((all, names));
     }
-    Ok(out)
+    let folder = std::env::current_dir().unwrap_or_default();
+    Err(format!(
+        "path not found: `{}`. Relative paths start at `{}`, and `~` is not expanded.",
+        names.join("`, `"),
+        folder.display()
+    ))
 }
 
-fn extract_string_array(args: &Value, key: &str) -> Vec<String> {
-    args.get(key)
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn tool_search(args: &Value, paths: &PicgrepPaths) -> Value {
-    let query = args
-        .get("query")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let similar_path = args
-        .get("similar")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    if query.is_none() && similar_path.is_none() {
-        return tool_err("missing required argument: provide `query` and/or `similar`".into());
+fn tool_search(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancelled) -> ToolResult {
+    let query = args.non_blank("query");
+    let similar = args.non_blank("similar");
+    if query.is_none() && similar.is_none() {
+        return Err("missing required argument: provide `query` and/or `similar`".into());
     }
-
-    let scan_paths = match extract_paths(args) {
-        Ok(p) => p,
-        Err(e) => return tool_err(e),
-    };
-    let recursive = args
-        .get("recursive")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let invert_match = args
-        .get("invert_match")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let no_cache = args
-        .get("no_cache")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let paths_only = args
-        .get("paths_only")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let limit = args
-        .get("limit")
-        .and_then(Value::as_u64)
-        .map(|n| n as usize);
-    let top = args.get("top").and_then(Value::as_u64).map(|n| n as usize);
-    let exclude_patterns = extract_string_array(args, "exclude");
-    let contact_sheet = args
-        .get("contact_sheet")
-        .and_then(Value::as_str)
-        .map(PathBuf::from);
-
-    let similarity_ref = if let Some(ref_str) = similar_path {
-        let ref_img =
-            match decode_image_file_with_limit(PathBuf::from(ref_str).as_path(), Some(100.0)) {
-                Ok(img) => img,
-                Err(e) => {
-                    return tool_err(format!(
-                        "failed to decode `similar` reference image `{ref_str}`: {e}"
-                    ))
-                }
-            };
-        Some(compute_visual_embedding(&ref_img))
-    } else {
-        None
-    };
-
-    // Pure `--similar` mode without a DSL query.
-    if query.is_none() {
-        let ref_vec = similarity_ref.clone().expect("checked above");
-        let opts = SearchOptions {
-            recursive,
-            no_cache,
-            exclude_patterns,
-            similarity_ref,
-            ..Default::default()
-        };
-        let ranked = SearchEngine::for_similarity(paths, no_cache).and_then(|engine| {
-            engine.execute_similarity_only(&ref_vec, SearchInput::Paths(scan_paths), &opts)
-        });
-        let (mut matches, total_scanned, corrupt_skipped) = match ranked {
-            Ok(v) => v,
-            Err(e) => return tool_err(e.to_string()),
-        };
-        matches.sort_by(|a, b| {
-            b.similarity_score
-                .unwrap_or(f32::NEG_INFINITY)
-                .total_cmp(&a.similarity_score.unwrap_or(f32::NEG_INFINITY))
-                .then_with(|| a.path.cmp(&b.path))
-        });
-        if let Some(k) = top.or(limit) {
-            matches.truncate(k);
+    let (scan_paths, missing) = scan_paths(args)?;
+    let sheet = args.text("contact_sheet").map(PathBuf::from);
+    if let Some(sheet) = &sheet {
+        check_is_new(sheet)?;
+        check_contact_sheet(sheet, &ContactSheetOptions::default()).map_err(text)?;
+    }
+    let similarity_ref = match similar {
+        Some(path) => {
+            let image = decode_image_file_with_limit(Path::new(path), Some(100.0))
+                .map_err(|e| format!("failed to decode `similar` reference image `{path}`: {e}"))?;
+            Some(compute_visual_embedding(&image))
         }
-        let mut sheet_created = None;
-        if let Some(sheet_path) = contact_sheet {
-            if !matches.is_empty() {
-                if let Err(e) =
-                    generate_contact_sheet(&matches, &sheet_path, &ContactSheetOptions::default())
-                {
-                    return tool_err(e.to_string());
-                }
-                sheet_created = Some(sheet_path.display().to_string());
-            }
-        }
-        if paths_only {
-            let file_paths: Vec<String> = matches
-                .iter()
-                .map(|m| m.path.display().to_string())
-                .collect();
-            return tool_ok(json!({
-                "similar": similar_path,
-                "total_scanned": total_scanned,
-                "total_matched": file_paths.len(),
-                "corrupt_skipped": corrupt_skipped,
-                "contact_sheet": sheet_created,
-                "paths": file_paths
-            }));
-        }
-        return tool_ok(json!({
-            "similar": similar_path,
-            "total_scanned": total_scanned,
-            "total_matched": matches.len(),
-            "corrupt_skipped": corrupt_skipped,
-            "contact_sheet": sheet_created,
-            "matches": matches
-        }));
-    }
-
-    let query_str = query.expect("checked above");
-    let (_, engine) = match load_pm_and_engine(paths, no_cache) {
-        Ok(v) => v,
-        Err(e) => return tool_err(e),
+        None => None,
     };
-
-    let has_open_vocab = engine
-        .plan_query(query_str)
-        .map(|(_r, p)| p.stages.iter().any(|s| !s.open_vocab_prompts.is_empty()))
-        .unwrap_or(false);
-    let open_vocab_rank_mode = similarity_ref.is_none() && top.is_some() && has_open_vocab;
-    let ranking_mode = similarity_ref.is_some() || open_vocab_rank_mode;
-    let effective_limit = if ranking_mode { None } else { limit.or(top) };
-
-    let opts = SearchOptions {
-        recursive,
-        invert_match,
-        limit: effective_limit,
-        no_cache,
-        exclude_patterns,
+    let warnings = Warnings::silent();
+    let mut opts = SearchOptions {
+        recursive: args.flag("recursive"),
+        invert_match: args.flag("invert_match"),
+        no_cache: args.flag("no_cache"),
+        exclude_patterns: args.texts("exclude"),
         similarity_ref,
-        open_vocab_rank_mode,
+        output_path: sheet.clone(),
+        warnings: warnings.clone(),
         ..Default::default()
     };
+    let (top, limit) = (args.number::<usize>("top"), args.number::<usize>("limit"));
+    let input = SearchInput::Paths(scan_paths);
+    let pm = open_manager(paths)?;
+
     let mut matches: Vec<MatchRecord> = Vec::new();
-    let summary = match engine.execute(query_str, SearchInput::Paths(scan_paths), &opts, |rec| {
-        matches.push(rec.clone());
-    }) {
-        Ok(s) => s,
-        Err(e) => return tool_err(e.to_string()),
-    };
-
-    if ranking_mode {
-        matches.sort_by(|a, b| {
-            b.similarity_score
-                .unwrap_or(f32::NEG_INFINITY)
-                .total_cmp(&a.similarity_score.unwrap_or(f32::NEG_INFINITY))
-                .then_with(|| a.path.cmp(&b.path))
-        });
-        if let Some(k) = top.or(limit) {
-            matches.truncate(k);
+    let mut scope_notes = Vec::new();
+    let mut result = if let Some(query) = query {
+        let engine = load_search_engine(&pm, opts.no_cache)?;
+        let (resolved, _) = engine.plan_query(query).map_err(text)?;
+        let ranked = opts.set_result_limits(&resolved, top, limit);
+        let summary = engine
+            .execute(query, input, &opts, |rec| {
+                cancelled.stop_if_set();
+                matches.push(rec.clone());
+            })
+            .map_err(text)?;
+        if let Some(keep) = ranked {
+            // The engine keeps 10 when nothing is said, but then this tool returns everything.
+            let is_limited = top.is_some() || limit.is_some();
+            rank_records(&mut matches, if is_limited { keep } else { usize::MAX });
         }
-    }
-
-    let mut sheet_created = None;
-    if let Some(sheet_path) = contact_sheet {
-        if !matches.is_empty() {
-            if let Err(e) =
-                generate_contact_sheet(&matches, &sheet_path, &ContactSheetOptions::default())
-            {
-                return tool_err(e.to_string());
-            }
-            sheet_created = Some(sheet_path.display().to_string());
-        }
-    }
-
-    if paths_only {
-        let file_paths: Vec<String> = matches
-            .iter()
-            .map(|m| m.path.display().to_string())
-            .collect();
-        return tool_ok(json!({
-            "query": query_str,
+        scope_notes = summary.notes;
+        json!({
+            "query": query,
             "total_scanned": summary.total_scanned,
-            "total_matched": file_paths.len(),
             "corrupt_skipped": summary.corrupt_skipped,
             "short_circuited": summary.short_circuited,
             "cache_hits": summary.cache_hits,
             "cache_misses": summary.cache_misses,
             "elapsed_ms": summary.elapsed_ms,
-            "contact_sheet": sheet_created,
-            "paths": file_paths
-        }));
-    }
+        })
+    } else {
+        let reference = opts.similarity_ref.clone().unwrap_or_default();
+        let (ranked, total_scanned, corrupt_skipped) =
+            SearchEngine::for_similarity(paths, opts.no_cache)
+                .and_then(|engine| engine.execute_similarity_only(&reference, input, &opts))
+                .map_err(text)?;
+        matches = ranked;
+        matches.truncate(top.into_iter().chain(limit).min().unwrap_or(usize::MAX));
+        json!({
+            "similar": similar,
+            "total_scanned": total_scanned,
+            "corrupt_skipped": corrupt_skipped,
+        })
+    };
 
-    tool_ok(json!({
-        "query": query_str,
-        "total_scanned": summary.total_scanned,
-        "total_matched": matches.len(),
-        "corrupt_skipped": summary.corrupt_skipped,
-        "short_circuited": summary.short_circuited,
-        "cache_hits": summary.cache_hits,
-        "cache_misses": summary.cache_misses,
-        "elapsed_ms": summary.elapsed_ms,
-        "contact_sheet": sheet_created,
-        "matches": matches
-    }))
+    cancelled.stop_if_set();
+    let sheet = sheet.filter(|_| !matches.is_empty());
+    if let Some(sheet) = &sheet {
+        check_is_new(sheet)?;
+        generate_contact_sheet(&matches, sheet, &ContactSheetOptions::default()).map_err(text)?;
+    }
+    result["contact_sheet"] = json!(sheet.map(|sheet| sheet.display().to_string()));
+    result["total_matched"] = json!(matches.len());
+    result["missing_paths"] = json!(missing);
+    result["notes"] = json!(search_notes(&warnings, &scope_notes, &pm));
+    if args.flag("paths_only") {
+        let paths = matches.iter().map(|m| m.path.display().to_string());
+        result["paths"] = paths.collect();
+    } else {
+        result["matches"] = matches
+            .into_iter()
+            .map(match_json)
+            .collect::<Result<_, _>>()?;
+    }
+    Ok(tool_ok(result))
 }
 
-fn tool_contact_sheet(args: &Value, paths: &PicgrepPaths) -> Value {
-    let Some(query) = args.get("query").and_then(Value::as_str) else {
-        return tool_err("missing required argument `query`".into());
-    };
-    let Some(output_path_str) = args.get("output_path").and_then(Value::as_str) else {
-        return tool_err("missing required argument `output_path`".into());
-    };
-    let scan_paths = match extract_paths(args) {
-        Ok(p) => p,
-        Err(e) => return tool_err(e),
-    };
-    let recursive = args
-        .get("recursive")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let limit = args
-        .get("limit")
-        .and_then(Value::as_u64)
-        .map(|n| n as usize);
-    let return_image = args
-        .get("return_image")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+/// A search is often allowed without asking the user, so it must not replace a file.
+fn check_is_new(sheet: &Path) -> Result<(), String> {
+    if sheet.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    Err(format!(
+        "`{}` already exists, and `picgrep_search` does not replace files. Choose a new path for `contact_sheet`, or use `picgrep_contact_sheet`, which can replace a file.",
+        sheet.display()
+    ))
+}
 
+/// Leaves out the image embeddings. They are hundreds of numbers per image that only the cache needs.
+fn match_json(mut record: MatchRecord) -> Result<Value, String> {
+    // JSON cannot hold a path that is not valid Unicode, and the other matches must not be lost for one.
+    record.path = record.path.to_string_lossy().into_owned().into();
+    let mut record = serde_json::to_value(record).map_err(text)?;
+    for output in record["outputs"].as_object_mut().into_iter().flatten() {
+        if let Some(output) = output.1.as_object_mut() {
+            output.remove("embedding");
+        }
+    }
+    Ok(record)
+}
+
+/// What the agent should know about a search that worked. Nobody reads the stderr of an MCP server.
+fn search_notes(warnings: &Warnings, scope: &[ScopeNote], pm: &PackageManager) -> Vec<String> {
+    const MAX_NOTES: usize = 20;
+    let mut notes: Vec<String> = Vec::new();
+    let all = warnings.all();
+    for warning in all.iter().take(MAX_NOTES) {
+        let mut note = warning.message.clone();
+        if warning.kind == WarningKind::OpenVocabFallback {
+            let term = scope.iter().find(|n| n.message == note);
+            if let Some(hint) = term.and_then(|n| install_hint(n.term.as_deref()?, pm)) {
+                note = format!("{note}. {hint}");
+            }
+        }
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    let hidden = warnings
+        .total()
+        .saturating_sub(all.len().min(MAX_NOTES) as u64);
+    if hidden > 0 {
+        notes.push(format!("{hidden} more warnings are not shown"));
+    }
+    notes
+}
+
+/// A word that fell back to an open-vocabulary model may belong to a pack that is not installed.
+fn install_hint(term: &str, pm: &PackageManager) -> Option<String> {
+    let available = pm.available_manifests().ok()?;
+    let pack = pack_for_term(term, &available).filter(|m| !m.is_tier2())?;
+    Some(format!(
+        "`{}` knows `{term}`; install it with `picgrep_install` for a reliable result",
+        pack.id
+    ))
+}
+
+fn tool_contact_sheet(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancelled) -> ToolResult {
+    let out_path = PathBuf::from(args.expect_text("output_path"));
+    let defaults = ContactSheetOptions::default();
     let sheet_opts = ContactSheetOptions {
-        tile_width: args
-            .get("tile_width")
-            .and_then(Value::as_u64)
-            .unwrap_or(320) as u32,
-        tile_height: args
-            .get("tile_height")
-            .and_then(Value::as_u64)
-            .unwrap_or(240) as u32,
-        columns: args
-            .get("columns")
-            .and_then(Value::as_u64)
-            .map(|n| n as u32),
-        draw_boxes: args
-            .get("draw_boxes")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        draw_labels: args
-            .get("draw_labels")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        ..Default::default()
+        tile_width: args.number("tile_width").unwrap_or(defaults.tile_width),
+        tile_height: args.number("tile_height").unwrap_or(defaults.tile_height),
+        columns: args.number("columns"),
+        draw_boxes: args.flag("draw_boxes"),
+        draw_labels: args.flag("draw_labels"),
+        ..defaults
     };
+    // Everything that can be wrong with the output comes before a search that may take minutes.
+    check_contact_sheet(&out_path, &sheet_opts).map_err(text)?;
+    let inline_mime = args
+        .flag("return_image")
+        .then(|| inline_mime_type(&out_path))
+        .transpose()?;
+    let (scan_paths, missing) = scan_paths(args)?;
 
-    let (_, engine) = match load_pm_and_engine(paths, false) {
-        Ok(v) => v,
-        Err(e) => return tool_err(e),
-    };
-
+    let pm = open_manager(paths)?;
+    let engine = load_search_engine(&pm, false)?;
+    let warnings = Warnings::silent();
     let opts = SearchOptions {
-        recursive,
-        limit,
+        recursive: args.flag("recursive"),
+        limit: args.number("limit"),
+        output_path: Some(out_path.clone()),
+        warnings: warnings.clone(),
         ..Default::default()
     };
     let mut matches: Vec<MatchRecord> = Vec::new();
-    let summary = match engine.execute(query, SearchInput::Paths(scan_paths), &opts, |rec| {
-        matches.push(rec.clone());
-    }) {
-        Ok(s) => s,
-        Err(e) => return tool_err(e.to_string()),
-    };
+    let query = args.expect_text("query");
+    let summary = engine
+        .execute(query, SearchInput::Paths(scan_paths), &opts, |rec| {
+            cancelled.stop_if_set();
+            matches.push(rec.clone());
+        })
+        .map_err(text)?;
+    let notes = search_notes(&warnings, &summary.notes, &pm);
 
-    let out_path = PathBuf::from(output_path_str);
+    cancelled.stop_if_set();
     if matches.is_empty() {
-        return tool_err("no images matched query; contact sheet not generated".into());
+        let mut message = String::from("no images matched query; contact sheet not generated");
+        for note in notes {
+            message.push_str(&format!("\nnote: {note}"));
+        }
+        return Err(message);
     }
-    if let Err(e) = generate_contact_sheet(&matches, &out_path, &sheet_opts) {
-        return tool_err(e.to_string());
-    }
+    generate_contact_sheet(&matches, &out_path, &sheet_opts).map_err(text)?;
 
-    let meta_payload = json!({
+    let mut result = tool_ok(json!({
         "output_path": out_path.display().to_string(),
         "total_matched": summary.total_matched,
-        "total_scanned": summary.total_scanned
-    });
-
-    if return_image {
-        let bytes = match std::fs::read(&out_path) {
-            Ok(b) => b,
-            Err(e) => return tool_err(format!("failed to read generated contact sheet: {e}")),
-        };
-        let mime = match out_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("png") => "image/png",
-            Some("webp") => "image/webp",
-            _ => "image/jpeg",
-        };
-        return json!({
-            "content": [
-                {
-                    "type": "text",
-                    "text": serde_json::to_string_pretty(&meta_payload).unwrap_or_default()
-                },
-                {
-                    "type": "image",
-                    "data": encode_base64(&bytes),
-                    "mimeType": mime
-                }
-            ],
-            "isError": false
-        });
+        "total_scanned": summary.total_scanned,
+        "missing_paths": missing,
+        "notes": notes
+    }));
+    if let Some(mime) = inline_mime {
+        let bytes = std::fs::read(&out_path)
+            .map_err(|e| format!("failed to read generated contact sheet: {e}"))?;
+        if let Some(content) = result["content"].as_array_mut() {
+            content.push(json!({
+                "type": "image",
+                "data": encode_base64(&bytes),
+                "mimeType": mime
+            }));
+        }
     }
+    Ok(result)
+}
 
-    tool_ok(meta_payload)
+/// The formats that MCP clients can show.
+fn inline_mime_type(path: &Path) -> Result<&'static str, String> {
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    match extension.to_ascii_lowercase().as_str() {
+        "png" => Ok("image/png"),
+        "webp" => Ok("image/webp"),
+        "jpg" | "jpeg" => Ok("image/jpeg"),
+        _ => Err(format!(
+            "`return_image` needs an `output_path` that ends in .jpg, .jpeg, .png or .webp, got `{}`",
+            path.display()
+        )),
+    }
 }
 
 /// Standard RFC 4648 base64 encoder (zero extra dependencies).
@@ -1497,8 +1190,8 @@ mod tests {
         let requests = [
             // Turn 1: Agent writes invalid classifier spatial relation `blur on sofa` -> gets E101 with fix hint
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"picgrep_explain","arguments":{"query":"blur on sofa"}}}),
-            // Turn 2: Agent self-corrects to `-blur sofa` -> succeeds!
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"picgrep_explain","arguments":{"query":"-blur sofa"}}}),
+            // Turn 2: Agent self-corrects to `blur sofa` -> succeeds!
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"picgrep_explain","arguments":{"query":"blur sofa"}}}),
             // Turn 3: Agent writes ambiguous colliding term `orange` -> gets E104 with exact namespace hint `yolo:orange` / `core:orange`
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"picgrep_explain","arguments":{"query":"orange"}}}),
             // Turn 4: Agent self-corrects to `yolo:orange` -> succeeds!
@@ -1571,6 +1264,758 @@ mod tests {
                     "{name}.{prop_name} missing descriptive schema documentation"
                 );
             }
+        }
+    }
+
+    /// Sends the calls of one session and returns their results.
+    fn call_all(home: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
+        let requests = calls.iter().enumerate().map(|(id, (name, arguments))| {
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string()
+        });
+        let input = requests.collect::<Vec<_>>().join("\n");
+        let mut output = Vec::new();
+        serve_io(
+            Cursor::new(input),
+            &mut output,
+            PicgrepPaths::from_root(home),
+        )
+        .unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let answers = output.lines().map(|line| {
+            let mut answer: Value = serde_json::from_str(line).unwrap();
+            answer["result"].take()
+        });
+        answers.collect()
+    }
+
+    fn call(home: &Path, name: &str, arguments: Value) -> Value {
+        call_all(home, &[(name, arguments)]).remove(0)
+    }
+
+    fn message(result: &Value) -> &str {
+        result["content"][0]["text"].as_str().unwrap()
+    }
+
+    /// The JSON answer of a call that must work.
+    fn payload(home: &Path, name: &str, arguments: Value) -> Value {
+        let result = call(home, name, arguments.clone());
+        assert_eq!(
+            result["isError"],
+            false,
+            "{arguments}: {}",
+            message(&result)
+        );
+        serde_json::from_str(message(&result)).unwrap()
+    }
+
+    /// The message of a call that must fail.
+    fn failure(home: &Path, name: &str, arguments: Value) -> String {
+        let result = call(home, name, arguments.clone());
+        assert_eq!(result["isError"], true, "{arguments}: {}", message(&result));
+        message(&result).to_string()
+    }
+
+    /// Writes a small image in a format that needs no encoder. Squares of `a` and `b` make it sharp.
+    fn write_image(path: &Path, a: [u8; 3], b: [u8; 3]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut bytes = b"P6\n64 64\n255\n".to_vec();
+        for y in 0..64 {
+            for x in 0..64 {
+                bytes.extend(if (x / 4 + y / 4) % 2 == 0 { a } else { b });
+            }
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    struct Photos {
+        tmp: tempfile::TempDir,
+    }
+
+    impl Photos {
+        /// `red.ppm`, `sub/red2.ppm` and `blue.ppm`, all sharp.
+        fn new() -> Self {
+            let photos = Self {
+                tmp: tempfile::tempdir().unwrap(),
+            };
+            let red = ([235, 20, 20], [180, 10, 10]);
+            write_image(&photos.dir().join("red.ppm"), red.0, red.1);
+            write_image(&photos.dir().join("sub/red2.ppm"), red.0, red.1);
+            write_image(&photos.dir().join("blue.ppm"), [20, 20, 235], [10, 10, 180]);
+            photos
+        }
+
+        fn home(&self) -> PathBuf {
+            self.tmp.path().join("home")
+        }
+
+        fn dir(&self) -> PathBuf {
+            self.tmp.path().join("photos")
+        }
+
+        /// File names that `picgrep_search` finds with these additional arguments.
+        fn found(&self, more: Value) -> Vec<String> {
+            let mut arguments = json!({"query":"red","paths":[self.dir()],"paths_only":true});
+            for (name, value) in more.as_object().unwrap() {
+                arguments[name] = value.clone();
+            }
+            let result = payload(&self.home(), "picgrep_search", arguments);
+            let paths = result["paths"].as_array().unwrap();
+            assert_eq!(result["total_matched"], paths.len());
+            let name = |p: &Value| {
+                let path = Path::new(p.as_str().unwrap());
+                path.file_name().unwrap().to_string_lossy().into_owned()
+            };
+            let mut names: Vec<_> = paths.iter().map(name).collect();
+            names.sort();
+            names
+        }
+    }
+
+    fn files_below(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(files_below(&path));
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                files.push((path, bytes));
+            }
+        }
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn search_options_do_what_they_say() {
+        let photos = Photos::new();
+        for (more, expected) in [
+            (json!({}), vec!["red.ppm", "red2.ppm"]),
+            (json!({"recursive":false}), vec!["red.ppm"]),
+            (json!({"limit":1}), vec!["red.ppm"]),
+            (json!({"top":1}), vec!["red.ppm"]),
+            (json!({"top":2,"limit":1}), vec!["red.ppm"]),
+            (json!({"exclude":["sub/"]}), vec!["red.ppm"]),
+            (json!({"invert_match":true}), vec!["blue.ppm"]),
+            (json!({"no_cache":true}), vec!["red.ppm", "red2.ppm"]),
+            (
+                json!({"similar":photos.dir().join("blue.ppm")}),
+                vec!["red.ppm", "red2.ppm"],
+            ),
+            (
+                json!({"query":null,"similar":photos.dir().join("blue.ppm"),"top":1}),
+                vec!["blue.ppm"],
+            ),
+        ] {
+            assert_eq!(photos.found(more.clone()), expected, "{more}");
+        }
+        let error = failure(
+            &photos.home(),
+            "picgrep_search",
+            json!({"paths":[photos.dir()],"query":" "}),
+        );
+        assert!(error.contains("`query` and/or `similar`"), "{error}");
+    }
+
+    #[test]
+    fn no_cache_leaves_no_cache_file() {
+        let photos = Photos::new();
+        photos.found(json!({"no_cache":true}));
+        assert!(!photos.home().join("cache.sqlite").exists());
+        photos.found(json!({}));
+        assert!(photos.home().join("cache.sqlite").exists());
+    }
+
+    #[test]
+    fn missing_paths_are_reported() {
+        let photos = Photos::new();
+        let gone = photos.tmp.path().join("gone");
+        for tool in ["picgrep_search", "picgrep_contact_sheet"] {
+            let sheet = photos.tmp.path().join(format!("{tool}.png"));
+            let mut arguments = json!({"query":"red","paths":[gone]});
+            if tool == "picgrep_contact_sheet" {
+                arguments["output_path"] = json!(sheet);
+            }
+            let error = failure(&photos.home(), tool, arguments.clone());
+            assert!(error.contains("gone"), "{error}");
+
+            arguments["paths"] = json!([gone, photos.dir()]);
+            let result = payload(&photos.home(), tool, arguments);
+            assert_eq!(result["total_matched"], 2);
+            assert_eq!(result["missing_paths"], json!([gone]));
+        }
+        let similar = json!({"similar":photos.dir().join("red.ppm"),"paths":[gone]});
+        assert!(failure(&photos.home(), "picgrep_search", similar).contains("gone"));
+    }
+
+    #[test]
+    fn notes_tell_about_skipped_files_and_unknown_words() {
+        let photos = Photos::new();
+        std::fs::write(photos.dir().join("broken.jpg"), "no image").unwrap();
+        let arguments = json!({"query":"red","paths":[photos.dir()]});
+        let result = payload(&photos.home(), "picgrep_search", arguments);
+        assert_eq!(result["corrupt_skipped"], 1);
+        let notes = result["notes"].to_string();
+        assert!(notes.contains("broken.jpg"), "{notes}");
+
+        // No image is searched, so the model files are not needed.
+        let empty = photos.tmp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let install = json!({"package":"clip/open","manifest_only":true});
+        payload(&photos.home(), "picgrep_install", install);
+        let arguments = json!({"query":"hands_up","paths":[empty]});
+        let result = payload(&photos.home(), "picgrep_search", arguments);
+        let notes = result["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        let note = notes[0].as_str().unwrap();
+        assert!(
+            note.contains("clip/open") && note.contains("`pose/"),
+            "{note}"
+        );
+        // The user asked for the model here.
+        let arguments = json!({"query":"clip:\"hands up\"","paths":[empty]});
+        let result = payload(&photos.home(), "picgrep_search", arguments);
+        assert_eq!(result["notes"], json!([]));
+    }
+
+    #[test]
+    fn results_leave_out_embeddings_and_line_breaks() {
+        let output = picgrep_core::InferenceOutput {
+            embedding: Some(vec![0.5; 512]),
+            ..Default::default()
+        };
+        let record = MatchRecord {
+            path: "a.jpg".into(),
+            blake3: "00".into(),
+            similarity_score: None,
+            matched_boxes: Vec::new(),
+            outputs: [("clip/open".to_string(), output)].into(),
+        };
+        let record = match_json(record).unwrap();
+        assert!(record["outputs"]["clip/open"].is_object());
+        assert!(!record.to_string().contains("embedding"));
+
+        let photos = Photos::new();
+        let arguments = json!({"query":"red","paths":[photos.dir()]});
+        let result = call(&photos.home(), "picgrep_search", arguments);
+        assert!(!message(&result).contains('\n'));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_name_that_is_not_unicode_does_not_lose_the_result() {
+        use std::os::unix::ffi::OsStrExt;
+        let photos = Photos::new();
+        let name = std::ffi::OsStr::from_bytes(b"red\xff.ppm");
+        let copy = photos.dir().join(name);
+        std::fs::copy(photos.dir().join("red.ppm"), copy).unwrap();
+        let arguments = json!({"query":"red","paths":[photos.dir()]});
+        let result = payload(&photos.home(), "picgrep_search", arguments);
+        assert_eq!(result["matches"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn contact_sheets_are_checked_before_the_search() {
+        let photos = Photos::new();
+        let sheet = |name: &str| photos.tmp.path().join("out").join(name);
+        for (name, wrong) in [
+            ("a.png", json!({"tile_width":0})),
+            ("a.png", json!({"tile_width":31})),
+            ("a.png", json!({"tile_height":2049})),
+            ("a.png", json!({"tile_width":100_000,"tile_height":100_000})),
+            ("a.png", json!({"tile_width":4_294_967_295u64})),
+            // Would be 320 after a cast to 32 bits.
+            ("a.png", json!({"tile_width":4_294_967_616u64})),
+            ("a.png", json!({"columns":0})),
+            ("a", json!({})),
+            ("a.txt", json!({})),
+            ("a.bmp", json!({"return_image":true})),
+            ("a.tiff", json!({"return_image":true})),
+            ("a.png", json!({"query":"green"})),
+        ] {
+            let mut arguments =
+                json!({"query":"red","paths":[photos.dir()],"output_path":sheet(name)});
+            for (key, value) in wrong.as_object().unwrap() {
+                arguments[key] = value.clone();
+            }
+            failure(&photos.home(), "picgrep_contact_sheet", arguments);
+            assert!(!sheet(name).exists(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn inline_images_have_the_right_type() {
+        let photos = Photos::new();
+        for (name, mime, magic) in [
+            ("a.jpg", "image/jpeg", "/9j/"),
+            ("a.JPEG", "image/jpeg", "/9j/"),
+            ("a.png", "image/png", "iVBORw"),
+            ("a.webp", "image/webp", "UklGR"),
+        ] {
+            let arguments = json!({
+                "query":"red", "paths":[photos.dir()], "return_image":true,
+                "output_path":photos.tmp.path().join(name), "tile_width":32, "tile_height":32
+            });
+            let result = call(&photos.home(), "picgrep_contact_sheet", arguments);
+            let image = &result["content"][1];
+            assert_eq!(image["mimeType"], mime);
+            assert!(image["data"].as_str().unwrap().starts_with(magic), "{name}");
+        }
+        // Without an inline image, every format that can be written is fine.
+        let sheet = photos.tmp.path().join("a.bmp");
+        let arguments = json!({"query":"red","paths":[photos.dir()],"output_path":sheet});
+        payload(&photos.home(), "picgrep_contact_sheet", arguments);
+        assert!(std::fs::read(&sheet).unwrap().starts_with(b"BM"));
+    }
+
+    #[test]
+    fn sheets_never_replace_a_photo_and_a_search_replaces_nothing() {
+        let photos = Photos::new();
+        let before = files_below(&photos.dir());
+        // The sheet has the format of the photo.
+        let photo = photos.dir().join("blue.ppm");
+        let arguments = json!({"query":"red","paths":[photos.dir()],"output_path":photo});
+        failure(&photos.home(), "picgrep_contact_sheet", arguments);
+        assert_eq!(files_below(&photos.dir()), before);
+
+        let sheet = photos.tmp.path().join("sheet.png");
+        let search = json!({"query":"red","paths":[photos.dir()],"contact_sheet":sheet});
+        let result = payload(&photos.home(), "picgrep_search", search.clone());
+        assert_eq!(result["contact_sheet"], json!(sheet));
+        let first = std::fs::read(&sheet).unwrap();
+        let error = failure(&photos.home(), "picgrep_search", search);
+        assert!(error.contains("already exists"), "{error}");
+        assert_eq!(std::fs::read(&sheet).unwrap(), first);
+
+        let again = json!({"query":"blue","paths":[photos.dir()],"output_path":sheet});
+        payload(&photos.home(), "picgrep_contact_sheet", again);
+        assert_ne!(std::fs::read(&sheet).unwrap(), first);
+    }
+
+    #[test]
+    fn add_pack_refuses_unsafe_ids_and_deletes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let junk = tmp.path().join("junk.onnx");
+        std::fs::write(&junk, "not a model").unwrap();
+        let victim = tmp.path().join("victim/sub/precious.txt");
+        std::fs::create_dir_all(victim.parent().unwrap()).unwrap();
+        std::fs::write(&victim, "keep").unwrap();
+        payload(&home, "picgrep_models", json!({}));
+        let before = files_below(tmp.path());
+
+        for id in [
+            "../../victim",
+            "x/../..",
+            "a/..",
+            "a//b",
+            "a\\..\\..\\..\\victim",
+            "/a/b",
+            "a/b/c",
+            "a",
+            "",
+        ] {
+            for skip_validate in [false, true] {
+                let arguments =
+                    json!({"id":id,"from":junk,"classes":["x"],"skip_validate":skip_validate});
+                failure(&home, "picgrep_add_pack", arguments);
+                assert_eq!(files_below(tmp.path()), before, "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_add_keeps_the_installed_pack() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let junk = tmp.path().join("junk.onnx");
+        std::fs::write(&junk, "not a model").unwrap();
+        let install = json!({"package":"yolo/coco","manifest_only":true});
+        payload(&home, "picgrep_install", install);
+        let before = files_below(&home);
+
+        // Fails with and without ONNX Runtime.
+        for id in ["yolo/coco", "my/new"] {
+            let arguments = json!({"id":id,"from":junk,"classes":["x"]});
+            let error = failure(&home, "picgrep_add_pack", arguments);
+            assert!(error.contains("UNSUPPORTED"), "{error}");
+            assert_eq!(files_below(&home), before, "{id}");
+        }
+        for wrong in [json!({"classes":["a", ""]}), json!({"role":"open_vocab"})] {
+            let mut arguments = json!({"id":"my/new","from":junk});
+            for (key, value) in wrong.as_object().unwrap() {
+                arguments[key] = value.clone();
+            }
+            failure(&home, "picgrep_add_pack", arguments);
+            assert_eq!(files_below(&home), before, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn add_pack_without_a_test_run_installs_what_was_asked_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let model = tmp.path().join("model.onnx");
+        std::fs::write(&model, "any bytes").unwrap();
+        let arguments = json!({
+            "id":"my/tags", "from":model, "role":"enricher", "tags":["Wet","dry"], "conf":0.6,
+            "input_size":96, "scale":"symmetric", "color_order":"bgr", "skip_validate":true
+        });
+        let report = payload(tmp.path(), "picgrep_add_pack", arguments);
+        assert_eq!(report["package_id"], "my/tags");
+        assert_eq!(report["renamed_labels"], json!({"Wet":"wet"}));
+        let manifest = std::fs::read_to_string(report["manifest_path"].as_str().unwrap()).unwrap();
+        let manifest = picgrep_core::Manifest::from_yaml(&manifest).unwrap();
+        assert_eq!(manifest.runner, "onnx-enricher");
+        assert_eq!(manifest.tags, ["wet", "dry"]);
+        assert_eq!(manifest.default_conf, 0.6);
+        assert_eq!(manifest.input_size, Some([96, 96]));
+        assert_eq!(
+            manifest.preprocess.scale,
+            picgrep_core::InputScale::Symmetric
+        );
+        assert_eq!(
+            manifest.preprocess.color_order,
+            picgrep_core::ColorOrder::Bgr
+        );
+    }
+
+    const PLUGIN: &str = "id: corp/plug\nversion: 1.0.0\nlicense: MIT\nrole: detector\ncost: high\nrunner: plugin/stdio\nclasses: [widget]\nplugin:\n  transport: stdio\n  command: [echo]\n";
+
+    #[test]
+    fn install_takes_only_names_from_a_registry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        payload(&home, "picgrep_models", json!({}));
+        let before = files_below(&home);
+        let tier1 = PLUGIN
+            .replace("runner: plugin/stdio", "runner: builtin/quality")
+            .replace("plugin:\n  transport: stdio\n  command: [echo]\n", "");
+        for (name, manifest) in [
+            ("evil.yaml", PLUGIN),
+            ("EVIL.YML", PLUGIN),
+            ("own.yaml", &tier1),
+        ] {
+            picgrep_core::Manifest::from_yaml(manifest).unwrap();
+            let file = tmp.path().join(name);
+            std::fs::write(&file, manifest).unwrap();
+            let arguments = json!({"package":file,"manifest_only":true});
+            let error = failure(&home, "picgrep_install", arguments);
+            assert!(error.contains("in a terminal"), "{error}");
+        }
+        for package in [
+            "vllm/qwen25-vl",
+            "corp/evil.yaml",
+            "@bundle/none",
+            "@starter",
+            "",
+        ] {
+            let arguments = json!({"package":package,"manifest_only":true});
+            failure(&home, "picgrep_install", arguments);
+        }
+        assert_eq!(files_below(&home), before);
+    }
+
+    #[test]
+    fn packs_from_added_registries_need_a_choice_and_plugins_stay_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let registry = tmp.path().join("registry");
+        let other = PLUGIN
+            .replace("corp/plug", "core/color")
+            .replace("runner: plugin/stdio", "runner: builtin/color")
+            .replace("plugin:\n  transport: stdio\n  command: [echo]\n", "");
+        for (id, manifest) in [("corp/plug", PLUGIN), ("core/color", other.as_str())] {
+            let dir = registry.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("manifest.yaml"), manifest).unwrap();
+        }
+        let pm = PackageManager::new(PicgrepPaths::from_root(&home)).unwrap();
+        pm.add_registry("corp", &registry.display().to_string())
+            .unwrap();
+
+        let packs = payload(&home, "picgrep_packs", json!({"query":"core/color"}));
+        let registries = packs["packs"].as_array().unwrap().iter();
+        let registries: Vec<_> = registries.map(|p| p["registry"].clone()).collect();
+        assert_eq!(registries, ["official", "corp"]);
+
+        let error = failure(&home, "picgrep_install", json!({"package":"core/color"}));
+        assert!(
+            error.contains("`registry`") && error.contains("corp"),
+            "{error}"
+        );
+        for (name, source) in [
+            ("corp", json!({"registry":"corp"})),
+            ("official", json!("built_in")),
+        ] {
+            let arguments = json!({"package":"core/color","registry":name});
+            let report = payload(&home, "picgrep_install", arguments);
+            assert_eq!(report["installed"][0]["source"], source);
+        }
+        for arguments in [
+            json!({"package":"corp/plug"}),
+            json!({"package":"corp/plug","registry":"corp"}),
+        ] {
+            let error = failure(&home, "picgrep_install", arguments);
+            assert!(error.contains("Tier-2"), "{error}");
+        }
+    }
+
+    #[test]
+    fn built_in_words_work_after_any_first_install() {
+        let install = json!({"package":"yolo/coco","manifest_only":true});
+        let explain = json!({"query":"-blur red cat"});
+        let tmp = tempfile::tempdir().unwrap();
+        let over_mcp = tmp.path().join("mcp");
+        payload(&over_mcp, "picgrep_install", install);
+        payload(&over_mcp, "picgrep_explain", explain.clone());
+
+        let over_cli = tmp.path().join("cli");
+        let pm = PackageManager::new(PicgrepPaths::from_root(&over_cli)).unwrap();
+        let opts = InstallOptions {
+            manifest_only: true,
+            ..Default::default()
+        };
+        pm.install("yolo/coco", &opts).unwrap();
+        payload(&over_cli, "picgrep_explain", explain);
+    }
+
+    #[test]
+    fn explain_uses_measured_times_and_creates_no_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        for package in ["yolo/coco", "ocr/rapid"] {
+            let install = json!({"package":package,"manifest_only":true});
+            payload(tmp.path(), "picgrep_install", install);
+        }
+        let order = || {
+            let arguments = json!({"query":"person text:/a/"});
+            let plan = payload(tmp.path(), "picgrep_explain", arguments);
+            let stages = plan["plan"]["stages"].as_array().unwrap().iter();
+            stages
+                .map(|stage| stage["package_id"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        let estimated = order();
+        let paths = PicgrepPaths::from_root(tmp.path());
+        assert!(!paths.cache_db().exists());
+
+        let pm = PackageManager::new(paths.clone()).unwrap();
+        let provider = pm.load_config().unwrap().execution_provider;
+        let cache = CacheStore::open(&paths.cache_db()).unwrap();
+        for manifest in pm.list_installed().unwrap() {
+            let ms = if manifest.id == estimated[0] {
+                900.0
+            } else {
+                1.0
+            };
+            let version = manifest.cache_version();
+            cache
+                .record_timing(&manifest.id, &version, provider.as_str(), ms)
+                .unwrap();
+        }
+        drop(cache);
+        let mut measured = order();
+        measured.reverse();
+        assert_eq!(measured, estimated);
+
+        // A damaged cache must not stop a dry run, which also leaves the repair to a search.
+        std::fs::write(paths.cache_db(), "no database").unwrap();
+        for file in ["cache.sqlite-wal", "cache.sqlite-shm"] {
+            let _ = std::fs::remove_file(tmp.path().join(file));
+        }
+        assert_eq!(order(), estimated);
+        assert_eq!(std::fs::read(paths.cache_db()).unwrap(), b"no database");
+    }
+
+    #[test]
+    fn preferred_packs_of_the_configuration_are_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        for package in ["ocr/rapid", "ocr/server"] {
+            let install = json!({"package":package,"manifest_only":true});
+            payload(tmp.path(), "picgrep_install", install);
+        }
+        let query = json!({"query":"text:\"hi\""});
+        let used = || {
+            let explained = payload(tmp.path(), "picgrep_explain", query.clone());
+            let planned = payload(tmp.path(), "picgrep_plan", query.clone());
+            let stages = [
+                explained["plan"]["stages"].to_string(),
+                planned["report"]["stages"].to_string(),
+            ];
+            stages.map(|stages| stages.contains("ocr/server"))
+        };
+        assert_eq!(used(), [false, false]);
+        let config = "preferred_ocr = \"ocr/server\"\n";
+        std::fs::write(tmp.path().join("config.toml"), config).unwrap();
+        assert_eq!(used(), [true, true]);
+    }
+
+    #[test]
+    fn commercial_only_also_filters_bundles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bundles = |arguments: Value| {
+            let result = payload(tmp.path(), "picgrep_packs", arguments);
+            result["bundles"].as_array().unwrap().clone()
+        };
+        let all = bundles(json!({}));
+        let friendly = bundles(json!({"commercial_only":true}));
+        assert!(friendly.len() < all.len());
+        let expected: Vec<_> = all
+            .iter()
+            .filter(|b| b["commercial_friendly"] == true)
+            .cloned()
+            .collect();
+        assert_eq!(friendly, expected);
+        let has = |bundles: &[Value], id: &str| bundles.iter().any(|b| b["id"] == id);
+        assert!(has(&friendly, "@bundle/starter") && !has(&friendly, "@bundle/portraits"));
+
+        let ocr = bundles(json!({"query":"ocr","commercial_only":true}));
+        assert!(has(&ocr, "@bundle/starter"));
+        assert_eq!(
+            bundles(json!({"query":" ocr ","commercial_only":true})),
+            ocr
+        );
+        assert!(bundles(json!({"include_bundles":false})).is_empty());
+    }
+
+    #[test]
+    fn broken_packs_are_listed_with_a_repair() {
+        let tmp = tempfile::tempdir().unwrap();
+        let models = payload(tmp.path(), "picgrep_models", json!({}));
+        assert!(models.get("broken").is_none());
+        let dir = tmp.path().join("packages/my/broken");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.yaml"), "id: [").unwrap();
+        let models = payload(tmp.path(), "picgrep_models", json!({}));
+        assert_eq!(models["broken"][0]["id"], "my/broken");
+        assert_eq!(models["models"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_session_survives_every_bad_call() {
+        let photos = Photos::new();
+        let junk = photos.tmp.path().join("junk.onnx");
+        std::fs::write(&junk, "not a model").unwrap();
+        let search = |query: &str| {
+            let arguments = json!({"query":query,"paths":[photos.dir()]});
+            ("picgrep_search", arguments)
+        };
+        let nested = format!("{}red{}", "(".repeat(1000), ")".repeat(1000));
+        let calls = [
+            search("text:\"\\\\ก\""),
+            search(&nested),
+            search("text:/(/"),
+            search("red &&"),
+            ("picgrep_add_pack", json!({"id":"a/..","from":junk})),
+            (
+                "picgrep_add_pack",
+                json!({"id":"a/b","from":junk,"classes":["x"]}),
+            ),
+            (
+                "picgrep_contact_sheet",
+                json!({"query":"red","paths":[photos.dir()],"output_path":"x.png","tile_width":0}),
+            ),
+            (
+                "picgrep_search",
+                json!({"similar":junk,"paths":[photos.dir()]}),
+            ),
+            ("picgrep_search", json!({})),
+            search("red"),
+        ];
+        let results = call_all(&photos.home(), &calls);
+        assert_eq!(results.len(), calls.len());
+        assert_eq!(results.last().unwrap()["isError"], false);
+    }
+
+    #[test]
+    fn tool_texts_are_true() {
+        let tools = tool_definitions();
+        let text = tools.to_string();
+        assert!(text.contains("PICGREP_HOME/packages/<id>"));
+        assert!(!text.contains("PICGREP_HOME/packs"));
+        // `person` is a visible person and never a name on an invoice.
+        assert!(!text.contains("person text:"));
+        let may_replace_files = ["picgrep_add_pack", "picgrep_contact_sheet"];
+        for tool in tools.as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            let expected = may_replace_files.contains(&name);
+            assert_eq!(tool["annotations"]["destructiveHint"], expected, "{name}");
+        }
+    }
+
+    /// Every query in backticks that the tool texts give as an example must be valid.
+    #[test]
+    fn example_queries_compile() {
+        let tmp = tempfile::tempdir().unwrap();
+        for package in ["@bundle/starter", "clip/open"] {
+            let install = json!({"package":package,"manifest_only":true});
+            payload(tmp.path(), "picgrep_install", install);
+        }
+        let mut examples = BTreeSet::new();
+        for tool in tool_definitions().as_array().unwrap() {
+            let query = &tool["inputSchema"]["properties"]["query"];
+            let mut texts = vec![query["description"].as_str().unwrap_or_default()];
+            if tool["name"] == "picgrep_search" {
+                let text = tool["description"].as_str().unwrap();
+                texts.push(text.split("needs an open").next().unwrap());
+            }
+            if tool["name"] != "picgrep_packs" {
+                let quoted = texts.iter().flat_map(|t| t.split('`').skip(1).step_by(2));
+                // Only `picgrep_plan` also explains queries that the installed packs cannot answer.
+                let checker = match tool["name"].as_str() {
+                    Some("picgrep_plan") => "picgrep_plan",
+                    _ => "picgrep_explain",
+                };
+                let quoted = quoted.filter(|q| *q != "similar");
+                examples.extend(quoted.map(|q| (checker, q.to_string())));
+            }
+        }
+        assert!(examples.len() >= 8, "{examples:?}");
+        for (checker, query) in examples {
+            payload(tmp.path(), checker, json!({"query":query}));
+        }
+    }
+
+    #[test]
+    fn the_documentation_names_every_tool() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in [
+            "README.md",
+            "skills/picgrep/references/dsl-and-errors.md",
+            ".agents/skills/picgrep/references/dsl-and-errors.md",
+        ] {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            for tool in MCP_TOOLS {
+                assert!(text.contains(tool), "{file} does not name {tool}");
+            }
+        }
+    }
+
+    /// Anything else on stdout would break the protocol, and nothing may use it for messages.
+    #[test]
+    fn no_crate_behind_the_server_prints_to_stdout() {
+        fn check(dir: &Path) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    check(&path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                for (number, line) in text.lines().enumerate() {
+                    let code = line.split("//").next().unwrap_or_default();
+                    let code = code.replace("eprint", "");
+                    let prints = ["print!", "println!", "dbg!"]
+                        .iter()
+                        .any(|name| code.contains(&format!("{name}(")));
+                    assert!(!prints, "{}:{}", path.display(), number + 1);
+                }
+            }
+        }
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for name in [
+            "cache", "core", "dsl", "engine", "mcp", "registry", "runners",
+        ] {
+            check(&crates.join(format!("picgrep-{name}/src")));
         }
     }
 

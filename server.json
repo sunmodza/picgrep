@@ -19,7 +19,7 @@
           "type": "named",
           "name": "--mount",
           "value": "type=bind,src={images_dir},dst=/data,readonly",
-          "description": "Folder with your images. The server sees it as /data, so searches must use paths that start with /data.",
+          "description": "Folder with your images. The server sees it read-only as /data, so searches must use paths that start with /data.",
           "isRequired": true,
           "variables": {
             "images_dir": {
