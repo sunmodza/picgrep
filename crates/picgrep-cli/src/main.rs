@@ -1,22 +1,25 @@
 //! Unix-first CLI binary for `picgrep` (FR-5.1, FR-5.2, FR-5.3, FR-5.4, FR-2.1, FR-4.3).
 
+mod doctor;
+mod input;
+mod output;
 mod preview;
-
+mod search;
 mod update;
 
-use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use picgrep_cache::CacheStore;
-use picgrep_core::{ColorOrder, InputScale, PicgrepPaths, PreprocessSpec, Role};
-use picgrep_engine::{
-    advise_query, generate_contact_sheet, ContactSheetOptions, ExitCode, MatchRecord, SearchEngine,
-    SearchInput, SearchOptions,
+use picgrep_cache::{CacheStats, CacheStore};
+use picgrep_core::{ColorOrder, InputScale, Manifest, PicgrepPaths, PreprocessSpec, Role};
+use picgrep_engine::{advise_search, pack_preferences, ExitCode};
+use picgrep_mcp::advice::add_ignored_preferences;
+use picgrep_registry::{
+    redact_manifest, redact_url, CustomPackSpec, InstallOptions, InstallReport, PackAddition,
+    PackageManager, PackageSource, RegistryError,
 };
-use picgrep_registry::{CustomPackSpec, InstallOptions, PackageManager};
-use picgrep_runners::{compute_visual_embedding, decode_image_file_with_limit};
+
+use crate::output::{errln, one_line, outln};
 
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -55,15 +58,17 @@ struct Cli {
     #[arg(long = "jsonl")]
     jsonl: bool,
 
-    /// Stop after matching at most N images
+    /// Stop after matching at most N images (0 prints nothing)
     #[arg(long = "limit")]
     limit: Option<usize>,
 
-    /// Return Top-N highest-scoring matches (for `--similar`) or limit results
+    /// List the N best matches, ranked by similarity (`--similar`, default 10) or by how well they fit a
+    /// `clip:`/`semantic:` prompt; any other query stops after N matches, like `--limit`
     #[arg(short = 't', long = "top")]
     top: Option<usize>,
 
-    /// Rank matches by visual similarity to a reference image (standalone or combined with a DSL query)
+    /// Rank matches by visual similarity to a reference image, alone or combined with a query.
+    /// Lists 10 images unless `--top` or `--limit` is given; `-c` counts all
     #[arg(long = "similar", value_name = "IMAGE")]
     similar: Option<PathBuf>,
 
@@ -75,19 +80,25 @@ struct Cli {
     #[arg(short = 'H', long = "preview-height", default_value_t = 240)]
     preview_height: u32,
 
-    /// Exclude files or directories matching a glob/gitignore pattern (repeatable, e.g. `--exclude '*.png'`)
+    /// Exclude files or directories by a `.gitignore` pattern (repeatable, e.g. `--exclude '*.png'`; `!pattern` re-includes).
+    /// For files named one by one, by the shell for `*.jpg` or on stdin, every folder in the given path counts:
+    /// `--exclude tmp` drops `/home/me/tmp/a.jpg`, but not the images in a searched folder `/home/me/tmp`
     #[arg(long = "exclude", value_name = "PATTERN")]
     exclude: Vec<String>,
 
-    /// Skip images larger than this many megapixels to guard against OOM (pass `none` or `0` to disable)
+    /// Skip images larger than this many megapixels to guard against OOM (pass `none` or `0` to disable).
+    /// Larger images are skipped even if a result is cached. A limit below 100 keeps its own cache entries, so the first
+    /// search with it runs the models again
     #[arg(long = "max-image-megapixels", default_value = "100")]
     max_image_megapixels: String,
 
-    /// Show Dry-Run execution plan, cache hit ratio, and per-image predicate trace
+    /// Show the execution plan, cache hit ratio and per-image predicate trace on stderr. The search runs as usual;
+    /// only without PATHS on a terminal is the plan all there is. `picgrep plan <QUERY>` never searches
     #[arg(long = "explain")]
     explain: bool,
 
-    /// Render matched images (with bounding boxes & filenames) into a contact sheet image
+    /// Render matched images with bounding boxes and numbered filenames into a contact sheet image.
+    /// An earlier sheet at this path is replaced and not searched; one of the searched photos is refused
     #[arg(long = "contact-sheet")]
     contact_sheet: Option<PathBuf>,
 
@@ -103,15 +114,20 @@ struct Cli {
     #[arg(long = "no-auto-install")]
     no_auto_install: bool,
 
-    /// Launch interactive manifest-driven TUI (`picgrep -i`)
-    #[arg(short = 'i', long = "interactive")]
+    /// Launch interactive manifest-driven TUI (`picgrep -i`). Needs a terminal. `-l`, `-p` and `-H` have no effect there
+    #[arg(
+        short = 'i',
+        long = "interactive",
+        conflicts_with_all = ["json", "jsonl", "null_terminated", "count", "contact_sheet", "similar", "explain", "top"]
+    )]
     interactive: bool,
 
     /// Scene query DSL expression (e.g. `cat{2} on sofa -dog`, `-blur red`)
     #[arg(value_name = "QUERY", allow_hyphen_values = true)]
     query: Option<String>,
 
-    /// Files or directories to scan (reads paths from stdin if piped or `-`)
+    /// Files or directories to scan. Without any, or with `-`, reads image file paths from stdin if it is piped;
+    /// folders on stdin are not searched
     #[arg(value_name = "PATHS")]
     paths: Vec<PathBuf>,
 
@@ -135,7 +151,7 @@ enum Commands {
     },
     /// Install a model package (e.g. `yolo/coco`) or bundle (`@bundle/starter`)
     Install {
-        /// Package ID or `@bundle/<name>`
+        /// Package ID, `@bundle/<name>` (or `@<name>`), or the path of a `manifest.yaml` file
         package: String,
         /// Refuse non-commercial licenses
         #[arg(long = "commercial-only")]
@@ -146,6 +162,9 @@ enum Commands {
         /// Re-download weights even if already present in store
         #[arg(long = "force")]
         force: bool,
+        /// Take the package from this registry (`official` is the built-in one) when several offer it
+        #[arg(long = "registry", value_name = "NAME")]
+        registry: Option<String>,
     },
     /// Remove an installed model package
     Remove {
@@ -179,11 +198,11 @@ enum Commands {
         #[command(subcommand)]
         action: CacheCommands,
     },
-    /// Explicitly trust a Tier-2 external plugin package version before execution
+    /// Approve the command or endpoint of an installed Tier-2 plugin, which must happen before its first execution
     Trust {
-        /// Package ID of the Tier-2 plugin
+        /// Package ID of the installed plugin, optionally with its version (`<pkg>@<version>`)
         package: String,
-        /// Explicit version to trust (defaults to installed version)
+        /// Refuse unless this version is installed (same as `<pkg>@<version>`)
         #[arg(long = "version")]
         version: Option<String>,
     },
@@ -201,11 +220,14 @@ enum Commands {
         /// Install manifests without downloading remote weights (for offline/test bootstrapping)
         #[arg(long = "manifest-only")]
         manifest_only: bool,
+        /// Take the bundle from this registry (`official` is the built-in one) when several offer it
+        #[arg(long = "registry", value_name = "NAME")]
+        registry: Option<String>,
         /// Output structured JSON readiness report
         #[arg(long = "json")]
         json: bool,
     },
-    /// Inspect ONNX Runtime library detection, execution providers, and installed model weights
+    /// Inspect ONNX Runtime library detection, execution providers, and the checksums of installed model files
     Doctor,
     /// Update picgrep (and bundled ONNX Runtime) to the latest GitHub release
     #[command(visible_alias = "self-update")]
@@ -268,10 +290,10 @@ enum PackCommands {
         /// Model source: `hf://owner/repo/model.onnx`, Hugging Face URL, HTTPS URL, or local `.onnx` path
         #[arg(long = "from", value_name = "SOURCE")]
         from: String,
-        /// Capability role: `detector`, `classifier`, `ocr`, or `open_vocab`
+        /// Capability role: `detector`, `classifier`, `enricher`, or `ocr`
         #[arg(long = "role", default_value = "detector")]
         role: String,
-        /// Optional Tier-1 ONNX runner (`onnx-yolo`, `onnx-detr`, `onnx-classifier`, `onnx-enricher`, `onnx-seg`, `onnx-pose`, `onnx-ocr`, `onnx-clip`, `onnx-siglip`, `onnx-embed`, `onnx-score`)
+        /// Optional Tier-1 ONNX runner (`onnx-yolo`, `onnx-detr`, `onnx-classifier`, `onnx-enricher`, `onnx-seg`, `onnx-pose`, `onnx-ocr`, `onnx-embed`, `onnx-score`)
         #[arg(long = "runner")]
         runner: Option<String>,
         /// Comma-separated class names for detectors (auto-fetched from HF `config.json` if omitted)
@@ -293,7 +315,7 @@ enum PackCommands {
         #[arg(long = "conf")]
         conf: Option<f32>,
         /// Square input size in pixels (e.g. `640` for YOLO, `224` for ViT)
-        #[arg(long = "input-size")]
+        #[arg(long = "input-size", value_parser = clap::value_parser!(u32).range(1..=8192))]
         input_size: Option<u32>,
         /// Input channel order: `rgb` (default) or `bgr` (YOLOX)
         #[arg(long = "color-order", default_value = "rgb")]
@@ -307,7 +329,7 @@ enum PackCommands {
         /// Refuse non-commercial licenses
         #[arg(long = "commercial-only")]
         commercial_only: bool,
-        /// Skip live ONNX Runtime compatibility dry-run validation after adding
+        /// Skip live ONNX Runtime compatibility dry-run validation before adding
         #[arg(long = "skip-validate")]
         skip_validate: bool,
         /// Output structured JSON report
@@ -356,7 +378,7 @@ enum CacheCommands {
 
 fn main() {
     let code = run();
-    std::process::exit(code as i32);
+    std::process::exit(output::exit_code(code) as i32);
 }
 
 fn run() -> ExitCode {
@@ -380,7 +402,7 @@ fn run() -> ExitCode {
     let paths = match PicgrepPaths::resolve_default() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("picgrep: {e}");
+            errln!("picgrep: {e}");
             return ExitCode::Error;
         }
     };
@@ -388,191 +410,137 @@ fn run() -> ExitCode {
     if let Some(cmd) = cli.command {
         return run_subcommand(cmd, paths);
     }
-
-    if cli.interactive {
-        match picgrep_tui::run_interactive(paths, cli.query, cli.paths, cli.recursive) {
-            Ok(_) => return ExitCode::Match,
-            Err(e) => {
-                eprintln!("picgrep: {e}");
-                return ExitCode::Error;
-            }
-        }
-    }
-
-    if cli.similar.is_some() {
-        return run_similar_or_hybrid(&cli, paths);
-    }
-
-    let Some(ref query) = cli.query else {
-        eprintln!(
-            "picgrep: missing <QUERY> (try `picgrep --help`, `picgrep --similar <img.jpg>`, or `picgrep -i`)"
-        );
+    if let Some(hint) = cli.query.as_deref().and_then(option_taken_as_query) {
+        errln!("picgrep: {hint}");
         return ExitCode::Error;
-    };
-
-    run_query(query, &cli, paths)
-}
-
-fn parse_max_megapixels(raw: &str) -> Result<Option<f64>, String> {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    if trimmed.is_empty() || trimmed == "none" || trimmed == "off" || trimmed == "0" {
-        return Ok(None);
     }
-    let val: f64 = trimmed.parse().map_err(|_| {
-        format!("invalid --max-image-megapixels value `{raw}` (use a number or `none`)")
-    })?;
-    if !val.is_finite() || val < 0.0 {
-        return Err(format!("invalid --max-image-megapixels value `{raw}`"));
-    }
-    if val == 0.0 {
-        Ok(None)
+
+    let result = if cli.interactive {
+        search::run_interactive(&cli, paths)
     } else {
-        Ok(Some(val))
-    }
+        search::run(&cli, &paths)
+    };
+    result.unwrap_or_else(|message| {
+        errln!("{message}");
+        ExitCode::Error
+    })
 }
 
-fn run_similar_or_hybrid(cli: &Cli, paths: PicgrepPaths) -> ExitCode {
-    let ref_path = cli.similar.as_ref().expect("checked is_some");
-    let max_mp = match parse_max_megapixels(&cli.max_image_megapixels) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("picgrep: {e}");
-            return ExitCode::Error;
+/// A query may start with `-`, so clap takes `-t3` in front of it for the query. No pack knows a word like `t3`, and
+/// `-(t3)` still excludes one.
+fn option_taken_as_query(query: &str) -> Option<String> {
+    let flags = query.strip_prefix('-')?;
+    let name = flags.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number = &flags[name.len()..];
+    let option = name.chars().last().filter(|c| matches!(c, 't' | 'H'))?;
+    let other_flags = &name[..name.len() - 1];
+    if number.is_empty() || !other_flags.chars().all(|c| "rl0vcpi".contains(c)) {
+        return None;
+    }
+    let other_flags = match other_flags {
+        "" => String::new(),
+        flags => format!("-{flags} "),
+    };
+    Some(format!(
+        "`{query}` was read as the query; write `{other_flags}-{option} {number}`, or put it after the query"
+    ))
+}
+
+/// The user names the package, so it may replace one of their own, but not without a word.
+fn install(
+    pm: &PackageManager,
+    spec: &str,
+    registry: Option<&str>,
+    opts: &InstallOptions,
+) -> Result<Vec<InstallReport>, RegistryError> {
+    let attempt = |keep_local| {
+        let opts = InstallOptions {
+            keep_local,
+            ..opts.clone()
+        };
+        match registry {
+            Some(name) => pm.install_from(&PackageSource::from_registry_name(name), spec, &opts),
+            None => pm.install(spec, &opts),
         }
     };
-    let ref_img = match decode_image_file_with_limit(ref_path, max_mp) {
-        Ok(img) => img,
-        Err(e) => {
-            eprintln!(
-                "picgrep: cannot decode --similar reference image `{}`: {e}",
-                ref_path.display()
+    match attempt(true) {
+        Err(RegistryError::LocalPackage(ids)) => {
+            // First, because a bundle can fail after it has replaced some of its members.
+            errln!(
+                "note: this replaces your own `{ids}`, which came from a file or `picgrep pack add`; to get it back, add it again, under another id to keep both"
             );
-            return ExitCode::Error;
+            attempt(false)
         }
-    };
-    let ref_embedding = compute_visual_embedding(&ref_img);
-
-    // Disambiguate `picgrep --similar ref.jpg ./photos` (no DSL query) vs
-    // `picgrep --similar ref.jpg "-blur -dog" ./photos` (hybrid DSL + similarity ranking).
-    let mut effective_cli = cli.clone();
-    let dsl_query: Option<String> = match (&cli.query, cli.paths.is_empty()) {
-        (Some(q), true) if std::path::Path::new(q).exists() => {
-            effective_cli.paths = vec![PathBuf::from(q)];
-            effective_cli.query = None;
-            None
-        }
-        (Some(q), _) => Some(q.clone()),
-        (None, _) => None,
-    };
-
-    if let Some(q) = dsl_query {
-        return run_query_with_similarity(&q, &effective_cli, paths, Some(ref_embedding));
+        other => other,
     }
-
-    // Standalone image-to-image visual search (zero ML packs required!)
-    let read_stdin = (effective_cli.paths.len() == 1 && effective_cli.paths[0].as_os_str() == "-")
-        || (effective_cli.paths.is_empty() && !io::stdin().is_terminal());
-    let input = if read_stdin {
-        let stdin = io::stdin();
-        let stdin_paths: Vec<PathBuf> = stdin
-            .lock()
-            .lines()
-            .map_while(Result::ok)
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .map(PathBuf::from)
-            .collect();
-        SearchInput::StdinPaths(stdin_paths)
-    } else {
-        SearchInput::Paths(effective_cli.paths.clone())
-    };
-
-    let opts = SearchOptions {
-        recursive: effective_cli.recursive,
-        invert_match: false,
-        limit: None,
-        no_cache: effective_cli.no_cache,
-        explain: effective_cli.explain,
-        exclude_patterns: effective_cli.exclude.clone(),
-        max_megapixels: max_mp,
-        similarity_ref: Some(ref_embedding.clone()),
-        ..Default::default()
-    };
-
-    let ranked = SearchEngine::for_similarity(&paths, opts.no_cache)
-        .and_then(|engine| engine.execute_similarity_only(&ref_embedding, input, &opts));
-    let (mut records, _scanned, _corrupt) = match ranked {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("picgrep: {e}");
-            return ExitCode::Error;
-        }
-    };
-
-    let top_n = effective_cli.top.or(effective_cli.limit).unwrap_or(10);
-    if records.len() > top_n {
-        records.truncate(top_n);
-    }
-    emit_ranked_records(&records, &effective_cli)
 }
 
-fn emit_ranked_records(records: &[MatchRecord], cli: &Cli) -> ExitCode {
-    if cli.count {
-        println!("{}", records.len());
-    } else if cli.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(records).unwrap_or_default()
+/// Approves an installed plugin, given as `<pkg>` or `<pkg>@<version>`. Changes nothing on an error.
+fn trust(pm: &PackageManager, package: &str, version: Option<&str>) -> Result<Manifest, String> {
+    let installed = pm.list_installed().map_err(|e| e.to_string())?;
+    let (id, named_version) = match package.rsplit_once('@') {
+        Some((id, version)) => (id, Some(version)),
+        None => (package, None),
+    };
+    let manifest = installed
+        .into_iter()
+        .find(|m| m.id == id)
+        .ok_or_else(|| format!("package `{id}` is not installed"))?;
+    for wanted in [named_version, version].into_iter().flatten() {
+        if wanted != manifest.version {
+            return Err(format!(
+                "version {wanted} of `{id}` is not installed, {} is; nothing was approved",
+                manifest.version
+            ));
+        }
+    }
+    let mut cfg = pm.load_config().map_err(|e| e.to_string())?;
+    cfg.trust(&manifest).map_err(|e| e.to_string())?;
+    pm.save_config(&cfg).map_err(|e| e.to_string())?;
+    Ok(manifest)
+}
+
+fn print_cache_stats(stats: &CacheStats, json: bool) {
+    if json {
+        output::print_json(stats);
+        return;
+    }
+    let db_path = match &stats.db_path {
+        Some(path) => path.display().to_string(),
+        None => "<in-memory>".into(),
+    };
+    outln!("Cache DB: {db_path} ({} bytes)", stats.db_file_bytes);
+    outln!(
+        "Total entries: {} ({} payload bytes)",
+        stats.total_entries,
+        stats.total_payload_bytes
+    );
+    for p in &stats.packages {
+        outln!(
+            "  {}@{}: {} entries ({} bytes)",
+            p.package_id,
+            p.package_version,
+            p.entries,
+            p.payload_bytes
         );
-    } else {
-        let stdout = io::stdout();
-        let mut out = stdout.lock();
-        for rec in records {
-            if cli.jsonl {
-                if let Ok(line) = serde_json::to_string(rec) {
-                    let _ = writeln!(out, "{line}");
-                }
-            } else if cli.null_terminated {
-                let _ = write!(out, "{}\0", rec.path.display());
-            } else {
-                if cli.preview {
-                    let _ = preview::render_kitty_preview(
-                        &rec.path,
-                        &rec.matched_boxes,
-                        cli.preview_height,
-                        &mut out,
-                    );
-                }
-                if let Some(score) = rec.similarity_score {
-                    if cli.files_with_matches {
-                        let _ = writeln!(out, "{}", rec.path.display());
-                    } else {
-                        let _ = writeln!(out, "{score:.3}\t{}", rec.path.display());
-                    }
-                } else {
-                    let _ = writeln!(out, "{}", rec.path.display());
-                }
-            }
-        }
-        let _ = out.flush();
     }
+}
 
-    if let Some(sheet_path) = &cli.contact_sheet {
-        if !records.is_empty() {
-            if let Err(e) =
-                generate_contact_sheet(records, sheet_path, &ContactSheetOptions::default())
-            {
-                eprintln!("picgrep: {e}");
-                return ExitCode::Error;
-            }
-        }
-    }
+/// A row of `search --json`: the fields of the manifest, and where it comes from.
+#[derive(serde::Serialize)]
+struct FoundPackage<'a> {
+    #[serde(flatten)]
+    manifest: &'a Manifest,
+    source: &'a PackageSource,
+}
 
-    if records.is_empty() {
-        ExitCode::NoMatch
-    } else {
-        ExitCode::Match
-    }
+fn size_bytes(m: &Manifest) -> u64 {
+    let files = m.weights.iter().chain(&m.assets);
+    files.filter_map(|f| f.size_bytes).sum()
+}
+
+fn megabytes(bytes: u64) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
 }
 
 fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
@@ -585,33 +553,53 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
             let pm = match PackageManager::new(paths) {
                 Ok(pm) => pm,
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
-            match pm.search(&query, commercial_only) {
-                Ok(results) => {
+            match pm.search_packages(&query, commercial_only) {
+                Ok(mut results) => {
+                    for package in &mut results {
+                        redact_manifest(&mut package.manifest);
+                    }
                     if json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&results).unwrap_or_default()
-                        );
-                    } else if results.is_empty() {
-                        println!("No packages found matching `{query}`.");
+                        let rows: Vec<FoundPackage> = results
+                            .iter()
+                            .map(|p| FoundPackage {
+                                manifest: &p.manifest,
+                                source: &p.source,
+                            })
+                            .collect();
+                        output::print_json(&rows);
+                    }
+                    if results.is_empty() {
+                        errln!("No packages found matching `{query}`.");
                         return ExitCode::NoMatch;
-                    } else {
-                        for m in &results {
+                    }
+                    if !json {
+                        for p in &results {
+                            let m = &p.manifest;
                             let tier = if m.is_tier2() { "tier-2" } else { "tier-1" };
-                            println!(
-                                "{:<18} v{:<7} [{} · {} · {}]  license: {}  {}",
-                                m.id, m.version, m.role, m.cost, tier, m.license, m.description
+                            let source = match &p.source {
+                                PackageSource::BuiltIn => String::new(),
+                                other => format!("  [{other}]"),
+                            };
+                            outln!(
+                                "{:<18} v{:<7} [{} · {} · {}]  license: {}  {}{source}",
+                                m.id,
+                                one_line(&m.version),
+                                m.role,
+                                m.cost,
+                                tier,
+                                one_line(&m.license),
+                                one_line(&m.description)
                             );
                         }
                     }
                     ExitCode::Match
                 }
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     ExitCode::Error
                 }
             }
@@ -621,11 +609,12 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
             commercial_only,
             manifest_only,
             force,
+            registry,
         } => {
             let pm = match PackageManager::new(paths) {
                 Ok(pm) => pm,
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
@@ -633,8 +622,9 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 commercial_only,
                 manifest_only,
                 force,
+                ..Default::default()
             };
-            match pm.install(&package, &opts) {
+            match install(&pm, &package, registry.as_deref(), &opts) {
                 Ok(reports) => {
                     for r in reports {
                         let commercial_tag = if r.commercial_friendly {
@@ -642,19 +632,20 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                         } else {
                             "NON-COMMERCIAL"
                         };
-                        println!(
-                            "Installed {}@{} [{} · {}] (license: {} [{}], weights verified: {}, reused: {})",
+                        outln!(
+                            "Installed {}@{} [{} · {}] (license: {} [{}], weights verified: {}, reused: {}, source: {})",
                             r.package_id,
-                            r.version,
+                            one_line(&r.version),
                             r.role,
                             r.cost,
-                            r.license,
+                            one_line(&r.license),
                             commercial_tag,
                             r.weights_verified,
-                            r.weights_reused_from_store
+                            r.weights_reused_from_store,
+                            r.source
                         );
                         if r.is_tier2 {
-                            println!(
+                            outln!(
                                 "  note: Tier-2 external plugin; run `picgrep trust {}` before first execution",
                                 r.package_id
                             );
@@ -663,7 +654,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     ExitCode::Match
                 }
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     ExitCode::Error
                 }
             }
@@ -672,17 +663,17 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
             let pm = match PackageManager::new(paths) {
                 Ok(pm) => pm,
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
             match pm.remove(&package) {
                 Ok(()) => {
-                    println!("Removed package `{package}`.");
+                    outln!("Removed package `{package}`.");
                     ExitCode::Match
                 }
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     ExitCode::Error
                 }
             }
@@ -691,31 +682,34 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
             let pm = match PackageManager::new(paths) {
                 Ok(pm) => pm,
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
             match pm.list_installed() {
-                Ok(models) => {
+                Ok(mut models) => {
                     if json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&models).unwrap_or_default()
-                        );
+                        models.iter_mut().for_each(redact_manifest);
+                        output::print_json(&models);
                     } else if models.is_empty() {
-                        println!("No models installed. Run `picgrep install @bundle/starter` or `picgrep install core/quality`.");
+                        outln!("No models installed. Run `picgrep install @bundle/starter` or `picgrep install core/quality`.");
                     } else {
                         for m in &models {
-                            println!(
+                            outln!(
                                 "{:<18} v{:<7} [{} · {}]  runner: {:<16}  license: {}",
-                                m.id, m.version, m.role, m.cost, m.runner, m.license
+                                m.id,
+                                one_line(&m.version),
+                                m.role,
+                                m.cost,
+                                one_line(&m.runner),
+                                one_line(&m.license)
                             );
                         }
                     }
                     ExitCode::Match
                 }
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     ExitCode::Error
                 }
             }
@@ -724,19 +718,14 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
             let pm = match PackageManager::new(paths) {
                 Ok(pm) => pm,
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
             match pm.vocab() {
                 Ok(entries) => {
                     if json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&entries).unwrap_or_default()
-                        );
-                    } else if entries.is_empty() {
-                        println!("No vocabulary available (no models installed).");
+                        output::print_json(&entries);
                     } else {
                         for v in &entries {
                             let provs = v
@@ -748,20 +737,20 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                             let alias_str = if v.aliases.is_empty() {
                                 String::new()
                             } else {
-                                format!("  aliases: {}", v.aliases.join(", "))
+                                format!("  aliases: {}", one_line(&v.aliases.join(", ")))
                             };
                             let coll = if v.collision {
                                 "  [COLLISION: use namespace:term]"
                             } else {
                                 ""
                             };
-                            println!("{:<18} {}{}{}", v.term, provs, alias_str, coll);
+                            outln!("{:<18} {}{}{}", one_line(&v.term), provs, alias_str, coll);
                         }
                     }
                     ExitCode::Match
                 }
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     ExitCode::Error
                 }
             }
@@ -775,7 +764,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 let pm = match PackageManager::new(paths) {
                     Ok(pm) => pm,
                     Err(e) => {
-                        eprintln!("picgrep: {e}");
+                        errln!("picgrep: {e}");
                         return ExitCode::Error;
                     }
                 };
@@ -789,7 +778,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 let filtered = match pm.search(query.as_deref().unwrap_or(""), commercial_only) {
                     Ok(m) => m,
                     Err(e) => {
-                        eprintln!("picgrep: {e}");
+                        errln!("picgrep: {e}");
                         return ExitCode::Error;
                     }
                 };
@@ -800,14 +789,12 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                         let restricted: Vec<String> = b
                             .packages
                             .iter()
-                            .filter_map(|pid| {
-                                all_manifests.iter().find(|m| &m.id == pid).and_then(|m| {
-                                    if !m.is_commercial_friendly() {
-                                        Some(format!("{} ({})", m.id, m.license))
-                                    } else {
-                                        None
-                                    }
-                                })
+                            .filter_map(|pid| match all_manifests.iter().find(|m| &m.id == pid) {
+                                None => Some(format!("{pid} (MISSING)")),
+                                Some(m) if !m.is_commercial_friendly() => {
+                                    Some(format!("{} ({})", m.id, m.license))
+                                }
+                                Some(_) => None,
                             })
                             .collect();
                         let comm_safe = restricted.is_empty();
@@ -849,21 +836,17 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                                 "license": m.license,
                                 "commercial_safe": m.is_commercial_friendly(),
                                 "installed": installed_ids.contains(&m.id),
-                                "size_bytes": m.weights.iter().chain(m.assets.iter()).filter_map(|w| w.size_bytes).sum::<u64>(),
+                                "size_bytes": size_bytes(m),
                                 "description": m.description
                             })
                         })
                         .collect();
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "packs": pack_rows,
-                            "bundles": bundle_rows
-                        }))
-                        .unwrap_or_default()
-                    );
+                    output::print_json(&serde_json::json!({
+                        "packs": pack_rows,
+                        "bundles": bundle_rows
+                    }));
                 } else {
-                    println!("Packs ({}):", filtered.len());
+                    outln!("Packs ({}):", filtered.len());
                     for m in &filtered {
                         let status = if installed_ids.contains(&m.id) {
                             "installed"
@@ -875,19 +858,19 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                         } else {
                             "NON-COMMERCIAL/RESTRICTED"
                         };
-                        let mb: f64 = m
-                            .weights
-                            .iter()
-                            .chain(m.assets.iter())
-                            .filter_map(|w| w.size_bytes)
-                            .sum::<u64>() as f64
-                            / (1024.0 * 1024.0);
-                        println!(
+                        let mb = megabytes(size_bytes(m));
+                        outln!(
                             "  {:<22} {:<15} {:<10} {:>6.1} MB  [{:<9}]  {} [{}]",
-                            m.id, m.runner, m.role, mb, status, m.license, badge
+                            m.id,
+                            one_line(&m.runner),
+                            m.role,
+                            mb,
+                            status,
+                            one_line(&m.license),
+                            badge
                         );
                     }
-                    println!("\nBundles ({}):", bundle_rows.len());
+                    outln!("\nBundles ({}):", bundle_rows.len());
                     for b in &bundle_rows {
                         let bid = b["id"].as_str().unwrap_or("");
                         let safe = b["commercial_safe"].as_bool().unwrap_or(false);
@@ -896,20 +879,24 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                             .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
                             .unwrap_or_default();
                         if safe {
-                            println!(
+                            outln!(
                                 "  {:<22} [COMMERCIAL-SAFE]  {}",
                                 bid,
-                                b["description"].as_str().unwrap_or("")
+                                one_line(b["description"].as_str().unwrap_or(""))
                             );
                         } else {
-                            println!(
+                            outln!(
                                 "  {:<22} [WARNING: includes non-commercial/copyleft: {}]  {}",
                                 bid,
-                                restricted.join(", "),
-                                b["description"].as_str().unwrap_or("")
+                                one_line(&restricted.join(", ")),
+                                one_line(b["description"].as_str().unwrap_or(""))
                             );
                         }
                     }
+                }
+                if filtered.is_empty() && bundle_rows.is_empty() {
+                    errln!("No packages found.");
+                    return ExitCode::NoMatch;
                 }
                 ExitCode::Match
             }
@@ -917,7 +904,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 let pm = match PackageManager::new(paths) {
                     Ok(pm) => pm,
                     Err(e) => {
-                        eprintln!("picgrep: {e}");
+                        errln!("picgrep: {e}");
                         return ExitCode::Error;
                     }
                 };
@@ -937,20 +924,23 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                         .into_iter()
                         .find(|b| b.name == short)
                     else {
-                        eprintln!("picgrep: bundle `{id}` not found");
+                        errln!("picgrep: bundle `{id}` not found");
                         return ExitCode::Error;
                     };
                     let mut members = Vec::new();
                     let mut restricted = Vec::new();
+                    let mut total_size = 0;
                     for pid in &bundle.packages {
                         if let Some(m) = all_manifests.iter().find(|m| &m.id == pid) {
                             if !m.is_commercial_friendly() {
                                 restricted.push(format!("{} ({})", m.id, m.license));
                             }
+                            total_size += size_bytes(m);
                             members.push(serde_json::json!({
                                 "id": m.id,
                                 "runner": m.runner,
                                 "license": m.license,
+                                "size_bytes": size_bytes(m),
                                 "commercial_safe": m.is_commercial_friendly(),
                                 "installed": installed_ids.contains(&m.id)
                             }));
@@ -961,36 +951,35 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     }
                     let safe = restricted.is_empty();
                     if json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&serde_json::json!({
-                                "bundle": format!("@bundle/{}", bundle.name),
-                                "description": bundle.description,
-                                "commercial_safe": safe,
-                                "non_commercial_members": restricted,
-                                "members": members
-                            }))
-                            .unwrap_or_default()
-                        );
+                        output::print_json(&serde_json::json!({
+                            "bundle": format!("@bundle/{}", bundle.name),
+                            "description": bundle.description,
+                            "commercial_safe": safe,
+                            "non_commercial_members": restricted,
+                            "total_size_bytes": total_size,
+                            "members": members
+                        }));
                     } else {
-                        println!("Bundle: @bundle/{}", bundle.name);
-                        println!("  Description: {}", bundle.description);
+                        outln!("Bundle: @bundle/{}", bundle.name);
+                        outln!("  Description: {}", one_line(&bundle.description));
+                        outln!("  Total size:  {:.1} MB", megabytes(total_size));
                         if safe {
-                            println!(
+                            outln!(
                                 "  Commercial Safety: COMMERCIAL-SAFE (all members MIT/Apache-2.0)"
                             );
                         } else {
-                            println!(
+                            outln!(
                                 "  Commercial Safety: WARNING — contains non-commercial/copyleft pack(s): {}",
-                                restricted.join(", ")
+                                one_line(&restricted.join(", "))
                             );
                         }
-                        println!("  Packages ({}):", bundle.packages.len());
+                        outln!("  Packages ({}):", bundle.packages.len());
                         for m in &members {
-                            println!(
-                                "    - {:<22} [{} · {}]",
+                            outln!(
+                                "    - {:<22} {:>6.1} MB  [{} · {}]",
                                 m["id"].as_str().unwrap_or("?"),
-                                m["license"].as_str().unwrap_or("?"),
+                                megabytes(m["size_bytes"].as_u64().unwrap_or(0)),
+                                one_line(m["license"].as_str().unwrap_or("?")),
                                 if m["commercial_safe"].as_bool().unwrap_or(false) {
                                     "COMMERCIAL-SAFE"
                                 } else {
@@ -1008,29 +997,26 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     .into_iter()
                     .find(|m| m.id == id)
                     .or_else(|| all_manifests.into_iter().find(|m| m.id == id));
-                let Some(m) = found else {
-                    eprintln!("picgrep: pack `{id}` not found");
+                let Some(mut m) = found else {
+                    errln!("picgrep: pack `{id}` not found");
                     return ExitCode::Error;
                 };
+                redact_manifest(&mut m);
                 if json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "manifest": m,
-                            "installed": installed_ids.contains(&m.id),
-                            "commercial_safe": m.is_commercial_friendly(),
-                            "is_tier2": m.is_tier2()
-                        }))
-                        .unwrap_or_default()
-                    );
+                    output::print_json(&serde_json::json!({
+                        "manifest": m,
+                        "installed": installed_ids.contains(&m.id),
+                        "commercial_safe": m.is_commercial_friendly(),
+                        "is_tier2": m.is_tier2()
+                    }));
                 } else {
                     let badge = if m.is_commercial_friendly() {
                         "COMMERCIAL-SAFE"
                     } else {
                         "NON-COMMERCIAL/RESTRICTED"
                     };
-                    println!("Pack: {}@{}", m.id, m.version);
-                    println!(
+                    outln!("Pack: {}@{}", m.id, one_line(&m.version));
+                    outln!(
                         "  Status:      {}",
                         if installed_ids.contains(&m.id) {
                             "installed"
@@ -1038,28 +1024,29 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                             "available"
                         }
                     );
-                    println!("  Role/Runner: {} / {}", m.role, m.runner);
-                    println!("  Cost/Est:    {} (~{:.1} ms)", m.cost, m.default_est_ms());
-                    println!("  License:     {} [{}]", m.license, badge);
-                    println!("  Description: {}", m.description);
-                    println!(
+                    outln!("  Role/Runner: {} / {}", m.role, one_line(&m.runner));
+                    outln!("  Cost/Est:    {} (~{:.1} ms)", m.cost, m.default_est_ms());
+                    outln!("  License:     {} [{}]", one_line(&m.license), badge);
+                    outln!("  Description: {}", one_line(&m.description));
+                    if let Some(plugin) = &m.plugin {
+                        outln!("  Plugin:      {}", one_line(&plugin.target()));
+                    }
+                    outln!(
                         "  Classes/Tags: {} classes, {} tags",
                         m.classes.len(),
                         m.tags.len()
                     );
-                    for w in &m.weights {
-                        let mb = w.size_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0);
-                        println!(
-                            "  Weight:      {} ({:.2} MB) sha256={}",
-                            w.name, mb, w.sha256
+                    let weights = m.weights.iter().map(|f| ("Weight", f));
+                    let assets = m.assets.iter().map(|f| ("Asset", f));
+                    for (kind, file) in weights.chain(assets) {
+                        outln!(
+                            "  {:<12} {} ({:.2} MB) sha256={}",
+                            format!("{kind}:"),
+                            file.name,
+                            megabytes(file.size_bytes.unwrap_or(0)),
+                            file.sha256
                         );
-                    }
-                    for a in &m.assets {
-                        let mb = a.size_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0);
-                        println!(
-                            "  Asset:       {} ({:.2} MB) sha256={}",
-                            a.name, mb, a.sha256
-                        );
+                        outln!("               {}", one_line(&file.url));
                     }
                 }
                 ExitCode::Match
@@ -1090,7 +1077,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     "ocr" => Role::Ocr,
                     "open_vocab" | "open-vocab" | "clip" => Role::OpenVocab,
                     other => {
-                        eprintln!("picgrep pack add: unknown role `{other}` (expected detector, classifier, ocr, open_vocab)");
+                        errln!("picgrep pack add: unknown role `{other}` (expected detector, classifier, enricher, ocr)");
                         return ExitCode::Error;
                     }
                 };
@@ -1098,7 +1085,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     "rgb" => ColorOrder::Rgb,
                     "bgr" => ColorOrder::Bgr,
                     other => {
-                        eprintln!(
+                        errln!(
                             "picgrep pack add: unknown color-order `{other}` (expected rgb or bgr)"
                         );
                         return ExitCode::Error;
@@ -1110,14 +1097,14 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     "symmetric" => InputScale::Symmetric,
                     "imagenet" => InputScale::Imagenet,
                     other => {
-                        eprintln!("picgrep pack add: unknown scale `{other}` (expected unit, raw255, symmetric, imagenet)");
+                        errln!("picgrep pack add: unknown scale `{other}` (expected unit, raw255, symmetric, imagenet)");
                         return ExitCode::Error;
                     }
                 };
                 let pm = match PackageManager::new(paths) {
                     Ok(pm) => pm,
                     Err(e) => {
-                        eprintln!("picgrep: {e}");
+                        errln!("picgrep: {e}");
                         return ExitCode::Error;
                     }
                 };
@@ -1126,16 +1113,8 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     from,
                     role: parsed_role,
                     runner,
-                    classes: classes
-                        .into_iter()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect(),
-                    tags: tags
-                        .into_iter()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect(),
+                    classes,
+                    tags,
                     sha256,
                     license,
                     description,
@@ -1150,99 +1129,99 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     },
                     commercial_only,
                 };
-                match pm.add_custom_pack(&spec) {
-                    Ok(rep) => {
-                        let mut validation_report = None;
-                        if !skip_validate {
-                            let cfg = pm.load_config().unwrap_or_default();
-                            if let Ok(raw) = std::fs::read_to_string(&rep.manifest_path) {
-                                if let Ok(manifest) = picgrep_core::Manifest::from_yaml(&raw) {
-                                    let vrep = picgrep_runners::validate_pack_live(
-                                        &manifest,
-                                        pm.paths(),
-                                        &cfg,
-                                    );
-                                    if !vrep.supported {
-                                        // Roll back broken pack manifest so unsupported models never sit silently installed.
-                                        let _ = std::fs::remove_dir_all(
-                                            pm.paths().package_dir(&rep.package_id),
-                                        );
-                                        if json {
-                                            println!(
-                                                "{}",
-                                                serde_json::to_string_pretty(&vrep)
-                                                    .unwrap_or_default()
-                                            );
-                                        } else {
-                                            eprintln!(
-                                                "picgrep pack add: UNSUPPORTED model for `{}` (runner `{}`):",
-                                                rep.package_id, rep.runner
-                                            );
-                                            for err in &vrep.errors {
-                                                eprintln!("  ERROR: {err}");
-                                            }
-                                            for w in &vrep.warnings {
-                                                eprintln!("  WARN:  {w}");
-                                            }
-                                            eprintln!(
-                                                "  Rolled back `{}` so no broken pack remains installed. Pass `--skip-validate` only for debugging.",
-                                                rep.package_id
-                                            );
-                                        }
-                                        return ExitCode::Error;
-                                    }
-                                    validation_report = Some(vrep);
-                                }
-                            }
-                        }
-                        if json {
-                            let payload = serde_json::json!({
-                                "added": rep,
-                                "validation": validation_report,
-                            });
-                            println!(
-                                "{}",
-                                serde_json::to_string_pretty(&payload).unwrap_or_default()
-                            );
+                let added = if skip_validate {
+                    pm.add_custom_pack(&spec).map(|report| PackAddition::Added {
+                        report: Box::new(report),
+                        check: None,
+                    })
+                } else {
+                    let cfg = pm.load_config().unwrap_or_default();
+                    pm.add_custom_pack_checked(&spec, |manifest| {
+                        let report =
+                            picgrep_runners::validate_pack_live(manifest, pm.paths(), &cfg);
+                        let report = Box::new(report);
+                        if report.supported {
+                            Ok(Some(report))
                         } else {
-                            println!(
-                                "Added custom pack `{}` [{} · {}] ({} labels{})",
-                                rep.package_id,
-                                rep.role,
-                                rep.runner,
-                                rep.labels_count,
-                                if rep.labels_auto_discovered {
-                                    ", auto-discovered from Hugging Face config.json"
-                                } else {
-                                    ""
-                                }
-                            );
-                            println!("  Source:   {}", rep.resolved_url);
-                            println!("  SHA-256:  {}", rep.sha256);
-                            println!("  Manifest: {}", rep.manifest_path);
-                            if let Some(ref vrep) = validation_report {
-                                println!(
-                                    "  Verified: LIVE ONNX DRY-RUN OK ({:.1} ms)",
-                                    vrep.dry_run_ms.unwrap_or(0.0)
-                                );
-                                for w in &vrep.warnings {
-                                    println!("  WARN:     {w}");
-                                }
-                            }
+                            Err(report)
                         }
-                        ExitCode::Match
+                    })
+                };
+                let (rep, validation) = match added {
+                    Ok(PackAddition::Added { report, check }) => (report, check),
+                    Ok(PackAddition::Rejected(refused)) => {
+                        if json {
+                            output::print_json(&refused);
+                        } else {
+                            errln!(
+                                "picgrep pack add: UNSUPPORTED model for `{}` (runner `{}`):",
+                                refused.package_id,
+                                one_line(&refused.runner)
+                            );
+                            for err in &refused.errors {
+                                errln!("  ERROR: {err}");
+                            }
+                            for w in &refused.warnings {
+                                errln!("  WARN:  {w}");
+                            }
+                            for n in &refused.notes {
+                                errln!("  NOTE:  {n}");
+                            }
+                            errln!(
+                                "  Nothing was installed or changed. Pass `--skip-validate` only for debugging."
+                            );
+                        }
+                        return ExitCode::Error;
                     }
                     Err(e) => {
-                        eprintln!("picgrep pack add: {e}");
-                        ExitCode::Error
+                        errln!("picgrep pack add: {e}");
+                        return ExitCode::Error;
+                    }
+                };
+                if json {
+                    output::print_json(&serde_json::json!({
+                        "added": rep,
+                        "validation": validation,
+                    }));
+                    return ExitCode::Match;
+                }
+                outln!(
+                    "Added custom pack `{}` [{} · {}] ({} labels{})",
+                    rep.package_id,
+                    rep.role,
+                    rep.runner,
+                    rep.labels_count,
+                    if rep.labels_auto_discovered {
+                        ", auto-discovered from Hugging Face config.json"
+                    } else {
+                        ""
+                    }
+                );
+                outln!("  Source:   {}", rep.resolved_url);
+                outln!("  SHA-256:  {}", rep.sha256);
+                outln!("  Manifest: {}", rep.manifest_path);
+                for (given, name) in &rep.renamed_labels {
+                    outln!("  Label:    {} -> {name}", one_line(given));
+                }
+                if let Some(report) = validation {
+                    outln!(
+                        "  Verified: LIVE ONNX DRY-RUN OK ({:.1} ms)",
+                        report.dry_run_ms.unwrap_or(0.0)
+                    );
+                    for w in &report.warnings {
+                        outln!("  WARN:     {w}");
+                    }
+                    for n in &report.notes {
+                        outln!("  NOTE:     {n}");
                     }
                 }
+                ExitCode::Match
             }
             PackCommands::Validate { id, all, json } => {
                 let pm = match PackageManager::new(paths) {
                     Ok(pm) => pm,
                     Err(e) => {
-                        eprintln!("picgrep: {e}");
+                        errln!("picgrep: {e}");
                         return ExitCode::Error;
                     }
                 };
@@ -1251,7 +1230,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     match pm.list_installed() {
                         Ok(ms) => ms,
                         Err(e) => {
-                            eprintln!("picgrep pack validate: {e}");
+                            errln!("picgrep pack validate: {e}");
                             return ExitCode::Error;
                         }
                     }
@@ -1260,12 +1239,12 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     match installed.into_iter().find(|m| m.id == *pid) {
                         Some(m) => vec![m],
                         None => {
-                            eprintln!("picgrep pack validate: `{pid}` is not installed. Run `picgrep install {pid}` first.");
+                            errln!("picgrep pack validate: `{pid}` is not installed. Run `picgrep install {pid}`, or `picgrep pack add` for a model of your own, first.");
                             return ExitCode::Error;
                         }
                     }
                 } else {
-                    eprintln!("picgrep pack validate: specify `<id>` or pass `--all`.");
+                    errln!("picgrep pack validate: specify `<id>` or pass `--all`.");
                     return ExitCode::Error;
                 };
 
@@ -1280,10 +1259,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 }
 
                 if json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&reports).unwrap_or_default()
-                    );
+                    output::print_json(&reports);
                 } else {
                     for r in &reports {
                         let status = if r.supported { "OK" } else { "UNSUPPORTED" };
@@ -1296,15 +1272,18 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                         } else {
                             "NON-COMMERCIAL/RESTRICTED"
                         };
-                        println!(
+                        outln!(
                             "[{status}] {:<22} runner={:<16} license={} [{}]{ms}",
-                            r.package_id, r.runner, r.license, comm
+                            r.package_id,
+                            one_line(&r.runner),
+                            one_line(&r.license),
+                            comm
                         );
                         for err in &r.errors {
-                            println!("    ERROR: {err}");
+                            outln!("    ERROR: {err}");
                         }
                         for w in &r.warnings {
-                            println!("    WARN:  {w}");
+                            outln!("    WARN:  {w}");
                         }
                     }
                 }
@@ -1320,170 +1299,122 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
             let pm = match PackageManager::new(paths) {
                 Ok(pm) => pm,
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
             match action {
-                RegistryCommands::Add { name, url } => {
-                    match pm.add_registry(&name, &url) {
-                        Ok(synced) => {
-                            println!("Added registry `{name}` ({url}); synced {synced} package manifests.");
-                            ExitCode::Match
-                        }
-                        Err(e) => {
-                            eprintln!("picgrep: {e}");
-                            ExitCode::Error
-                        }
+                RegistryCommands::Add { name, url } => match pm.add_registry(&name, &url) {
+                    Ok(synced) => {
+                        outln!(
+                            "Added registry `{name}` ({}); synced {synced} package manifests.",
+                            redact_url(&url)
+                        );
+                        ExitCode::Match
                     }
-                }
+                    Err(e) => {
+                        errln!("picgrep: {e}");
+                        ExitCode::Error
+                    }
+                },
                 RegistryCommands::List => match pm.load_config() {
                     Ok(cfg) => {
                         for r in cfg.registries {
-                            println!("{:<16} {}", r.name, r.url);
+                            let is_built_in = PackageSource::from_registry_name(&r.name)
+                                == PackageSource::BuiltIn;
+                            let note = if is_built_in { " (built in)" } else { "" };
+                            outln!("{:<16} {}", format!("{}{note}", r.name), redact_url(&r.url));
                         }
                         ExitCode::Match
                     }
                     Err(e) => {
-                        eprintln!("picgrep: {e}");
+                        errln!("picgrep: {e}");
                         ExitCode::Error
                     }
                 },
             }
         }
-        Commands::Cache { action } => match CacheStore::open(&paths.cache_db()) {
-            Ok(store) => match action {
-                CacheCommands::Stats { json } => match store.stats() {
-                    Ok(stats) => {
-                        if json {
-                            println!(
-                                "{}",
-                                serde_json::to_string_pretty(&stats).unwrap_or_default()
-                            );
-                        } else {
-                            println!(
-                                "Cache DB: {} ({} bytes)",
-                                stats
-                                    .db_path
-                                    .as_ref()
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_else(|| "<in-memory>".into()),
-                                stats.db_file_bytes
-                            );
-                            println!(
-                                "Total entries: {} ({} payload bytes)",
-                                stats.total_entries, stats.total_payload_bytes
-                            );
-                            for p in stats.packages {
-                                println!(
-                                    "  {}@{}: {} entries ({} bytes)",
-                                    p.package_id, p.package_version, p.entries, p.payload_bytes
-                                );
-                            }
-                        }
-                        ExitCode::Match
+        Commands::Cache { action } => {
+            let db = paths.cache_db();
+            let result = match action {
+                CacheCommands::Stats { json } => CacheStore::open(&db)
+                    .and_then(|store| store.stats())
+                    .map(|stats| print_cache_stats(&stats, json)),
+                CacheCommands::Clear { package } => match package {
+                    Some(package) => {
+                        CacheStore::open(&db).and_then(|store| store.clear_package(&package))
                     }
-                    Err(e) => {
-                        eprintln!("picgrep: {e}");
-                        ExitCode::Error
-                    }
-                },
-                CacheCommands::Clear { package } => {
-                    let res = match package {
-                        Some(pkg) => store.clear_package(&pkg),
-                        None => store.clear_all(),
-                    };
-                    match res {
-                        Ok(deleted) => {
-                            println!("Cleared {deleted} cached entries.");
-                            ExitCode::Match
-                        }
-                        Err(e) => {
-                            eprintln!("picgrep: {e}");
-                            ExitCode::Error
-                        }
-                    }
+                    // Also repairs a file that cannot be opened.
+                    None => CacheStore::clear_file(&db),
                 }
-            },
-            Err(e) => {
-                eprintln!("picgrep: {e}");
-                ExitCode::Error
+                .map(|deleted| outln!("Cleared {deleted} cached entries.")),
+            };
+            match result {
+                Ok(()) => ExitCode::Match,
+                Err(e) => {
+                    errln!("picgrep: {e}");
+                    ExitCode::Error
+                }
             }
-        },
+        }
         Commands::Trust { package, version } => {
             let pm = match PackageManager::new(paths) {
                 Ok(pm) => pm,
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
-            let ver = match version {
-                Some(v) => v,
-                None => match pm.list_installed() {
-                    Ok(list) => match list.into_iter().find(|m| m.id == package) {
-                        Some(m) => m.version,
-                        None => {
-                            eprintln!("picgrep: package `{package}` is not installed");
-                            return ExitCode::Error;
-                        }
-                    },
-                    Err(e) => {
-                        eprintln!("picgrep: {e}");
-                        return ExitCode::Error;
+            match trust(&pm, &package, version.as_deref()) {
+                Ok(m) => {
+                    outln!("Trusted Tier-2 plugin `{}@{}`.", m.id, one_line(&m.version));
+                    if let Some(plugin) = &m.plugin {
+                        outln!("  {}", one_line(&plugin.target()));
                     }
-                },
-            };
-            let mut cfg = match pm.load_config() {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("picgrep: {e}");
-                    return ExitCode::Error;
+                    ExitCode::Match
                 }
-            };
-            cfg.trust_plugin(&package, &ver);
-            if let Err(e) = pm.save_config(&cfg) {
-                eprintln!("picgrep: {e}");
-                return ExitCode::Error;
+                Err(e) => {
+                    errln!("picgrep: {e}");
+                    ExitCode::Error
+                }
             }
-            println!("Trusted Tier-2 plugin `{package}@{ver}`.");
-            ExitCode::Match
         }
         Commands::Setup {
             bundle,
             with_clip,
             commercial_only,
             manifest_only,
+            registry,
             json,
         } => {
             let pm = match PackageManager::new(paths.clone()) {
                 Ok(pm) => pm,
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
             let opts = InstallOptions {
                 commercial_only,
                 manifest_only,
-                force: false,
+                ..Default::default()
             };
             let mut installed_reports = Vec::new();
-            match pm.install(&bundle, &opts) {
+            match install(&pm, &bundle, registry.as_deref(), &opts) {
                 Ok(reps) => installed_reports.extend(reps),
                 Err(e) => {
-                    eprintln!("picgrep setup: failed to install `{bundle}`: {e}");
-                    eprintln!(
+                    errln!("picgrep setup: failed to install `{bundle}`: {e}");
+                    errln!(
                         "picgrep setup: hint: if you are inside an offline sandbox, zero-ML filters (-blur, -dark, red/blue, --similar) already work without setup; run `picgrep setup` once with internet access to cache ONNX weights."
                     );
                     return ExitCode::Error;
                 }
             }
             if with_clip {
-                match pm.install("clip/open", &opts) {
+                match install(&pm, "clip/open", Some("official"), &opts) {
                     Ok(reps) => installed_reports.extend(reps),
                     Err(e) => {
-                        eprintln!("picgrep setup: failed to install `clip/open`: {e}");
+                        errln!("picgrep setup: failed to install `clip/open`: {e}");
                         return ExitCode::Error;
                     }
                 }
@@ -1502,29 +1433,26 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     "execution_providers": diag.available_providers,
                     "installed": installed_reports,
                 });
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&payload).unwrap_or_default()
-                );
+                output::print_json(&payload);
             } else {
-                println!(
+                outln!(
                     "picgrep setup complete (v{}, home: {})",
                     env!("CARGO_PKG_VERSION"),
                     paths.root().display()
                 );
                 for r in &installed_reports {
-                    println!(
+                    outln!(
                         "  [ok] {}@{} [{} · {}] ({}, weights verified: {}, reused: {})",
                         r.package_id,
-                        r.version,
+                        one_line(&r.version),
                         r.role,
                         r.cost,
-                        r.license,
+                        one_line(&r.license),
                         r.weights_verified,
                         r.weights_reused_from_store
                     );
                 }
-                println!(
+                outln!(
                     "  ONNX Runtime: {} | Providers: {}",
                     if diag.init_ok {
                         diag.ort_version.as_deref().unwrap_or("OK")
@@ -1537,98 +1465,11 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                         diag.available_providers.join(", ")
                     }
                 );
-                println!("  Sandbox ready: run with `PICGREP_OFFLINE=1` or `--no-auto-install` for air-gapped sessions.");
+                outln!("  Sandbox ready: run with `PICGREP_OFFLINE=1` or `--no-auto-install` for air-gapped sessions.");
             }
             ExitCode::Match
         }
-        Commands::Doctor => {
-            let pm = match PackageManager::new(paths.clone()) {
-                Ok(pm) => pm,
-                Err(e) => {
-                    eprintln!("picgrep: {e}");
-                    return ExitCode::Error;
-                }
-            };
-            let cfg = pm.load_config().unwrap_or_default();
-            let diag =
-                picgrep_runners::probe_runtime_diagnostics(Some(&paths), cfg.execution_provider);
-            println!("picgrep doctor (v{})", env!("CARGO_PKG_VERSION"));
-            println!("  PICGREP_HOME: {}", paths.root().display());
-            println!(
-                "  Execution provider pref: {}",
-                cfg.execution_provider.as_str()
-            );
-            match &diag.info.dylib_path {
-                Some(p) => println!("  ONNX Runtime library: FOUND ({})", p.display()),
-                None => println!(
-                    "  ONNX Runtime library: NOT FOUND (place `{}` in `{}` or set ORT_DYLIB_PATH)",
-                    picgrep_runners::onnxruntime_lib_name(),
-                    paths.root().join("runtime").display()
-                ),
-            }
-            if diag.init_ok {
-                println!("  ONNX Runtime init: OK");
-            } else {
-                println!(
-                    "  ONNX Runtime init: FAILED ({})",
-                    diag.init_error.as_deref().unwrap_or("unknown error")
-                );
-            }
-            if let Some(ver) = &diag.ort_version {
-                println!("  ONNX Runtime version: {ver}");
-            }
-            if let Some(info) = &diag.ort_build_info {
-                println!("  ONNX Runtime build: {info}");
-            }
-            if !diag.available_providers.is_empty() {
-                println!(
-                    "  Available execution providers: {}",
-                    diag.available_providers.join(", ")
-                );
-            }
-            if diag.is_windows_system_v17 {
-                println!(
-                    "  Note: Using Windows inbox `C:\\Windows\\System32\\onnxruntime.dll` (v1.17) — CPU fallback only, supports ONNX opset <= 17. For DirectML/CUDA GPU acceleration or opset 18+, place a newer `onnxruntime.dll` in `{}` or set `ORT_DYLIB_PATH`.",
-                    paths.root().join("runtime").display()
-                );
-            }
-            match pm.list_installed() {
-                Ok(models) => {
-                    println!("  Installed models: {}", models.len());
-                    for m in models {
-                        let missing: usize = m
-                            .weights
-                            .iter()
-                            .filter(|w| !paths.weight_file(&w.sha256).exists())
-                            .count();
-                        let status = if m.weights.is_empty() {
-                            "ready (built-in)".to_string()
-                        } else if missing == 0 {
-                            let dict_note = match &m.preprocess.dict_file {
-                                Some(df) => {
-                                    let exists = paths.package_dir(&m.id).join(df).exists();
-                                    if exists {
-                                        format!(", dict `{df}` ready")
-                                    } else {
-                                        format!(", WARNING: dict `{df}` missing")
-                                    }
-                                }
-                                None => String::new(),
-                            };
-                            format!("ready ({} weight(s) verified{dict_note})", m.weights.len())
-                        } else {
-                            format!("missing {missing}/{} weight file(s)", m.weights.len())
-                        };
-                        println!(
-                            "    - {}@{} [{} · {}]: {}",
-                            m.id, m.version, m.role, m.cost, status
-                        );
-                    }
-                }
-                Err(e) => println!("  Installed models: ERROR ({e})"),
-            }
-            ExitCode::Match
-        }
+        Commands::Doctor => doctor::run(&paths),
         Commands::Update {
             check,
             force,
@@ -1644,7 +1485,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
             match update::run_update(&paths, &opts) {
                 Ok(()) => ExitCode::Match,
                 Err(e) => {
-                    eprintln!("picgrep update: {e}");
+                    errln!("picgrep update: {e}");
                     ExitCode::Error
                 }
             }
@@ -1657,43 +1498,57 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
             let pm = match PackageManager::new(paths) {
                 Ok(pm) => pm,
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
-            let mut installed = match pm.list_installed() {
+            let installed = match pm.list_installed() {
                 Ok(m) => m,
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
+            let mut usable = installed.clone();
             let mut available = match pm.available_manifests() {
                 Ok(m) => m,
                 Err(e) => {
-                    eprintln!("picgrep: {e}");
+                    errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
             if commercial_only {
-                installed.retain(|m| m.is_commercial_friendly());
+                usable.retain(|m| m.is_commercial_friendly());
                 available.retain(|m| m.is_commercial_friendly());
             }
             let bundles = pm.available_bundles().unwrap_or_default();
-            match advise_query(&query, &installed, &available, &bundles) {
-                Ok(report) => {
+            let config = match pm.load_config() {
+                Ok(config) => config,
+                Err(e) => {
+                    errln!("picgrep: {e}");
+                    return ExitCode::Error;
+                }
+            };
+            let preferences = pack_preferences(&config);
+            match advise_search(&query, &usable, &available, &bundles, &preferences) {
+                Ok(mut report) => {
+                    let paths = pm.paths();
+                    add_ignored_preferences(
+                        &mut report,
+                        paths,
+                        &config,
+                        &installed,
+                        commercial_only,
+                    );
                     if json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&report).unwrap_or_default()
-                        );
+                        output::print_json(&report);
                     } else {
-                        print!("{}", report.format_human());
+                        outln!("{}", report.format_human().trim_end_matches('\n'));
                     }
                     ExitCode::Match
                 }
                 Err(e) => {
-                    eprintln!("{e}");
+                    errln!("{e}");
                     ExitCode::Error
                 }
             }
@@ -1701,326 +1556,9 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
         Commands::Mcp => match picgrep_mcp::run_stdio_server(paths) {
             Ok(()) => ExitCode::Match,
             Err(e) => {
-                eprintln!("picgrep: {e}");
+                errln!("picgrep: {e}");
                 ExitCode::Error
             }
         },
-    }
-}
-
-fn run_query(query: &str, cli: &Cli, paths: PicgrepPaths) -> ExitCode {
-    run_query_with_similarity(query, cli, paths, None)
-}
-
-fn run_query_with_similarity(
-    query: &str,
-    cli: &Cli,
-    paths: PicgrepPaths,
-    similarity_ref: Option<Vec<f32>>,
-) -> ExitCode {
-    let max_mp = match parse_max_megapixels(&cli.max_image_megapixels) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("picgrep: {e}");
-            return ExitCode::Error;
-        }
-    };
-    let pm = match PackageManager::new(paths.clone()) {
-        Ok(pm) => pm,
-        Err(e) => {
-            eprintln!("picgrep: {e}");
-            return ExitCode::Error;
-        }
-    };
-
-    // Bootstrap zero-weight built-ins (`core/quality`, `core/color`) if nothing is installed yet.
-    if pm.list_installed().map(|m| m.is_empty()).unwrap_or(false) {
-        let _ = pm.ensure_builtins_installed();
-    }
-
-    let mut manifests = match pm.list_installed() {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("picgrep: {e}");
-            return ExitCode::Error;
-        }
-    };
-    if cli.commercial_only {
-        manifests.retain(|m| m.is_commercial_friendly());
-    }
-
-    // Smart first-run auto-install: if the query needs a starter ONNX pack (`yolo/coco`, `ocr/rapid`,
-    // `core/quality`, `core/color`) that isn't installed yet, install only the needed starter pack(s)
-    // automatically unless disabled via `--no-auto-install`, `PICGREP_NO_AUTO_INSTALL`, or `PICGREP_OFFLINE`.
-    maybe_auto_install_starter_packs(query, cli, &pm, &mut manifests);
-
-    let config = match pm.load_config() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("picgrep: {e}");
-            return ExitCode::Error;
-        }
-    };
-
-    let cache = match if cli.no_cache {
-        CacheStore::open_in_memory()
-    } else {
-        CacheStore::open(&paths.cache_db())
-    } {
-        Ok(c) => Arc::new(c),
-        Err(e) => {
-            eprintln!("picgrep: {e}");
-            return ExitCode::Error;
-        }
-    };
-
-    let engine = match SearchEngine::from_installed(manifests, &paths, &config, cache) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("picgrep: {e}");
-            return ExitCode::Error;
-        }
-    };
-
-    // Pure dry-run `--explain` when no paths and terminal stdin
-    let read_stdin = (cli.paths.len() == 1 && cli.paths[0].as_os_str() == "-")
-        || (cli.paths.is_empty() && !io::stdin().is_terminal());
-
-    if cli.explain && cli.paths.is_empty() && !read_stdin {
-        return match engine.plan_query(query) {
-            Ok((_resolved, plan)) => {
-                print!("{}", plan.format_dry_run());
-                ExitCode::Match
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                ExitCode::Error
-            }
-        };
-    }
-
-    let input = if read_stdin {
-        let stdin = io::stdin();
-        let stdin_paths: Vec<PathBuf> = stdin
-            .lock()
-            .lines()
-            .map_while(Result::ok)
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .map(PathBuf::from)
-            .collect();
-        SearchInput::StdinPaths(stdin_paths)
-    } else {
-        SearchInput::Paths(cli.paths.clone())
-    };
-
-    let has_open_vocab_stage = engine
-        .plan_query(query)
-        .map(|(_r, p)| p.stages.iter().any(|s| !s.open_vocab_prompts.is_empty()))
-        .unwrap_or(false);
-    let open_vocab_rank_mode =
-        similarity_ref.is_none() && cli.top.is_some() && has_open_vocab_stage;
-    let ranking_mode = similarity_ref.is_some() || open_vocab_rank_mode;
-    let effective_limit = if ranking_mode {
-        None
-    } else {
-        cli.limit.or(cli.top)
-    };
-    let opts = SearchOptions {
-        recursive: cli.recursive,
-        invert_match: cli.invert_match,
-        limit: effective_limit,
-        no_cache: cli.no_cache,
-        explain: cli.explain,
-        exclude_patterns: cli.exclude.clone(),
-        max_megapixels: max_mp,
-        similarity_ref,
-        open_vocab_rank_mode,
-        ..Default::default()
-    };
-
-    let mut collected_matches: Vec<MatchRecord> = Vec::new();
-    let collect_needed = cli.json || cli.contact_sheet.is_some() || ranking_mode;
-    let stdout = io::stdout();
-
-    let summary = match engine.execute(query, input, &opts, |rec| {
-        if collect_needed {
-            collected_matches.push(rec.clone());
-        }
-        if !ranking_mode && !cli.count && !cli.json {
-            let mut out = stdout.lock();
-            if cli.jsonl {
-                if let Ok(line) = serde_json::to_string(rec) {
-                    let _ = writeln!(out, "{line}");
-                }
-            } else if cli.null_terminated {
-                let _ = write!(out, "{}\0", rec.path.display());
-            } else {
-                if cli.preview {
-                    let _ = preview::render_kitty_preview(
-                        &rec.path,
-                        &rec.matched_boxes,
-                        cli.preview_height,
-                        &mut out,
-                    );
-                }
-                // Both default and `-l` stream matching paths immediately to stdout (FR-5.2)
-                let _ = writeln!(out, "{}", rec.path.display());
-            }
-            let _ = out.flush();
-        }
-    }) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("{e}");
-            let msg = e.to_string();
-            if auto_install_disabled(cli) && (msg.contains("E102") || msg.contains("E105")) {
-                eprintln!(
-                    "picgrep: offline/sandbox note: automatic model downloads are disabled (`PICGREP_OFFLINE=1` / `--no-auto-install`). Run `picgrep setup` once with network access to preload weights, or use zero-ML offline filters (`-blur`, `-dark`, `red`/`blue`, `landscape`, `hd`, `--similar <img.jpg>`)."
-                );
-            }
-            return ExitCode::Error;
-        }
-    };
-
-    if ranking_mode {
-        collected_matches.sort_by(|a, b| {
-            let sb = b.similarity_score.unwrap_or(f32::NEG_INFINITY);
-            let sa = a.similarity_score.unwrap_or(f32::NEG_INFINITY);
-            sb.total_cmp(&sa).then_with(|| a.path.cmp(&b.path))
-        });
-        let top_n = cli.top.or(cli.limit).unwrap_or(10);
-        if collected_matches.len() > top_n {
-            collected_matches.truncate(top_n);
-        }
-        if cli.explain {
-            eprint!("{}", summary.format_explain());
-        }
-        return emit_ranked_records(&collected_matches, cli);
-    }
-
-    if cli.count {
-        println!("{}", summary.total_matched);
-    } else if cli.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&collected_matches).unwrap_or_default()
-        );
-    }
-
-    if let Some(sheet_path) = &cli.contact_sheet {
-        if !collected_matches.is_empty() {
-            if let Err(e) = generate_contact_sheet(
-                &collected_matches,
-                sheet_path,
-                &ContactSheetOptions::default(),
-            ) {
-                eprintln!("picgrep: {e}");
-                return ExitCode::Error;
-            }
-        }
-    }
-
-    if cli.explain {
-        eprint!("{}", summary.format_explain());
-    }
-
-    if summary.total_matched > 0 {
-        ExitCode::Match
-    } else {
-        ExitCode::NoMatch
-    }
-}
-
-/// Starter pack IDs eligible for zero-friction first-run auto-installation.
-/// All are Tier-1 zero-code ONNX/built-in packs under permissive MIT / Apache-2.0 licenses.
-const AUTO_INSTALL_STARTER_IDS: &[&str] = &["core/quality", "core/color", "yolo/coco", "ocr/rapid"];
-
-fn auto_install_disabled(cli: &Cli) -> bool {
-    if cli.no_auto_install {
-        return true;
-    }
-    for key in ["PICGREP_NO_AUTO_INSTALL", "PICGREP_OFFLINE"] {
-        if let Ok(val) = std::env::var(key) {
-            let trimmed = val.trim().to_ascii_lowercase();
-            if !trimmed.is_empty() && trimmed != "0" && trimmed != "false" {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn maybe_auto_install_starter_packs(
-    query: &str,
-    cli: &Cli,
-    pm: &PackageManager,
-    manifests: &mut Vec<picgrep_core::Manifest>,
-) {
-    if auto_install_disabled(cli) {
-        return;
-    }
-    // Check if the query already resolves cleanly with installed packs.
-    if picgrep_dsl::compile_query(query, manifests).is_ok() {
-        return;
-    }
-
-    // Consult the query advisor to see which starter packs would satisfy the missing terms.
-    let Ok(available) = pm.available_manifests() else {
-        return;
-    };
-    let bundles = pm.available_bundles().unwrap_or_default();
-    let Ok(report) = advise_query(query, manifests, &available, &bundles) else {
-        return;
-    };
-
-    let needed: Vec<String> = report
-        .missing_packs_to_install
-        .iter()
-        .map(|p| p.id.clone())
-        .filter(|id| AUTO_INSTALL_STARTER_IDS.contains(&id.as_str()))
-        .collect();
-
-    if needed.is_empty() {
-        return;
-    }
-
-    let opts = InstallOptions {
-        commercial_only: cli.commercial_only,
-        manifest_only: false,
-        force: false,
-    };
-
-    let mut installed_any = false;
-    for pkg_id in &needed {
-        eprintln!(
-            "picgrep: auto-installing starter pack `{pkg_id}` for this query (disable with --no-auto-install)..."
-        );
-        match pm.install(pkg_id, &opts) {
-            Ok(reports) => {
-                for rep in reports {
-                    eprintln!(
-                        "picgrep: ready `{}`@{} [{} · {}] ({})",
-                        rep.package_id, rep.version, rep.role, rep.cost, rep.license
-                    );
-                }
-                installed_any = true;
-            }
-            Err(err) => {
-                eprintln!("picgrep: warning: auto-install of `{pkg_id}` failed (offline or sandboxed network?): {err}");
-                eprintln!(
-                    "picgrep: self-healing hint: run `picgrep setup` (or `picgrep install {pkg_id}`) once outside the sandbox to cache SHA-256 verified weights. Inside an offline sandbox right now, zero-ML filters (`-blur`, `-dark`, `red`/`blue`/colors, `landscape`, `hd`, `--similar <img.jpg>`) work with zero downloads."
-                );
-            }
-        }
-    }
-
-    if installed_any {
-        if let Ok(mut refreshed) = pm.list_installed() {
-            if cli.commercial_only {
-                refreshed.retain(|m| m.is_commercial_friendly());
-            }
-            *manifests = refreshed;
-        }
     }
 }

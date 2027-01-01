@@ -1,8 +1,8 @@
 id: doc/layout
-version: 1.0.0
-license: Apache-2.0
-commercial_use: true
-description: Document layout detector (DocLayout-YOLO) finding titles, tables, figures, formulas, and captions in PDFs/scans.
+version: 1.0.1
+license: AGPL-3.0
+commercial_use: false
+description: Document layout detector (DocLayout-YOLO) finding titles, tables, figures, formulas, and captions in PDFs/scans. The weight file carries an AGPL-3.0 notice, although its model card says Apache-2.0.
 role: detector
 cost: high
 runner: onnx-yolo

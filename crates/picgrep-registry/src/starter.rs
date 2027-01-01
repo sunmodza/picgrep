@@ -187,6 +187,9 @@ pub const EMBEDDED_BUNDLES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The ids of [`built_in_packs`].
+pub const BUILT_IN_PACKS: [&str; 2] = ["core/quality", "core/color"];
+
 pub fn load_embedded_manifests() -> Vec<Manifest> {
     EMBEDDED_MANIFESTS
         .iter()
@@ -195,6 +198,32 @@ pub fn load_embedded_manifests() -> Vec<Manifest> {
                 .unwrap_or_else(|e| panic!("embedded manifest `{id}` failed validation: {e}"))
         })
         .collect()
+}
+
+/// Parses only this one, because `list_installed` asks for every installed package.
+pub(crate) fn embedded_manifest(package_id: &str) -> Option<Manifest> {
+    let (id, raw) = EMBEDDED_MANIFESTS
+        .iter()
+        .find(|(id, _)| *id == package_id)?;
+    Some(
+        Manifest::from_yaml(raw)
+            .unwrap_or_else(|e| panic!("embedded manifest `{id}` failed validation: {e}")),
+    )
+}
+
+/// The packs without model files: `core/quality` and `core/color`. A search uses them for words that no installed
+/// pack knows, so they work in every home and offline.
+pub fn built_in_packs() -> Vec<Manifest> {
+    BUILT_IN_PACKS
+        .iter()
+        .filter_map(|id| embedded_manifest(id))
+        .collect()
+}
+
+pub(crate) fn has_embedded_bundle(bundle_name: &str) -> bool {
+    EMBEDDED_BUNDLES
+        .iter()
+        .any(|(name, _)| *name == bundle_name)
 }
 
 pub fn load_embedded_bundles() -> Vec<BundleManifest> {

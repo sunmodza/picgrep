@@ -124,6 +124,16 @@ impl Runner for StressYoloRunner {
             })
             .collect())
     }
+
+    /// A fixed time, because the real time of this stand-in would reorder the plan of the next run at random.
+    fn infer_batch_timed(
+        &self,
+        batch: &[&DecodedImage],
+        conf_floor: f32,
+        prompts: &[String],
+    ) -> Result<(Vec<InferenceOutput>, f32), RunnerError> {
+        Ok((self.infer_batch(batch, conf_floor, prompts)?, 12.0))
+    }
 }
 
 /// Deterministic synthetic OCR runner for QA/Playwright screenshot stress testing.
@@ -175,6 +185,16 @@ impl Runner for StressOcrRunner {
             })
             .collect())
     }
+
+    /// A fixed time, because the real time of this stand-in would reorder the plan of the next run at random.
+    fn infer_batch_timed(
+        &self,
+        batch: &[&DecodedImage],
+        conf_floor: f32,
+        prompts: &[String],
+    ) -> Result<(Vec<InferenceOutput>, f32), RunnerError> {
+        Ok((self.infer_batch(batch, conf_floor, prompts)?, 35.0))
+    }
 }
 
 /// Deterministic synthetic CLIP open-vocab runner.
@@ -190,34 +210,52 @@ impl Runner for StressClipRunner {
     fn infer_batch(
         &self,
         batch: &[&DecodedImage],
-        _conf_floor: f32,
+        conf_floor: f32,
         prompts: &[String],
     ) -> Result<Vec<InferenceOutput>, RunnerError> {
         self.calls.fetch_add(batch.len(), Ordering::SeqCst);
-        Ok(batch
-            .iter()
-            .map(|img| {
-                let name = img.path.file_name().unwrap().to_string_lossy();
-                let mut scene_tags = Vec::new();
-                for prompt in prompts {
-                    if name.contains("cyberpunk") && prompt == "cyberpunk_neon" {
-                        scene_tags.push(SceneTag {
-                            tag: prompt.clone(),
-                            conf: 0.84,
-                        });
-                    } else {
-                        scene_tags.push(SceneTag {
-                            tag: prompt.clone(),
-                            conf: 0.08,
-                        });
-                    }
-                }
-                InferenceOutput {
-                    scene_tags,
-                    ..Default::default()
-                }
+        let output = |img: &&DecodedImage| {
+            let name = img.path.file_name().unwrap().to_string_lossy();
+            let embedding = vec![if name.contains("cyberpunk") {
+                0.84
+            } else {
+                0.08
+            }];
+            Ok(InferenceOutput {
+                scene_tags: self.score_cached_embedding(&embedding, conf_floor, prompts)?,
+                embedding: Some(embedding),
+                ..Default::default()
             })
-            .collect())
+        };
+        batch.iter().map(output).collect()
+    }
+
+    /// Like the real model, the answer for any prompt follows from the saved embedding.
+    fn score_cached_embedding(
+        &self,
+        embedding: &[f32],
+        _conf_floor: f32,
+        prompts: &[String],
+    ) -> Result<Vec<SceneTag>, RunnerError> {
+        let score = |prompt: &String| SceneTag {
+            tag: prompt.clone(),
+            conf: if prompt == "cyberpunk_neon" {
+                embedding[0]
+            } else {
+                0.08
+            },
+        };
+        Ok(prompts.iter().map(score).collect())
+    }
+
+    /// A fixed time, because the real time of this stand-in would reorder the plan of the next run at random.
+    fn infer_batch_timed(
+        &self,
+        batch: &[&DecodedImage],
+        conf_floor: f32,
+        prompts: &[String],
+    ) -> Result<(Vec<InferenceOutput>, f32), RunnerError> {
+        Ok((self.infer_batch(batch, conf_floor, prompts)?, 80.0))
     }
 }
 

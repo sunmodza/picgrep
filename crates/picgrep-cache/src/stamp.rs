@@ -98,11 +98,19 @@ pub(crate) fn write_stamp(
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    /// Without an inode change time, an edit that keeps size and modified time would go unnoticed.
+    #[cfg(not(unix))]
+    #[test]
+    fn platforms_without_a_change_time_have_no_stamp() {
+        let meta = std::fs::metadata(env!("CARGO_MANIFEST_DIR")).unwrap();
+        assert_eq!(FileStamp::from_metadata(&meta), None);
+    }
 
     #[test]
     fn stamps_never_wait_for_another_writer() {

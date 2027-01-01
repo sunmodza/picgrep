@@ -82,17 +82,7 @@ def discover_data_root(explicit_root: str | None = None) -> Path:
         candidates.append(Path(env_root))
 
     repo_root = Path(__file__).resolve().parents[2]
-    candidates.extend(
-        [
-            repo_root / "benchmarks" / "data",
-            Path.home()
-            / ".gemini"
-            / "antigravity"
-            / "brain"
-            / "5b24c13d-e6e8-4f12-8dda-bf5e05a47358"
-            / "scratch",
-        ]
-    )
+    candidates.append(repo_root / "benchmarks" / "data")
 
     for c in candidates:
         if c.is_dir() and (c / "coco128_raw" / "coco128" / "images" / "train2017").is_dir():
@@ -212,7 +202,7 @@ def _load_invoice_gt(qa_dir: Path) -> tuple[set[str], dict[str, str]]:
 
 
 def load_all_tasks(data_root: Path) -> dict[str, AgenticTask]:
-    """Builds all 6 AgenticBench-V1 tasks backed by blind, leak-free ground-truth datasets."""
+    """Builds all 7 AgenticBench-V1 tasks backed by blind, leak-free ground-truth datasets."""
     coco_img_dir = data_root / "coco128_raw" / "coco128" / "images" / "train2017"
     coco_lbl_dir = data_root / "coco128_raw" / "coco128" / "labels" / "train2017"
     ui_dir_raw = data_root / "bench_suite" / "playwright_120"

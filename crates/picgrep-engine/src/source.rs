@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::{fs, io, mem};
 
 use picgrep_cache::FileStamp;
-use picgrep_runners::decode::decode_image_bytes_reusing;
+use picgrep_runners::decode::{decode_image_bytes_reusing, jpeg_is_truncated};
 use picgrep_runners::{DecodedImage, RunnerError};
 
 /// Larger pixel buffers are freed at once, so one huge photo does not hold memory all search long.
@@ -38,6 +38,7 @@ pub(crate) struct SourceImage<'a> {
     new_stamp: Option<FileStamp>,
     bytes: Option<Vec<u8>>,
     decoded: Option<DecodedImage>,
+    is_truncated: bool,
 }
 
 impl<'a> SourceImage<'a> {
@@ -65,11 +66,23 @@ impl<'a> SourceImage<'a> {
             new_stamp,
             bytes,
             decoded: None,
+            is_truncated: false,
         })
     }
 
     pub(crate) fn blake3(&self) -> &str {
         &self.blake3
+    }
+
+    /// The size of the image, once it has been decoded.
+    pub(crate) fn megapixels(&self) -> Option<f64> {
+        let image = self.decoded.as_ref()?;
+        Some(f64::from(image.width) * f64::from(image.height) / 1_000_000.0)
+    }
+
+    /// Whether the image was decoded, but a part of it is missing.
+    pub(crate) fn is_truncated(&self) -> bool {
+        self.is_truncated
     }
 
     /// The stamp and hash to record when this file had to be read to identify it.
@@ -85,6 +98,7 @@ impl<'a> SourceImage<'a> {
             };
             let limit = self.max_megapixels;
             let image = decode_image_bytes_reusing(self.path, &bytes, limit, self.pool.take())?;
+            self.is_truncated = jpeg_is_truncated(&bytes);
             self.decoded = Some(image);
         }
         Ok(self.decoded.as_ref().expect("decoded above"))

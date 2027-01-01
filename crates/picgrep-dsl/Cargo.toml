@@ -2,7 +2,10 @@
 name = "picgrep-dsl"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "Scene query DSL lexer, parser, compiler-style diagnostics, static scope checker, and deterministic evaluator"
 
 [dependencies]

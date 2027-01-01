@@ -47,7 +47,7 @@ Every milestone below has concrete deliverables and automated verification gates
 - [x] Implement Built-in Heuristic Runners:
   - `builtin/quality`: deterministic Laplacian variance blur score (`blur`, `sharp`), luminance (`dark`, `bright`, `overexposed`), resolution & aspect ratio (`portrait`, `landscape`, `square`, `lowres`, `hd`).
   - `builtin/color`: deterministic HSV dominant color classification (`red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `purple`, `pink`, `white`, `gray`, `black`, `brown`) for both whole-image and per-box enricher crops.
-- [x] Implement Tier 1 ONNX Runtime runners (`ort` with automatic EP fallback: CUDA/CoreML/DirectML -> CPU) and dynamic batching:
+- [x] Implement Tier 1 ONNX Runtime runners (`ort`; CUDA/CoreML/DirectML are compile-time options, released binaries run on the CPU). Inference runs one image at a time; dynamic batching is not implemented:
   - `onnx-yolo` (letterbox + NCHW + NMS)
   - `onnx-classifier` (resize + normalize + softmax/sigmoid)
   - `onnx-ocr` (text detection/recognition pipeline)
@@ -57,8 +57,8 @@ Every milestone below has concrete deliverables and automated verification gates
 
 ## Milestone 6: Cost-Based Query Planner, Pipeline, Explain & Contact Sheet (`picgrep-engine`)
 - [x] Implement Cost-Based Query Planner sorting required packages strictly by `CostTier` (`VeryLow -> Low -> Medium -> High`) and respecting `--no-cache` (FR-4.1).
-- [x] Implement bounded-channel concurrent pipeline (`ignore` parallel walker / stdin reader -> `blake3` + cache lookup -> decode & cheap heuristics -> batched inference -> three-valued short-circuit evaluator -> streaming output emitter) keeping constant memory (FR-4.1, FR-5.2).
-- [x] Implement `--explain` output: Dry-Run execution plan, cache hit statistics, and per-image per-predicate pass/fail traces (FR-5.3).
+- [x] Implement bounded-channel concurrent pipeline (`ignore` parallel walker / stdin reader -> `blake3` + cache lookup -> decode & cheap heuristics -> inference, one image per call -> three-valued short-circuit evaluator -> streaming output emitter) keeping constant memory (FR-4.1, FR-5.2).
+- [x] Implement `--explain` output: execution plan, cache hit statistics, and per-image per-predicate pass/fail traces (FR-5.3).
 - [x] Implement `--contact-sheet out.jpg` generator rendering matched images into a grid with optional bounding boxes and filename labels (FR-5.4).
 - [x] End-to-end tests verifying short-circuiting actually skips expensive runners when cheap predicates fail, determinism across repeated runs, and valid JPEG contact sheet creation.
 

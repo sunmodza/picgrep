@@ -1,5 +1,5 @@
 id: yolo/coco-m
-version: 1.0.0
+version: 1.0.1
 license: Apache-2.0
 commercial_use: true
 description: High-accuracy 80-class COCO detector (Megvii YOLOX-M, 96.6 MB) for dense scenes and small objects.
@@ -60,7 +60,7 @@ classes:
   - wine_glass
   - cup
   - fork
-  - coco_class_43
+  - knife
   - spoon
   - bowl
   - banana
@@ -93,11 +93,13 @@ classes:
   - book
   - clock
   - vase
-  - coco_class_76
+  - scissors
   - teddy_bear
   - hair_drier
   - toothbrush
 aliases:
+  coco_class_43: knife
+  coco_class_76: scissors
   couch: sofa
   mug: cup
   phone: cell_phone

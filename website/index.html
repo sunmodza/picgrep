@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="google-site-verification" content="w-kZz7SxWOLYTPCnwBE5LkkU6dNCllZ0hJLdjlbI6Mo" />
   <title>picgrep — ripgrep for images | Vision Grep CLI in Rust</title>
-  <meta name="description" content="picgrep is ripgrep for images: a fast, pluggable Rust CLI to search local images with object counting (cat{2}), spatial queries (on, left-of), OCR regex, 35 zero-code ONNX packs, SQLite WAL caching, and hybrid vLLM/MCP pre-filtering." />
+  <meta name="description" content="picgrep is ripgrep for images: a fast, pluggable Rust CLI to search local images with object counting (cat{2}), spatial queries (on, left-of), OCR regex, 35 model packs, SQLite WAL caching, and hybrid vLLM/MCP pre-filtering." />
   <meta name="keywords" content="picgrep, vision grep, image search cli, rust cli, ripgrep for images, yolo cli, onnx runtime, rapidocr, ocr grep, rclip alternative, mcp vision tool, vllm pre-filter, dataset curation" />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="https://sunmodza.github.io/picgrep/" />
@@ -18,14 +18,14 @@
   <meta property="og:url" content="https://sunmodza.github.io/picgrep/" />
   <meta property="og:site_name" content="picgrep" />
   <meta property="og:title" content="picgrep — ripgrep for images (Rust Vision Grep CLI)" />
-  <meta property="og:description" content="Object counting (cat{2} on sofa -dog), spatial relations, OCR regex, 35 zero-code ONNX packs, ~34 ms cached re-query on 128 images &amp; hybrid vLLM/MCP pre-filtering." />
+  <meta property="og:description" content="Object counting (cat{2} on sofa -dog), spatial relations, OCR regex, 35 model packs, ~34 ms cached re-query on 128 images &amp; hybrid vLLM/MCP pre-filtering." />
   <meta property="og:image" content="https://sunmodza.github.io/picgrep/assets/social-preview.png" />
   <meta property="og:image:width" content="1280" />
   <meta property="og:image:height" content="640" />
 
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="picgrep — ripgrep for images (Rust Vision Grep CLI)" />
-  <meta name="twitter:description" content="Object counting, spatial relations, OCR regex, 35 ONNX packs & vLLM pre-filtering in a single Rust binary." />
+  <meta name="twitter:description" content="Object counting, spatial relations, OCR regex, 35 model packs & vLLM pre-filtering in a single Rust binary." />
   <meta name="twitter:image" content="https://sunmodza.github.io/picgrep/assets/social-preview.png" />
 
   <script type="application/ld+json">
@@ -81,7 +81,7 @@
           </h1>
           <p class="hero-sub">
             Search image folders with object counts (<code>cat{2}</code>), spatial queries (<code>on</code>, <code>left-of</code>),
-            OCR regex, and 35 zero-code ONNX packs.
+            OCR regex, and 35 packs (29 SHA-256-pinned ONNX models, 2 built-in, 4 Tier-2 templates).
           </p>
 
           <div class="install-box">
@@ -97,7 +97,7 @@
             </div>
           </div>
           <div style="font-size:0.78rem;color:var(--text-dim);margin:-10px 0 18px">
-            Includes bundled <strong>ONNX Runtime</strong> &amp; <code>@bundle/starter</code> · Supports JPEG/PNG/WebP/RAW/HEIC, <code>--similar</code>, <code>-p</code> preview &amp; <code>npx skills add sunmodza/picgrep</code>.
+            Includes bundled <strong>ONNX Runtime</strong> &amp; <code>@bundle/starter</code> · Supports JPEG, PNG, WebP, GIF (first frame), RAW (its JPEG preview) and HEIC (with <code>sips</code> on macOS, or <code>heif-convert</code> from libheif on Linux and Windows), <code>--similar</code>, <code>-p</code> preview &amp; <code>npx skills add sunmodza/picgrep</code>.
           </div>
 
           <div class="hero-links">
@@ -210,7 +210,7 @@
               </table>
             </div>
             <div style="display:flex;justify-content:flex-end">
-              <a href="benchmarks.html" style="font-size:0.86rem;font-weight:600">Explore Full Benchmarks (6 Real Suites) &rarr;</a>
+              <a href="benchmarks.html" style="font-size:0.86rem;font-weight:600">Explore Full Benchmarks (7 Sections) &rarr;</a>
             </div>
 
             <div class="card" style="padding:14px 16px">
@@ -229,7 +229,7 @@
           <a href="packs.html" class="card" style="display:block;color:inherit;text-decoration:none">
             <span class="pill pill-info" style="margin-bottom:10px">Pack Hub</span>
             <h3>Explore 35 Packs &amp; 11 Bundles &rarr;</h3>
-            <p>Search 80+ COCO classes, Face, ANPR, PDF Layout, OCR, NSFW, AI-Detect, and Tier-2 vLLM bridges.</p>
+            <p>Search 80+ COCO classes, Face, ANPR, PDF Layout, OCR, NSFW, AI-Detect, and Tier-2 plugin templates.</p>
           </a>
           <a href="planner.html" class="card" style="display:block;color:inherit;text-decoration:none">
             <span class="pill pill-vlm" style="margin-bottom:10px">Interactive Studio</span>

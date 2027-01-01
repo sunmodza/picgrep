@@ -1,6 +1,6 @@
 # `picgrep` Real Pretrained & Engine Benchmarks
 
-All numbers below are **real wall-clock and engine measurements** taken on local hardware using the compiled release binary (`picgrep v0.1.0 --release`), **official pretrained ONNX weights** (`Megvii YOLOX-Nano`, `YOLOX-Tiny`, `YOLOX-S`, `RapidOCR PP-OCRv4`), and the standard **COCO128** image set + 720p UI screenshots — no mocked timings.
+All numbers below are **real wall-clock and engine measurements** taken on local hardware using the compiled release binary (`picgrep v0.1.0 --release`), **official pretrained ONNX weights** (`Megvii YOLOX-Nano`, `YOLOX-Tiny`, `YOLOX-S`, `RapidOCR PP-OCRv4`), and the standard **COCO128** image set + 720p UI screenshots — no mocked timings. They have not been measured again since `v0.1.0`; later versions changed some matching rules, packs and the reading of long screenshots, so your numbers can differ.
 
 <p align="center">
   <img src="assets/benchmarks.svg" alt="picgrep Real Pretrained ONNX and SQLite WAL Cache Benchmarks on COCO128" width="100%" />
@@ -13,7 +13,7 @@ All numbers below are **real wall-clock and engine measurements** taken on local
 | **CPU** | Intel Core Ultra 7 270K Plus (24 Cores / 24 Threads) |
 | **Memory** | 31.3 GB RAM |
 | **OS** | Windows 11 (x86_64) |
-| **ONNX Runtime** | `onnxruntime.dll` v1.17 (Windows inbox **CPU EP** — DirectML/CUDA GPU accelerates ONNX stages further) |
+| **ONNX Runtime** | `onnxruntime.dll` v1.17 (Windows inbox **CPU EP**; released binaries run on the CPU only) |
 | **Binary** | `picgrep v0.1.0` (`cargo build --release`) |
 | **Datasets** | Official **COCO128** (real photos of people, vehicles, bottles, cups, street scenes) + 1280×720 Playwright UI PNGs |
 
@@ -30,6 +30,8 @@ All numbers below are **real wall-clock and engine measurements** taken on local
 | **CCTV / Street Traffic Audit**<br>120 COCO128 street/vehicle frames (**72 of 120 blurry or dark**, skipped before YOLO) | `-blur -dark (person near car \| person near bus \| person near truck)` | `9.10 s` | **`3.24 s`** (**`2.81×`**) | **`0.80 s`** (**`11.36×`**) | **`10 ms`** engine / `32.1 ms` wall (`283×`) | **-63% YOLO** (72 blurry/night frames skipped) |
 | **Playwright 720p UI Regression**<br>120 1280×720 PNG dashboards | `-dark text:/Error 500/ @top` | `27.66 s` | **`17.90 s`** (`1.54×`) | — | **`10 ms`** engine / `57.6 ms` wall (`480×`) | **-40% OCR** (48 dark dashboards skipped) |
 | **Zero-ONNX Pure Rust Heuristics**<br>1,000 unique-BLAKE3 640×480 JPEGs | `-blur -dark red` | `435.2 ms` (`2,298 img/s`) | **`435.2 ms`** (`42.1 MB` peak RAM) | — | **`58.0 ms`** wall (`7.5×`) | Built-in SIMD decode + Laplacian + HSV |
+
+> **Note:** The recorded -63% in the CCTV row and the 72/120 count (60%) do not agree; the original log is not available.
 
 > **Conditions (`picgrep v0.1.0`):** The **`4.51×`** (Receipt QA) and **`11.36×`** (CCTV) speedups compare a smaller detector (**`YOLOX-Nano`**, 416px) against a naive **`YOLOX-S`** (640px) baseline. Holding the model constant (**`YOLOX-S` vs `YOLOX-S`**), short-circuiting alone achieves **`1.54×` to `2.81×`** (`1.54×` UI, `1.73×` Receipt, `2.10×` E-Commerce, `2.81×` CCTV). In the CCTV street dataset, **72 of 120 frames are blurry or dark**, allowing early cheap heuristics to skip them before YOLO runs.
 
@@ -113,7 +115,8 @@ picgrep -r -c --no-cache --explain "-blur -dark" ./corrupt_1020
 picgrep install @bundle/starter
 picgrep doctor
 
-# 2. Measure cold funnel vs warm cache on any image folder
+# 2. Measure cold funnel vs warm cache (this query needs photos of people with a printed INV- number;
+#    for scanned invoices leave out `person`)
 picgrep cache clear
 picgrep -r -c --explain "-blur person text:/INV-\d+/" ./your-images
 picgrep -r -c --explain "-blur person text:/INV-\d+/" ./your-images

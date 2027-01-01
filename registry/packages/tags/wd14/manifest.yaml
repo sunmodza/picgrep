@@ -1,5 +1,5 @@
 id: tags/wd14
-version: 1.0.0
+version: 1.0.1
 license: Apache-2.0
 commercial_use: true
 description: WD14 ViT Tagger v3 (Apache-2.0 ONNX) — multi-label image tagger emitting rich simultaneous visual/scene/character/style tags per image.
@@ -217,6 +217,11 @@ tags:
   - black_dress
   - scarf
 aliases:
+  one_girl: 1girl
+  one_boy: 1boy
+  two_girls: 2girls
+  two_boys: 2boys
+  three_girls: 3girls
   rating_general: general
   rating_sensitive: sensitive
   anime_smile: smile

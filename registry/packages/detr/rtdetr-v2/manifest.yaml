@@ -1,5 +1,5 @@
 id: detr/rtdetr-v2
-version: 1.0.0
+version: 1.0.1
 license: Apache-2.0
 commercial_use: true
 description: RT-DETR v2 R18VD (81 MB Apache-2.0 ONNX) — transformer-based real-time 80-class COCO object detector running natively via onnx-detr.
@@ -59,7 +59,7 @@ classes:
   - wine_glass
   - cup
   - fork
-  - coco_class_43
+  - knife
   - spoon
   - bowl
   - banana
@@ -92,11 +92,13 @@ classes:
   - book
   - clock
   - vase
-  - coco_class_76
+  - scissors
   - teddy_bear
   - hair_drier
   - toothbrush
 aliases:
+  coco_class_43: knife
+  coco_class_76: scissors
   couch: sofa
   mug: cup
   phone: cell_phone

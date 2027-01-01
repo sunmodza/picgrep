@@ -7,6 +7,8 @@ pub enum CoreError {
     Io(#[from] std::io::Error),
     #[error("invalid manifest: {0}")]
     InvalidManifest(String),
+    #[error("{0}")]
+    InvalidName(String),
     #[error("YAML parse error: {0}")]
     Yaml(#[from] serde_yaml::Error),
     #[error("JSON parse error: {0}")]

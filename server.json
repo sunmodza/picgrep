@@ -14,6 +14,28 @@
       "registryType": "oci",
       "identifier": "ghcr.io/sunmodza/picgrep:0.3.6",
       "runtimeHint": "docker",
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--mount",
+          "value": "type=bind,src={images_dir},dst=/data,readonly",
+          "description": "Folder with your images. The server sees it read-only as /data, so searches must use paths that start with /data. Contact sheets need a writable path, such as /tmp/review.jpg or one in /var/cache/picgrep.",
+          "isRequired": true,
+          "variables": {
+            "images_dir": {
+              "description": "Absolute path of the folder with your images",
+              "format": "filepath",
+              "isRequired": true
+            }
+          }
+        },
+        {
+          "type": "named",
+          "name": "--mount",
+          "value": "type=volume,src=picgrep-cache,dst=/var/cache/picgrep",
+          "description": "Keeps installed models and the result cache between runs."
+        }
+      ],
       "transport": {
         "type": "stdio"
       }

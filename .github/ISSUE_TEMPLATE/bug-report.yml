@@ -45,7 +45,7 @@ body:
     attributes:
       label: picgrep version
       description: Output of `picgrep --version`
-      placeholder: picgrep 0.3.4
+      placeholder: picgrep X.Y.Z
     validations:
       required: true
   - type: dropdown

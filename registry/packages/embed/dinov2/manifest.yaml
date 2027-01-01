@@ -2,7 +2,7 @@ id: embed/dinov2
 version: 1.0.0
 license: Apache-2.0
 commercial_use: true
-description: Meta DINOv2 Small (24 MB quantized ONNX) — extracts L2-normalized 384-dim semantic visual embeddings cached in SQLite for near-duplicate and conceptual similarity search.
+description: Meta DINOv2 Small (24 MB quantized ONNX) — extracts L2-normalized 384-dim semantic visual embeddings, cached in SQLite and returned by --json. The --similar option does not use them.
 role: classifier
 cost: medium
 runner: onnx-embed

@@ -7,7 +7,7 @@
   --border-bright: #334361;
   --text: #eef3fb;
   --text-muted: #98a8c4;
-  --text-dim: #687896;
+  --text-dim: #7f8fae;
   --accent: #38bdf8;
   --emerald: #34d399;
   --emerald-bg: rgba(52, 211, 153, 0.12);
@@ -368,6 +368,7 @@ section.block.tight {
   color: #fff;
 }
 .btn-primary:hover { filter: brightness(1.08); }
+.btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
 .btn-sm { padding: 6px 11px; font-size: 0.8rem; border-radius: 8px; }
 
 /* Pills */
@@ -429,6 +430,7 @@ section.block.tight {
   border-color: rgba(56, 189, 248, 0.45);
 }
 .select {
+  max-width: 100%;
   background: var(--bg-elev);
   border: 1px solid var(--border-bright);
   border-radius: 8px;
@@ -541,6 +543,7 @@ section.block.tight {
 .plan-banner.ready { background: var(--emerald-bg); border-color: rgba(52, 211, 153, 0.4); }
 .plan-banner.install { background: var(--amber-bg); border-color: rgba(251, 191, 36, 0.4); }
 .plan-banner.vlm { background: var(--violet-bg); border-color: rgba(167, 139, 250, 0.45); }
+.plan-banner.incomplete { background: var(--bg-card); border-color: var(--border); }
 .plan-banner.fix { background: var(--rose-bg); border-color: rgba(251, 113, 133, 0.45); }
 .plan-panel {
   background: var(--bg-card);

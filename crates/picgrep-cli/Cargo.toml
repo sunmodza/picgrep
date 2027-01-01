@@ -2,16 +2,24 @@
 name = "picgrep-cli"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "Unix-first CLI binary for picgrep"
 
 [[bin]]
 name = "picgrep"
 path = "src/main.rs"
 
+[features]
+# GPU execution providers for builds from source. Release binaries run on the CPU.
+cuda = ["picgrep-runners/cuda"]
+coreml = ["picgrep-runners/coreml"]
+directml = ["picgrep-runners/directml"]
+
 [dependencies]
 clap.workspace = true
-hex.workspace = true
 image.workspace = true
 picgrep-cache.workspace = true
 picgrep-core.workspace = true
@@ -21,8 +29,8 @@ picgrep-mcp.workspace = true
 picgrep-registry.workspace = true
 picgrep-runners.workspace = true
 picgrep-tui.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tempfile.workspace = true
 ureq.workspace = true
 

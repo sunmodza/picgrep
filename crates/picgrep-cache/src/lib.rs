@@ -1,15 +1,16 @@
 //! Version-pinned local inference cache (`~/.picgrep/cache.sqlite`) using SQLite WAL + LZ4-compressed postcard blobs.
 
 mod batch;
+mod recover;
 mod rows;
 mod stamp;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 pub use batch::{KnownFile, Payload};
 pub use picgrep_core::InferenceOutput;
@@ -18,6 +19,11 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 pub use stamp::FileStamp;
 use thiserror::Error;
+
+/// The image of a row without the megapixel limit that the engine appends to some hashes (`:max50mp`, `:nomax`).
+/// A result saved under two limits is one result for the user, so statistics count it once.
+const IMAGE: &str = "substr(blake3_hash, 1, min(
+    instr(blake3_hash || ':max', ':max'), instr(blake3_hash || ':nomax', ':nomax')) - 1)";
 
 /// How long a write waits for another program that is writing to the cache.
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -34,9 +40,15 @@ pub enum CacheError {
     Decompress(String),
     #[error("cache mutex poisoned")]
     LockPoisoned,
+    #[error("the cache `{}` is damaged ({reason}); run `picgrep cache clear` to start a new one", path.display())]
+    Damaged { path: PathBuf, reason: String },
 }
 
 /// Composite cache key pinned to file content hash, package ID/version, and confidence floor.
+///
+/// For a model result, `package_version` is [`Manifest::cache_version`](picgrep_core::Manifest::cache_version)
+/// (`<version>+<revision>`). Saving such a result deletes the results that other revisions of the
+/// same version left for the image, so use `+` for nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CacheKey {
     pub blake3_hash: String,
@@ -71,6 +83,7 @@ impl CacheKey {
 pub struct PackageCacheStats {
     pub package_id: String,
     pub package_version: String,
+    /// Cached results: one per image, and one per set of prompts for a model that cannot score them later.
     pub entries: u64,
     pub payload_bytes: u64,
 }
@@ -90,39 +103,32 @@ pub struct CacheStore {
     conn: Mutex<Connection>,
     queue: Mutex<batch::WriteQueue>,
     db_path: Option<PathBuf>,
-    hits: AtomicU64,
-    misses: AtomicU64,
 }
 
 impl CacheStore {
-    /// Opens (or creates) the SQLite WAL cache at `path`.
+    /// Opens (or creates) the SQLite WAL cache at `path`. A damaged file gives
+    /// [`CacheError::Damaged`] and is left as it is.
     pub fn open(path: &Path) -> Result<Self, CacheError> {
+        Self::open_file(path).map_err(|e| explain_damage(path, e))
+    }
+
+    fn open_file(path: &Path) -> Result<Self, CacheError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path)?;
-        configure_connection(&conn, true)?;
-        init_schema(&conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Mutex::new(open_connection(path)?),
             queue: Mutex::new(batch::WriteQueue::new()),
             db_path: Some(path.to_path_buf()),
-            hits: AtomicU64::new(0),
-            misses: AtomicU64::new(0),
         })
     }
 
     /// Opens an ephemeral in-memory cache store (useful for `--no-cache` or tests).
     pub fn open_in_memory() -> Result<Self, CacheError> {
-        let conn = Connection::open_in_memory()?;
-        configure_connection(&conn, false)?;
-        init_schema(&conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Mutex::new(memory_connection()?),
             queue: Mutex::new(batch::WriteQueue::new()),
             db_path: None,
-            hits: AtomicU64::new(0),
-            misses: AtomicU64::new(0),
         })
     }
 
@@ -130,18 +136,13 @@ impl CacheStore {
     /// using superset floor semantics (`conf_floor_bp <= requested`).
     /// For example, an entry cached at `0.05` satisfies queries needing `0.15` or `0.80` with 0 misses,
     /// while an entry cached at `0.35` safely misses a query needing `0.15`.
+    /// An entry that cannot be decoded is a miss too; saving the new result replaces it.
     pub fn get(&self, key: &CacheKey) -> Result<Option<InferenceOutput>, CacheError> {
         let payload = {
             let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
             find_payload(&conn, key)?
         };
-        let counter = if payload.is_some() {
-            &self.hits
-        } else {
-            &self.misses
-        };
-        counter.fetch_add(1, Ordering::Relaxed);
-        payload.as_deref().map(decode_payload).transpose()
+        Ok(payload.and_then(|payload| decode_payload(&payload).ok()))
     }
 
     /// Inserts or replaces an `InferenceOutput` in the cache, pruning any redundant higher-floor
@@ -158,19 +159,24 @@ impl CacheStore {
 
     /// Computes aggregate and per-package cache statistics.
     pub fn stats(&self) -> Result<CacheStats, CacheError> {
-        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
-        let (total_entries, total_payload_bytes): (i64, i64) = conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(LENGTH(payload)), 0) FROM inference_cache",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        self.read_stats().map_err(|e| self.explain_damage(e))
+    }
 
-        let mut stmt = conn.prepare(
-            "SELECT package_id, package_version, COUNT(*), COALESCE(SUM(LENGTH(payload)), 0)
+    fn explain_damage(&self, err: CacheError) -> CacheError {
+        match &self.db_path {
+            Some(path) => explain_damage(path, err),
+            None => err,
+        }
+    }
+
+    fn read_stats(&self) -> Result<CacheStats, CacheError> {
+        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT package_id, package_version, COUNT(DISTINCT {IMAGE}), SUM(LENGTH(payload))
              FROM inference_cache
              GROUP BY package_id, package_version
              ORDER BY package_id ASC, package_version ASC",
-        )?;
+        ))?;
         let rows = stmt.query_map([], |row| {
             Ok(PackageCacheStats {
                 package_id: row.get(0)?,
@@ -195,43 +201,62 @@ impl CacheStore {
         Ok(CacheStats {
             db_path: self.db_path.clone(),
             db_file_bytes,
-            total_entries: total_entries as u64,
-            total_payload_bytes: total_payload_bytes as u64,
+            total_entries: packages.iter().map(|p| p.entries).sum(),
+            total_payload_bytes: packages.iter().map(|p| p.payload_bytes).sum(),
             packages,
         })
     }
 
-    /// Clears all entries from the cache and returns the number of deleted rows.
+    /// Clears all entries from the cache and returns how many there were.
+    /// A damaged file is replaced, and a damaged copy kept by [`Self::open_or_recreate`] is deleted.
+    /// For `picgrep cache clear` use [`Self::clear_file`], which also handles a file that does not open.
     pub fn clear_all(&self) -> Result<u64, CacheError> {
-        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
-        let deleted = conn.execute("DELETE FROM inference_cache", [])?;
-        conn.execute("DELETE FROM file_stamps", [])?;
-        let _ = conn.execute_batch("VACUUM;");
-        Ok(deleted as u64)
+        let mut conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+        let count = count_entries(&conn, None).unwrap_or(0);
+        match (delete_all_rows(&conn), &self.db_path) {
+            (Err(err), Some(path)) if err.is_damaged() => recover::start_over(&mut conn, path)?,
+            (result, _) => result?,
+        }
+        if let Some(path) = &self.db_path {
+            recover::remove_set_aside_copy(path);
+        }
+        Ok(count)
     }
 
-    /// Clears cached entries belonging to a specific `package_id` and returns deleted rows.
+    /// Clears cached entries belonging to a specific `package_id` and returns how many there were.
     pub fn clear_package(&self, package_id: &str) -> Result<u64, CacheError> {
         let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
-        let deleted = conn.execute(
-            "DELETE FROM inference_cache WHERE package_id = ?1",
-            params![package_id],
+        let clear = || {
+            let count = count_entries(&conn, Some(package_id))?;
+            conn.execute(
+                "DELETE FROM inference_cache WHERE package_id = ?1",
+                params![package_id],
+            )?;
+            Ok(count)
+        };
+        clear().map_err(|e| self.explain_damage(e))
+    }
+
+    /// Deletes the results of `package_id` that were saved under another version than `version`, for a
+    /// package where those can never be used again. Does nothing while another program is writing.
+    pub fn drop_other_versions(&self, package_id: &str, version: &str) -> Result<(), CacheError> {
+        // Two ranges, because the index cannot find `<>`.
+        const OTHERS: &str = "FROM inference_cache
+             WHERE package_id = ?1 AND (package_version < ?2 OR package_version > ?2)";
+        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+        let params = params![package_id, version];
+        // A DELETE locks the file even when it finds nothing.
+        let has_others: bool = conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 {OTHERS})"),
+            params,
+            |row| row.get(0),
         )?;
-        Ok(deleted as u64)
-    }
-
-    /// Returns `(hits, misses)` recorded during this `CacheStore` instance's lifetime.
-    pub fn session_counters(&self) -> (u64, u64) {
-        (
-            self.hits.load(Ordering::Relaxed),
-            self.misses.load(Ordering::Relaxed),
-        )
-    }
-
-    /// Resets session hit/miss counters.
-    pub fn reset_session_counters(&self) {
-        self.hits.store(0, Ordering::Relaxed);
-        self.misses.store(0, Ordering::Relaxed);
+        if has_others {
+            conn.busy_timeout(Duration::ZERO)?;
+            let _ = conn.execute(&format!("DELETE {OTHERS}"), params);
+            conn.busy_timeout(BUSY_TIMEOUT)?;
+        }
+        Ok(())
     }
 
     /// Records an observed per-image inference latency (in ms) using an exponential moving average (EMA),
@@ -281,6 +306,69 @@ impl CacheStore {
     }
 }
 
+/// Tells the user which file is damaged and what to do about it.
+fn explain_damage(path: &Path, err: CacheError) -> CacheError {
+    if err.is_damaged() {
+        CacheError::Damaged {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        }
+    } else {
+        err
+    }
+}
+
+/// Counts like [`CacheStore::stats`], in one package or in all.
+fn count_entries(conn: &Connection, package_id: Option<&str>) -> Result<u64, CacheError> {
+    let count: i64 = conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT {IMAGE}, package_id, package_version
+             FROM inference_cache WHERE ?1 IS NULL OR package_id = ?1)"
+        ),
+        params![package_id],
+        |row| row.get(0),
+    )?;
+    Ok(count as u64)
+}
+
+fn delete_all_rows(conn: &Connection) -> Result<(), CacheError> {
+    conn.execute("DELETE FROM inference_cache", [])?;
+    conn.execute("DELETE FROM file_stamps", [])?;
+    // Only frees disk space, so a busy database is fine here. Damage that only shows up now is not.
+    match conn.execute_batch("VACUUM;").map_err(CacheError::from) {
+        Err(err) if err.is_damaged() => Err(err),
+        _ => Ok(()),
+    }
+}
+
+/// Waits while another process creates the file. SQLite refuses the switch to WAL at once then, without
+/// waiting for the busy timeout.
+fn open_connection(path: &Path) -> Result<Connection, CacheError> {
+    let start = Instant::now();
+    loop {
+        match try_open_connection(path) {
+            Err(err) if err.is_busy() && start.elapsed() < BUSY_TIMEOUT => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn try_open_connection(path: &Path) -> Result<Connection, CacheError> {
+    let conn = Connection::open(path)?;
+    configure_connection(&conn, true)?;
+    init_schema(&conn)?;
+    Ok(conn)
+}
+
+fn memory_connection() -> Result<Connection, CacheError> {
+    let conn = Connection::open_in_memory()?;
+    configure_connection(&conn, false)?;
+    init_schema(&conn)?;
+    Ok(conn)
+}
+
 fn configure_connection(conn: &Connection, enable_wal: bool) -> Result<(), CacheError> {
     if enable_wal {
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -327,8 +415,7 @@ fn init_schema(conn: &Connection) -> Result<(), CacheError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::thread;
+    use std::sync::{Arc, Barrier};
 
     use picgrep_core::{BoundingBox, Detection, OcrSpan, SceneTag};
 
@@ -363,6 +450,25 @@ mod tests {
     }
 
     #[test]
+    fn many_processes_can_start_one_new_cache_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        for round in 0..20 {
+            let db = tmp.path().join(format!("{round}.sqlite"));
+            let start = Barrier::new(12);
+            let open = || {
+                start.wait();
+                CacheStore::open(&db).map(|_| ()).map_err(|e| e.to_string())
+            };
+            thread::scope(|scope| {
+                let opened: Vec<_> = (0..12).map(|_| scope.spawn(open)).collect();
+                for result in opened {
+                    assert_eq!(result.join().unwrap(), Ok(()), "round {round}");
+                }
+            });
+        }
+    }
+
+    #[test]
     fn wal_mode_put_get_and_persistence() {
         let tmp = tempfile::tempdir().unwrap();
         let db = tmp.path().join("cache.sqlite");
@@ -375,7 +481,6 @@ mod tests {
             assert_eq!(store.get(&key).unwrap(), None);
             store.put(&key, &expected).unwrap();
             assert_eq!(store.get(&key).unwrap(), Some(expected.clone()));
-            assert_eq!(store.session_counters(), (1, 1));
         }
 
         // Re-open from disk and verify persistence
@@ -445,6 +550,63 @@ mod tests {
         assert!((cuda_map[&("yolo/coco".into(), "1.0.0".into())] - 4.0).abs() < 0.01);
     }
 
+    fn set_payload(store: &CacheStore, payload: impl rusqlite::ToSql) {
+        let conn = store.conn.lock().unwrap();
+        let sql = "UPDATE inference_cache SET payload = ?1";
+        assert_eq!(conn.execute(sql, [payload]).unwrap(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_row_is_a_miss_and_gets_replaced() {
+        let store = CacheStore::open_in_memory().unwrap();
+        let key = CacheKey::new("h1", "core/quality", "1.0.0", 0.5);
+        let huge_size = [0xFF, 0xFF, 0xFF, 0xFF, 0x00].as_slice();
+        for payload in [&[0x00, 0x11][..], &[1, 2, 3], &[], huge_size] {
+            store.put(&key, &sample_output("old")).unwrap();
+            set_payload(&store, payload);
+            assert_eq!(store.get(&key).unwrap(), None, "{payload:?}");
+
+            store.put(&key, &sample_output("new")).unwrap();
+            assert_eq!(store.get(&key).unwrap(), Some(sample_output("new")));
+            assert_eq!(store.stats().unwrap().total_entries, 1);
+        }
+
+        set_payload(&store, "text");
+        assert_eq!(store.get(&key).unwrap(), None);
+    }
+
+    #[test]
+    fn a_new_revision_replaces_the_rows_of_the_old_one() {
+        let store = CacheStore::open_in_memory().unwrap();
+        let key =
+            |hash: &str, package: &str, version: &str| CacheKey::new(hash, package, version, 0.35);
+        let kept = [
+            key("other image", "my/det", "1.0.0+aaa"),
+            key("img", "my/other", "1.0.0+aaa"),
+            key("img", "my/det", "1.0.1+aaa"),
+            key("img", "my/det", "1.0.01"),
+        ];
+        // The plain version is how releases up to v0.3.6 saved it.
+        let outdated = [
+            key("img", "my/det", "1.0.0"),
+            key("img", "my/det", "1.0.0+aaa"),
+        ];
+        for k in kept.iter().chain(&outdated) {
+            store.put(k, &sample_output("old")).unwrap();
+        }
+        let current = key("img", "my/det", "1.0.0+bbb");
+        assert_eq!(store.get(&current).unwrap(), None);
+        store.put(&current, &sample_output("new")).unwrap();
+
+        assert_eq!(store.get(&current).unwrap(), Some(sample_output("new")));
+        for k in &kept {
+            assert!(store.get(k).unwrap().is_some(), "{k:?}");
+        }
+        for k in &outdated {
+            assert!(store.get(k).unwrap().is_none(), "{k:?}");
+        }
+    }
+
     #[test]
     fn stats_and_clear_operations() {
         let tmp = tempfile::tempdir().unwrap();
@@ -485,6 +647,66 @@ mod tests {
         let removed_all = store.clear_all().unwrap();
         assert_eq!(removed_all, 1);
         assert_eq!(store.stats().unwrap().total_entries, 0);
+    }
+
+    #[test]
+    fn a_result_saved_under_two_megapixel_limits_counts_once() {
+        let store = CacheStore::open_in_memory().unwrap();
+        let hashes = [
+            "h1",
+            "h1:max50mp",
+            "h1:max0.5mp",
+            "h1:nomax",
+            "h2:max50mp",
+            "h1:p0a1b",
+            "h1:p0a1b:nomax",
+        ];
+        let fill = || {
+            for (hash, package) in hashes.iter().flat_map(|h| [(h, "a/a"), (h, "b/b")]) {
+                let key = CacheKey::new(*hash, package, "1.0.0", 0.5);
+                store.put(&key, &sample_output("x")).unwrap();
+            }
+        };
+        fill();
+        let stats = store.stats().unwrap();
+        let entries: Vec<u64> = stats.packages.iter().map(|p| p.entries).collect();
+        assert_eq!((entries, stats.total_entries), (vec![3, 3], 6));
+        let bytes: u64 = stats.packages.iter().map(|p| p.payload_bytes).sum();
+        assert_eq!(stats.total_payload_bytes, bytes);
+
+        assert_eq!(store.clear_package("a/a").unwrap(), 3);
+        assert_eq!(store.stats().unwrap().total_entries, 3);
+        fill();
+        assert_eq!(store.clear_all().unwrap(), 6);
+        assert!(store.stats().unwrap().packages.is_empty());
+    }
+
+    #[test]
+    fn other_versions_of_one_package_are_dropped_unless_the_file_is_busy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("cache.sqlite");
+        let store = CacheStore::open(&db).unwrap();
+        for version in ["1", "1-max100mp", "r1-1", "s"] {
+            for package in ["a/a", "a/b"] {
+                let key = CacheKey::new("h1", package, version, 0.0);
+                store.put(&key, &sample_output("x")).unwrap();
+            }
+        }
+        let versions = |package: &str| {
+            let stats = store.stats().unwrap().packages.into_iter();
+            let of_package = stats.filter(|p| p.package_id == package);
+            of_package.map(|p| p.package_version).collect::<Vec<_>>()
+        };
+
+        let other = Connection::open(&db).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        store.drop_other_versions("a/a", "r1-1").unwrap();
+        assert_eq!(versions("a/a").len(), 4);
+        other.execute_batch("COMMIT").unwrap();
+
+        store.drop_other_versions("a/a", "r1-1").unwrap();
+        assert_eq!(versions("a/a"), ["r1-1"]);
+        assert_eq!(versions("a/b").len(), 4);
     }
 
     #[test]

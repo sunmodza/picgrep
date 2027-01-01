@@ -1,346 +1,139 @@
 name: Release Binaries
 
+# Main is released after CI passed on it, when something that ends up in the binary changed.
+# scripts/resolve_release.sh decides that and bumps the version.
 on:
   workflow_run:
     workflows: ["CI"]
     types: [completed]
     branches: [main]
   push:
-    branches:
-      - main
-    paths:
-      - "Cargo.toml"
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.2.3; leave empty to auto-bump patch)"
+        description: "Release tag (e.g. v0.2.3). Empty: release main with the next patch version"
         required: false
         default: ""
 
 concurrency:
-  group: release-main
+  # CI runs of pull requests also start this workflow and are skipped below. They need their own
+  # group, because a new run replaces the one that waits in a group, and that may be a real release.
+  group: >-
+    ${{ (github.event_name != 'workflow_run' ||
+    (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
+    github.event.workflow_run.head_repository.full_name == github.repository))
+    && 'release-main' || format('release-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write
-
-env:
-  CARGO_TERM_COLOR: always
-  ORT_VERSION: "1.20.1"
+  contents: read
 
 jobs:
   prepare:
     name: Resolve & Auto-Bump Release Version
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The branches filter above only compares names: a fork's own main matches it as well.
     if: >-
       github.event_name != 'workflow_run' ||
-      github.event.workflow_run.conclusion == 'success'
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
       ref: ${{ steps.resolve.outputs.ref }}
       should_release: ${{ steps.resolve.outputs.should_release }}
+      is_latest: ${{ steps.resolve.outputs.is_latest }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      # Keeps its token: the next step pushes the version bump.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event_name == 'workflow_run' && 'main' || github.ref }}
           fetch-depth: 0
-      - name: Determine release tag (and auto-bump patch if crates/ changed)
+      - name: Determine release tag (and bump the version when main changed)
         id: resolve
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch --tags --force
-
-          HEAD_MSG="$(git log -1 --pretty=%s)"
-          echo "Event: ${GITHUB_EVENT_NAME} | HEAD: $(git rev-parse --short HEAD) | Msg: ${HEAD_MSG}"
-
-          if [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-            [[ "$TAG" == v* ]] || TAG="v${TAG}"
-            SHOULD="true"
-            REF="$(git rev-parse HEAD)"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-            SHOULD="true"
-            REF="$(git rev-parse HEAD)"
-          else
-            CUR_VER="$(grep -m1 '^version = "' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')"
-            CUR_TAG="v${CUR_VER}"
-
-            if ! git rev-parse -q --verify "refs/tags/${CUR_TAG}" >/dev/null; then
-              # Manual Cargo.toml version bump on main — release that exact version
-              TAG="${CUR_TAG}"
-              SHOULD="true"
-              REF="$(git rev-parse HEAD)"
-              echo "Detected untagged Cargo.toml version ${TAG} — releasing."
-            elif [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
-              # Fully automatic patch release after CI passes on main when Rust code changed
-              if [[ "$HEAD_MSG" == chore\(release\):* ]]; then
-                echo "HEAD is already a release commit; skipping."
-                TAG="${CUR_TAG}"
-                SHOULD="false"
-                REF="$(git rev-parse HEAD)"
-              else
-                LATEST_TAG="$(git tag --list 'v*' --sort=-v:refname | head -n 1 || true)"
-                if [ -n "$LATEST_TAG" ] && git diff --quiet "${LATEST_TAG}..HEAD" -- crates/ Cargo.toml; then
-                  echo "No changes under crates/ or Cargo.toml since ${LATEST_TAG}; skipping auto-release."
-                  TAG="${CUR_TAG}"
-                  SHOULD="false"
-                  REF="$(git rev-parse HEAD)"
-                else
-                  # Auto-bump patch version (or minor if commit message contains [minor])
-                  IFS='.' read -r MAJ MIN PAT <<< "${CUR_VER%%-*}"
-                  if [[ "$HEAD_MSG" == *"[minor]"* ]]; then
-                    NEW_VER="${MAJ}.$((MIN + 1)).0"
-                  else
-                    NEW_VER="${MAJ}.${MIN}.$((PAT + 1))"
-                  fi
-                  TAG="v${NEW_VER}"
-                  echo "Auto-bumping ${CUR_VER} -> ${NEW_VER}..."
-
-                  python3 - "${CUR_VER}" "${NEW_VER}" <<'PY'
-          import pathlib, re, sys
-          old, new = sys.argv[1], sys.argv[2]
-
-          def sub_file(path, pattern, repl):
-              p = pathlib.Path(path)
-              if not p.exists():
-                  return
-              txt = p.read_text(encoding="utf-8")
-              updated = re.sub(pattern, repl, txt, count=1, flags=re.M)
-              if updated != txt:
-                  p.write_text(updated, encoding="utf-8")
-
-          sub_file("Cargo.toml", rf'^version = "{re.escape(old)}"', f'version = "{new}"')
-          sub_file("Dockerfile", rf'^ARG VERSION={re.escape(old)}', f'ARG VERSION={new}')
-          sub_file("CITATION.cff", rf'^version: "{re.escape(old)}"', f'version: "{new}"')
-          for jf in [
-              "server.json",
-              "package.json",
-              "gemini-extension.json",
-              ".claude-plugin/plugin.json",
-              ".claude-plugin/marketplace.json",
-              "claude-plugin/.claude-plugin/plugin.json",
-              "website/data/catalog.js",
-          ]:
-              sub_file(jf, rf'"version":\s*"{re.escape(old)}"', f'"version": "{new}"')
-          sub_file("server.json", rf'ghcr\.io/sunmodza/picgrep:{re.escape(old)}', f'ghcr.io/sunmodza/picgrep:{new}')
-          for hf in [
-              "website/index.html",
-              "website/packs.html",
-              "website/planner.html",
-              "website/benchmarks.html",
-              "website/submit.html",
-          ]:
-              sub_file(hf, r'<span class="brand-ver">v[0-9]+\.[0-9]+\.[0-9]+ · MIT</span>', f'<span class="brand-ver">v{new} · MIT</span>')
-          sub_file("website/index.html", r'"softwareVersion":\s*"[0-9]+\.[0-9]+\.[0-9]+"', f'"softwareVersion": "{new}"')
-
-          # Update workspace package versions in Cargo.lock deterministically (no toolchain needed)
-          lock = pathlib.Path("Cargo.lock")
-          if lock.exists():
-              ltxt = lock.read_text(encoding="utf-8")
-              ltxt = re.sub(
-                  rf'(name = "picgrep-[^"]+"\nversion = "){re.escape(old)}(")',
-                  rf'\g<1>{new}\g<2>',
-                  ltxt,
-              )
-              lock.write_text(ltxt, encoding="utf-8")
-          PY
-
-                  git config user.name "github-actions[bot]"
-                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-                  git add Cargo.toml Cargo.lock server.json Dockerfile package.json gemini-extension.json .claude-plugin/plugin.json .claude-plugin/marketplace.json claude-plugin/.claude-plugin/plugin.json CITATION.cff website/index.html website/packs.html website/planner.html website/benchmarks.html website/submit.html website/data/catalog.js
-                  git commit -m "chore(release): bump version to ${TAG} [skip ci]"
-                  git push origin HEAD:main
-                  REF="$(git rev-parse HEAD)"
-                  SHOULD="true"
-                fi
-              fi
-            else
-              echo "Tag ${CUR_TAG} already exists; skipping."
-              TAG="${CUR_TAG}"
-              SHOULD="false"
-              REF="$(git rev-parse HEAD)"
-            fi
-          fi
-
-          VER="${TAG#v}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VER}" >> "$GITHUB_OUTPUT"
-          echo "ref=${REF}" >> "$GITHUB_OUTPUT"
-          echo "should_release=${SHOULD}" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GIT_REF: ${{ github.event_name == 'workflow_run' && 'refs/heads/main' || github.ref }}
+          INPUT_TAG: ${{ inputs.tag }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: bash scripts/resolve_release.sh
 
   build:
-    name: Build (${{ matrix.target }})
+    name: Archives
     needs: prepare
     if: needs.prepare.outputs.should_release == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            ext: tar.gz
-            bin: picgrep
-            ort_pkg: onnxruntime-linux-x64-1.20.1.tgz
-            ort_lib_glob: "lib/libonnxruntime.so*"
-            ort_dest: libonnxruntime.so
-          - os: macos-15-intel
-            target: aarch64-apple-darwin
-            ext: tar.gz
-            bin: picgrep
-            ort_pkg: onnxruntime-osx-arm64-1.20.1.tgz
-            ort_lib_glob: "lib/libonnxruntime.*.dylib"
-            ort_dest: libonnxruntime.dylib
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            ext: tar.gz
-            bin: picgrep
-            ort_pkg: onnxruntime-osx-x86_64-1.20.1.tgz
-            ort_lib_glob: "lib/libonnxruntime.*.dylib"
-            ort_dest: libonnxruntime.dylib
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            ext: zip
-            bin: picgrep.exe
-            ort_pkg: onnxruntime-win-x64-1.20.1.zip
-            ort_lib_glob: "lib/onnxruntime*.dll"
-            ort_dest: onnxruntime.dll
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.ref }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-      - name: Build release binary
-        run: cargo build --release --locked -p picgrep-cli --target ${{ matrix.target }}
-      - name: Package Unix archive with bundled ONNX Runtime & notices
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist ort_tmp
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist/
-          cp LICENSE README.md CITATION.cff dist/
-          curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/${{ matrix.ort_pkg }}" -o ort_tmp/ort.tgz
-          tar -xzf ort_tmp/ort.tgz -C ort_tmp
-          # The macOS packages also hold a debug file with the same name under *.dSYM: skip it.
-          ORT_SRC="$(find ort_tmp -path "*/${{ matrix.ort_lib_glob }}" ! -path "*.dSYM/*" -type f | head -n 1)"
-          cp "$ORT_SRC" "dist/${{ matrix.ort_dest }}"
-          # Stop the release if the bundled file is not a loadable library.
-          ORT_KIND="$(file -b "dist/${{ matrix.ort_dest }}")"
-          echo "Bundled ONNX Runtime: ${ORT_KIND}"
-          [[ "$ORT_KIND" == *"shared library"* || "$ORT_KIND" == *"shared object"* ]]
-          ORT_LICENSE="$(find ort_tmp -maxdepth 2 -name "LICENSE" -type f | head -n 1 || true)"
-          {
-            echo "picgrep Third-Party Notices"
-            echo "==========================="
-            echo ""
-            echo "Bundled ONNX Runtime v${ORT_VERSION} (MIT License — Copyright (c) Microsoft Corporation)"
-            [ -n "$ORT_LICENSE" ] && cat "$ORT_LICENSE"
-            echo ""
-            echo "Rust Crate Dependencies:"
-            cargo metadata --format-version 1 --locked | python3 -c "import json,sys; pkgs=json.load(sys.stdin)['packages']; print('\n'.join(sorted(set(f\"- {p['name']} {p['version']} ({p.get('license') or 'see repository'})\" for p in pkgs))))"
-          } > dist/THIRD_PARTY_NOTICES.txt
-          tar -C dist -czf "picgrep-${{ matrix.target }}.tar.gz" .
-      - name: Package Windows archive with bundled ONNX Runtime & notices
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path dist, ort_tmp | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist/
-          Copy-Item LICENSE, README.md, CITATION.cff dist/
-          Invoke-WebRequest -Uri "https://github.com/microsoft/onnxruntime/releases/download/v$env:ORT_VERSION/${{ matrix.ort_pkg }}" -OutFile "ort_tmp/ort.zip" -UseBasicParsing
-          Expand-Archive -Path "ort_tmp/ort.zip" -DestinationPath ort_tmp -Force
-          Get-ChildItem -Path ort_tmp -Recurse -Filter "onnxruntime*.dll" | Copy-Item -Destination dist/
-          $meta = cargo metadata --format-version 1 --locked | ConvertFrom-Json
-          $deps = $meta.packages | ForEach-Object { "- $($_.name) $($_.version) ($($_.license))" } | Sort-Object -Unique
-          @(
-            "picgrep Third-Party Notices",
-            "===========================",
-            "",
-            "Bundled ONNX Runtime v$env:ORT_VERSION (MIT License - Copyright (c) Microsoft Corporation)",
-            "",
-            "Rust Crate Dependencies:"
-          ) + $deps | Set-Content -Path dist/THIRD_PARTY_NOTICES.txt -Encoding UTF8
-          Compress-Archive -Path dist/* -DestinationPath "picgrep-${{ matrix.target }}.zip" -Force
-      - uses: actions/upload-artifact@v4
-        with:
-          name: picgrep-${{ matrix.target }}
-          path: picgrep-${{ matrix.target }}.${{ matrix.ext }}
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ needs.prepare.outputs.ref }}
 
   publish:
     name: Publish GitHub Release
     needs: [prepare, build]
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: |
+            scripts
+            docs/releases
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
           merge-multiple: true
-      - name: Create Gemini CLI platform aliases and SHA256SUMS
+      - name: Check the files and write SHA256SUMS
         run: |
-          cd artifacts
-          # Gemini CLI Extension Gallery platform naming: {platform}.{arch}.{name}.{ext}
-          [ -f picgrep-x86_64-unknown-linux-gnu.tar.gz ] && cp picgrep-x86_64-unknown-linux-gnu.tar.gz linux.x64.picgrep.tar.gz
-          [ -f picgrep-aarch64-apple-darwin.tar.gz ] && cp picgrep-aarch64-apple-darwin.tar.gz darwin.arm64.picgrep.tar.gz
-          [ -f picgrep-x86_64-apple-darwin.tar.gz ] && cp picgrep-x86_64-apple-darwin.tar.gz darwin.x64.picgrep.tar.gz
-          [ -f picgrep-x86_64-pc-windows-msvc.zip ] && cp picgrep-x86_64-pc-windows-msvc.zip win32.x64.picgrep.zip
-          sha256sum picgrep-* *.picgrep.* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          set -euo pipefail
+          python3 scripts/package_release.py sums artifacts
+          cat artifacts/SHA256SUMS.txt
+      - name: Write the release notes
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # docs/releases/<tag>.md is optional: what users must know before they update.
+          if [ -f "docs/releases/${TAG}.md" ]; then
+            cat "docs/releases/${TAG}.md" docs/releases/install.md > "${RUNNER_TEMP}/notes.md"
+          else
+            cp docs/releases/install.md "${RUNNER_TEMP}/notes.md"
+          fi
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           target_commitish: ${{ needs.prepare.outputs.ref }}
           name: picgrep ${{ needs.prepare.outputs.tag }}
           generate_release_notes: true
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
+          make_latest: ${{ needs.prepare.outputs.is_latest }}
+          fail_on_unmatched_files: true
           files: |
             artifacts/picgrep-*
-            artifacts/*.picgrep.*
             artifacts/SHA256SUMS.txt
-          body: |
-            ### One-Line Install or Update (Bundled ONNX Runtime v1.20.1 + `@bundle/starter` included)
+          body_path: ${{ runner.temp }}/notes.md
 
-            **Update existing install:**
-            ```bash
-            picgrep update
-            ```
-
-            **Fresh install — macOS / Linux:**
-            ```bash
-            curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh
-            ```
-
-            **Fresh install — Windows (PowerShell):**
-            ```powershell
-            irm https://sunmodza.github.io/picgrep/install.ps1 | iex
-            ```
-
-            **AI Coding Agents (Claude Code / Gemini CLI / Codex / Pi / 20+ Harnesses):**
-            ```bash
-            npx skills add sunmodza/picgrep
-            ```
-
-            > Every archive bundles **ONNX Runtime v1.20.1** and `THIRD_PARTY_NOTICES.txt`. Set `PICGREP_NO_STARTER=1` for binary-only install, or `--no-auto-install` / `PICGREP_OFFLINE=1` in air-gapped CI.
-
+  # The jobs below move "latest" pointers, so a rebuilt old tag must not run them.
   update-packaging:
     name: Update Homebrew & Scoop files
     needs: [prepare, publish]
-    if: needs.prepare.outputs.should_release == 'true'
+    if: needs.prepare.outputs.is_latest == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
       - name: Point Homebrew and Scoop at the new release
@@ -358,13 +151,17 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "chore(packaging): point Homebrew and Scoop at v${VERSION} [skip ci]"
-          git pull --rebase origin main
-          git push origin HEAD:main
+          for attempt in 1 2 3; do
+            git pull --rebase origin main
+            git push origin HEAD:main && exit 0
+            echo "main moved in the meantime (attempt ${attempt})"
+          done
+          exit 1
 
   publish-mcp:
     name: Publish OCI & Official MCP Registry
     needs: [prepare, publish]
-    if: needs.prepare.outputs.should_release == 'true'
+    if: needs.prepare.outputs.is_latest == 'true'
     uses: ./.github/workflows/mcp-publish.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
@@ -372,3 +169,18 @@ jobs:
       contents: read
       packages: write
       id-token: write
+
+  redeploy-website:
+    name: Redeploy the website with the new version
+    needs: [prepare, publish, update-packaging]
+    # Also when update-packaging failed: the version on the website comes from the bump commit.
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.prepare.outputs.is_latest == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the Pages workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main -R "$GITHUB_REPOSITORY"
