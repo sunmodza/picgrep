@@ -692,23 +692,20 @@ impl PackageManager {
         }
     }
 
-    /// Ensures the zero-weight built-in heuristic packages (`core/quality`, `core/color`) are installed. Everything
-    /// that searches or plans calls it, so that the same query gives the same answer everywhere.
-    pub fn ensure_builtins_installed(&self) -> Result<(), RegistryError> {
-        let installed = self.list_installed()?;
-        for builtin_id in ["core/quality", "core/color"] {
-            if !installed.iter().any(|m| m.id == builtin_id) {
-                self.install_from(
-                    &PackageSource::BuiltIn,
-                    builtin_id,
-                    &InstallOptions::default(),
-                )?;
-            }
+    /// Installs the built-in packs if nothing is installed yet. Other homes stay as they are: a search finds the
+    /// built-in words anyway, and an installed `core/color` would make `orange` ambiguous next to `yolo/coco`.
+    pub fn set_up_new_home(&self) -> Result<(), RegistryError> {
+        if !self.list_installed()?.is_empty() {
+            return Ok(());
+        }
+        for id in starter::BUILT_IN_PACKS {
+            self.install_from(&PackageSource::BuiltIn, id, &InstallOptions::default())?;
         }
         Ok(())
     }
 
-    /// Builds a manifest-driven vocabulary index across all installed models (FR-2.1, FR-3.2, FR-3.4).
+    /// Builds a manifest-driven vocabulary index across all installed models (FR-2.1, FR-3.2, FR-3.4) and the
+    /// built-in words that a search adds to them.
     pub fn vocab(&self) -> Result<Vec<VocabEntry>, RegistryError> {
         let installed = self.list_installed()?;
         let mut map: BTreeMap<String, VocabEntry> = BTreeMap::new();
@@ -760,6 +757,27 @@ impl PackageManager {
                 .collect();
             entry.collision = declaring.iter().any(|m| m.role != Role::OpenVocab)
                 && narrow_candidates(&declaring).len() > 1;
+        }
+
+        // A search also uses the built-in packs, but only for words that nothing installed knows.
+        for m in starter::built_in_packs() {
+            let is_known = |term: &str| installed.iter().any(|m| m.supports_term(term));
+            for term in m.vocab_terms().into_iter().filter(|term| !is_known(term)) {
+                let names = m.aliases.keys();
+                let aliases = names.filter(|a| m.resolve_alias(a) == term && !is_known(a));
+                let entry = VocabEntry {
+                    term: term.to_string(),
+                    providers: vec![VocabProvider {
+                        package_id: m.id.clone(),
+                        namespace: m.namespace().to_string(),
+                        role: m.role,
+                        cost: m.cost,
+                    }],
+                    aliases: aliases.cloned().collect(),
+                    collision: false,
+                };
+                map.entry(term.to_string()).or_insert(entry);
+            }
         }
 
         Ok(map.into_values().collect())

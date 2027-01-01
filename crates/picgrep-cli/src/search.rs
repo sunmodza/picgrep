@@ -9,11 +9,11 @@ use picgrep_cache::CacheStore;
 use picgrep_core::{offline_mode, Manifest, PicgrepPaths};
 use picgrep_dsl::{compile_query_with, PackPreferences, ScopeNote};
 use picgrep_engine::{
-    advise_query_with, check_contact_sheet, generate_contact_sheet, missing_paths, pack_for_term,
-    pack_preferences, rank_records, ContactSheetOptions, EngineError, ExitCode, MatchRecord,
-    SearchEngine, SearchOptions, STARTER_PACKS,
+    check_contact_sheet, generate_contact_sheet, guessed_words, missing_paths, needed_built_in,
+    needed_packs, pack_for_term, pack_preferences, rank_records, ContactSheetOptions, EngineError,
+    ExitCode, MatchRecord, SearchEngine, SearchOptions, STARTER_PACKS,
 };
-use picgrep_registry::starter::load_embedded_manifests;
+use picgrep_registry::starter::{built_in_packs, load_embedded_manifests, BUILT_IN_PACKS};
 use picgrep_registry::{InstallOptions, PackageManager, PackageSource};
 use picgrep_runners::{compute_visual_embedding, decode_image_file_with_limit};
 use picgrep_tui::InteractiveOptions;
@@ -24,9 +24,6 @@ use crate::Cli;
 
 /// How many results `--similar` lists without `--top` and `--limit`.
 const DEFAULT_TOP: usize = 10;
-
-/// What a search installs in a new home, even offline.
-const BUILT_IN_PACKS: [&str; 2] = ["core/quality", "core/color"];
 
 fn failed(e: impl std::fmt::Display) -> String {
     format!("picgrep: {e}")
@@ -186,9 +183,8 @@ fn run_query(
     let config = pm.load_config().map_err(failed)?;
     let preferences = pack_preferences(&config);
 
-    if let Err(e) = pm.ensure_builtins_installed() {
-        errln!("picgrep: warning: cannot install the built-in packs: {e}");
-    }
+    // In a home that cannot be written, searches still work.
+    let _ = pm.set_up_new_home();
     let mut manifests = installed_manifests(&pm, cli)?;
     if !auto_install_disabled(cli) {
         let needed = missing_starter_packs(query, &manifests, &preferences);
@@ -361,7 +357,7 @@ fn is_known_query(text: &str, cli: &Cli, paths: &PicgrepPaths) -> bool {
     )
 }
 
-/// Takes the packs into account that the search itself would install. A word that an open-vocabulary model would
+/// Takes the packs into account that the search itself would add. A word that an open-vocabulary model would
 /// only guess is not known, because such a model accepts any word.
 fn knows_every_word(
     text: &str,
@@ -370,21 +366,26 @@ fn knows_every_word(
     commercial_only: bool,
 ) -> bool {
     let preferences = PackPreferences::default();
-    let is_new_home = packs.is_empty();
-    let needed = if may_install {
-        missing_starter_packs(text, &packs, &preferences)
-    } else {
-        Vec::new()
-    };
-    let mut added = load_embedded_manifests();
-    added.retain(|pack| {
-        needed.contains(&pack.id) || (is_new_home && BUILT_IN_PACKS.contains(&pack.id.as_str()))
-    });
-    packs.extend(added);
-    if commercial_only {
-        packs.retain(Manifest::is_commercial_friendly);
+    let is_allowed = |pack: &Manifest| !commercial_only || pack.is_commercial_friendly();
+    packs.retain(is_allowed);
+    if may_install {
+        let needed = missing_starter_packs(text, &packs, &preferences);
+        let mut added = load_embedded_manifests();
+        added.retain(|pack| needed.contains(&pack.id) && is_allowed(pack));
+        packs.extend(added);
     }
-    compile_query_with(text, &packs, &preferences)
+    packs.extend(needed_built_in(
+        text,
+        &packs,
+        &built_in_packs(),
+        &preferences,
+    ));
+    can_answer(text, &packs, &preferences)
+}
+
+/// Whether the packs can answer the query without a guess.
+fn can_answer(query: &str, packs: &[Manifest], preferences: &PackPreferences) -> bool {
+    compile_query_with(query, packs, preferences)
         .is_ok_and(|resolved| guessed_words(&resolved.notes).next().is_none())
 }
 
@@ -398,47 +399,23 @@ fn auto_install_disabled(cli: &Cli) -> bool {
         || std::env::var("PICGREP_NO_AUTO_INSTALL").is_ok_and(is_set)
 }
 
-/// The starter packs that `query` needs and that are not installed yet. A word that would only be guessed by an
-/// open-vocabulary model counts as well.
+/// The starter packs that have to be installed for `query`. The built-in ones work without that.
 fn missing_starter_packs(
     query: &str,
     installed: &[Manifest],
     preferences: &PackPreferences,
 ) -> Vec<String> {
-    let compiled = compile_query_with(query, installed, preferences);
-    let guessed: Vec<&str> = match &compiled {
-        Ok(resolved) => guessed_words(&resolved.notes).collect(),
-        Err(_) => Vec::new(),
-    };
-    if compiled.is_ok() && guessed.is_empty() {
+    if can_answer(query, installed, preferences) {
         return Vec::new();
     }
     // Only the official ones: an added registry must not decide what is installed without a question.
     let official = load_embedded_manifests();
-    let mut needed: Vec<String> = if compiled.is_ok() {
-        let packs = guessed.iter().filter_map(|w| pack_for_term(w, &official));
-        packs.map(|pack| pack.id.clone()).collect()
-    } else {
-        match advise_query_with(query, installed, &official, &[], preferences) {
-            Ok(report) => {
-                let missing = report.missing_packs_to_install.into_iter();
-                missing.map(|pack| pack.id).collect()
-            }
-            Err(_) => Vec::new(),
-        }
-    };
+    let mut needed = needed_packs(query, installed, &official, preferences);
     needed.retain(|id| {
-        STARTER_PACKS.contains(&id.as_str()) && !installed.iter().any(|pack| pack.id == *id)
+        let id = id.as_str();
+        STARTER_PACKS.contains(&id) && !BUILT_IN_PACKS.contains(&id)
     });
-    needed.sort();
-    needed.dedup();
     needed
-}
-
-/// Words that no fixed vocabulary knows, so that an open-vocabulary model scores them.
-fn guessed_words(notes: &[ScopeNote]) -> impl Iterator<Item = &str> {
-    let guessed = notes.iter().filter(|note| note.kind.always_shown());
-    guessed.filter_map(|note| note.term.as_deref())
 }
 
 /// Names a pack that knows a guessed word. The search itself warns that the word is guessed.
@@ -522,7 +499,10 @@ mod tests {
             needed(r#"text:"INVOICE" dog"#, &core),
             ["ocr/rapid", "yolo/coco"]
         );
-        assert_eq!(needed("-blur", &[]), ["core/quality"]);
+        // The built-in packs work without an installation.
+        assert_eq!(needed("-blur red", &[]), [""; 0]);
+        assert_eq!(needed("orange", &["ocr/rapid"]), [""; 0]);
+        assert_eq!(needed("red cat", &["ocr/rapid"]), ["yolo/coco"]);
         // Known, but not a starter pack.
         assert_eq!(needed("hands_up", &core), [""; 0]);
         assert_eq!(
@@ -535,7 +515,7 @@ mod tests {
     fn a_guess_by_an_open_vocabulary_model_does_not_replace_a_starter_pack() {
         let with_clip = ["core/quality", "core/color", "clip/open"];
         assert_eq!(needed("laptop", &with_clip), ["yolo/coco"]);
-        assert_eq!(needed("-blur", &["clip/open"]), ["core/quality"]);
+        assert_eq!(needed("-blur", &["clip/open"]), [""; 0]);
         assert_eq!(needed("unicorn", &with_clip), [""; 0]);
         assert_eq!(needed(r#"clip:"a laptop""#, &with_clip), [""; 0]);
     }
@@ -552,6 +532,10 @@ mod tests {
             assert!(knows("red", &[], may_install));
             assert!(knows("red", &with_clip, may_install));
             assert!(knows("cat", &with_detector, may_install));
+            // The built-in packs need not be installed.
+            assert!(knows("red", &["yolo/coco"], may_install));
+            assert!(knows("red", &["clip/open"], may_install));
+            assert!(knows("orange", &["yolo/coco"], may_install));
             assert!(!knows("exc", &core, may_install));
             assert!(!knows("exc", &with_clip, may_install));
             // Only a pack that is not installed on its own knows it.

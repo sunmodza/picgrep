@@ -455,11 +455,97 @@ fn commercial_only_leaves_out_restricted_packs() {
         refused.stderr
     );
     s.run(&["install", &pack]).expect(0);
-    // The built-in pack knows the word too.
-    s.run(&["my:sharp", s.folder()]).expect(0);
+    let used = |args: &[&str]| {
+        let run = s.run(&[args, &[s.folder(), "--json"]].concat()).expect(0);
+        let outputs = run.json()[0]["outputs"].as_object().unwrap().clone();
+        outputs
+            .into_iter()
+            .map(|(pack, _)| pack)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(used(&["sharp"]), ["my/quality"]);
+    // The built-in pack is free to use and knows the word too.
+    assert_eq!(used(&["sharp", "--commercial-only"]), ["core/quality"]);
+    assert_eq!(used(&["sharp"]), ["my/quality"]);
     let run = s.run(&["my:sharp", s.folder(), "--commercial-only"]);
     let run = run.expect(2);
     assert!(run.stderr.contains("E103"), "{}", run.stderr);
+}
+
+#[test]
+fn built_in_packs_answer_only_words_that_nothing_installed_knows() {
+    let s = Setup::new();
+    fs::create_dir(s.photo("red")).unwrap();
+    s.run(&["install", "yolo/coco", "--manifest-only"])
+        .expect(0);
+    // The fruit. Its model is missing, so the search cannot finish.
+    let asks_detector = || {
+        let run = s.run(&["orange", "."]).expect(2);
+        assert!(
+            run.stderr.contains("`yolo/coco` is missing"),
+            "{}",
+            run.stderr
+        );
+    };
+    let similar = || {
+        let run = s.run(&["--similar", "a_red.png", "-c", "red", "."]);
+        run.expect(0).stdout
+    };
+    asks_detector();
+    let before = similar();
+    s.run(&["red", "."]).expect(0);
+    s.run(&["core:orange", "."]).expect(1);
+    // What was searched before changes nothing.
+    asks_detector();
+    assert_eq!(similar(), before);
+    let models = s.run(&["models"]).expect(0).stdout;
+    assert!(!models.contains("core/"), "{models}");
+    let plan = s.run(&["plan", "red", "--json"]).expect(0).json();
+    assert_eq!(plan["readiness"], "ready");
+
+    let vocab = s.run(&["vocab", "--json"]).expect(0).json();
+    let packs = |word: &str| {
+        let entries = vocab.as_array().unwrap().iter();
+        let entry = entries.clone().find(|e| e["term"] == word).unwrap();
+        assert_eq!(entry["collision"], false);
+        let providers = entry["providers"].as_array().unwrap().iter();
+        providers
+            .map(|p| p["package_id"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(packs("red"), ["core/color"]);
+    assert_eq!(packs("orange"), ["yolo/coco"]);
+
+    // A removed pack stays removed.
+    s.run(&["install", "core/color"]).expect(0);
+    let run = s.run(&["orange", "."]).expect(2);
+    assert!(run.stderr.contains("E104"), "{}", run.stderr);
+    s.run(&["remove", "core/color"]).expect(0);
+    s.run(&["red", "."]).expect(0);
+    asks_detector();
+}
+
+#[test]
+fn a_missing_model_of_an_own_pack_is_not_sought_in_a_registry() {
+    let s = Setup::new();
+    let pack = s.manifest(
+        "box.yaml",
+        &format!(
+            "id: my/box\nversion: 1.0.0\nlicense: MIT\ndescription: Boxes\nrole: detector\ncost: medium\n\
+             runner: onnx-yolo\nclasses: [crate]\nweights:\n  - name: m.onnx\n    url: https://example.com/m.onnx\n    \
+             sha256: {}\n",
+            "a".repeat(64)
+        ),
+    );
+    s.run(&["install", &pack, "--manifest-only"]).expect(0);
+    for args in [&["crate", "."][..], &["pack", "validate", "my/box"]] {
+        let run = s.run(args).expect(2);
+        let all = run.stdout + &run.stderr;
+        assert!(
+            all.contains("`picgrep pack add` or from its manifest.yaml"),
+            "{all}"
+        );
+    }
 }
 
 #[test]

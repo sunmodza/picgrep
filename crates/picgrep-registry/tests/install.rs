@@ -336,9 +336,10 @@ fn one_broken_manifest_does_not_hide_the_other_packs() {
     }
     assert!(home.pm.broken_packages().unwrap().is_empty());
 
-    // A damaged built-in pack is repaired.
+    // A home where nothing else works is set up again.
+    home.pm.remove("core/quality").unwrap();
     home.write("a/home/packages/core/color/manifest.yaml", "");
-    home.pm.ensure_builtins_installed().unwrap();
+    home.pm.set_up_new_home().unwrap();
     assert_eq!(home.installed(), ["core/color", "core/quality"]);
 }
 

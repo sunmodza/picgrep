@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use picgrep_cache::{CacheStats, CacheStore};
 use picgrep_core::{ColorOrder, InputScale, Manifest, PicgrepPaths, PreprocessSpec, Role};
-use picgrep_engine::{advise_query_with, pack_preferences, ExitCode};
+use picgrep_engine::{advise_search, pack_preferences, ExitCode};
 use picgrep_registry::{
     redact_manifest, redact_url, CustomPackSpec, InstallOptions, InstallReport, PackAddition,
     PackageManager, PackageSource, RegistryError,
@@ -682,8 +682,6 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 Ok(entries) => {
                     if json {
                         output::print_json(&entries);
-                    } else if entries.is_empty() {
-                        outln!("No vocabulary available (no models installed).");
                     } else {
                         for v in &entries {
                             let provs = v
@@ -1199,7 +1197,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     match installed.into_iter().find(|m| m.id == *pid) {
                         Some(m) => vec![m],
                         None => {
-                            errln!("picgrep pack validate: `{pid}` is not installed. Run `picgrep install {pid}` first.");
+                            errln!("picgrep pack validate: `{pid}` is not installed. Run `picgrep install {pid}`, or `picgrep pack add` for a model of your own, first.");
                             return ExitCode::Error;
                         }
                     }
@@ -1462,8 +1460,6 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     return ExitCode::Error;
                 }
             };
-            // A search would install them too, so the plan must not ask for them.
-            let _ = pm.ensure_builtins_installed();
             let mut installed = match pm.list_installed() {
                 Ok(m) => m,
                 Err(e) => {
@@ -1490,7 +1486,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     return ExitCode::Error;
                 }
             };
-            match advise_query_with(&query, &installed, &available, &bundles, &preferences) {
+            match advise_search(&query, &installed, &available, &bundles, &preferences) {
                 Ok(report) => {
                     if json {
                         output::print_json(&report);

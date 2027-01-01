@@ -15,7 +15,7 @@ use picgrep_core::{
 };
 use picgrep_dsl::ScopeNote;
 use picgrep_engine::{
-    advise_query_with, check_contact_sheet, generate_contact_sheet, missing_paths, pack_for_term,
+    advise_search, check_contact_sheet, generate_contact_sheet, missing_paths, pack_for_term,
     pack_preferences, rank_records, ContactSheetOptions, MatchRecord, SearchEngine, SearchInput,
     SearchOptions, WarningKind, Warnings,
 };
@@ -146,7 +146,7 @@ fn define_tools() -> Value {
         {
             "name": "picgrep_models",
             "title": "List Installed Models",
-            "description": "List the installed model packs with version, role, cost, classes, tags and license. Use `picgrep_packs` for packs that can be installed and `picgrep_vocab` for the words that queries can use. No network access; adds the built-in packs `core/quality` and `core/color` if they are missing. Returns JSON `{ \"models\": [...] }`, plus `broken` if an installed pack cannot be used.",
+            "description": "List the installed model packs with version, role, cost, classes, tags and license. Use `picgrep_packs` for packs that can be installed and `picgrep_vocab` for the words that queries can use. No network access; installs the built-in packs `core/quality` and `core/color` if nothing is installed yet. Searches can use those two in any case. Returns JSON `{ \"models\": [...] }`, plus `broken` if an installed pack cannot be used.",
             "annotations": {
                 "title": "List Installed Models",
                 "readOnlyHint": true,
@@ -333,7 +333,7 @@ fn define_tools() -> Value {
         {
             "name": "picgrep_vocab",
             "title": "List Queryable Vocabulary",
-            "description": "List every word that queries can use with the installed packs, which packs know it, its aliases, and words that several packs claim (write `yolo:orange` or `core:orange` then). Use it to find exact class and tag names or to resolve an `E104` error. No network access; adds the built-in packs if they are missing. Returns JSON `{ \"vocab\": [...] }`.",
+            "description": "List every word that queries can use with the installed and the built-in packs, which packs know it, its aliases, and words that several packs claim (write `yolo:orange` or `core:orange` then). Use it to find exact class and tag names or to resolve an `E104` error. No network access; installs the built-in packs if nothing is installed yet. Returns JSON `{ \"vocab\": [...] }`.",
             "annotations": {
                 "title": "List Queryable Vocabulary",
                 "readOnlyHint": true,
@@ -523,14 +523,13 @@ fn tool_err(message: String) -> Value {
     })
 }
 
-/// The manager that every tool uses. It never installs external code, and the built-in packs exist, so that
-/// `blur` or `red` also work in a home where only other packs were installed.
+/// The manager that every tool uses. It never installs external code.
 fn open_manager(paths: &PicgrepPaths) -> Result<PackageManager, String> {
     let pm = PackageManager::new(paths.clone())
         .map_err(text)?
         .refuse_tier2();
-    // In a home that cannot be written, the installed packs still work.
-    let _ = pm.ensure_builtins_installed();
+    // In a home that cannot be written, searches still work.
+    let _ = pm.set_up_new_home();
     Ok(pm)
 }
 
@@ -793,7 +792,7 @@ fn tool_plan(args: &Arguments, paths: &PicgrepPaths) -> ToolResult {
     let preferences = pack_preferences(&pm.load_config().map_err(text)?);
     let query = args.expect_text("query");
     let report =
-        advise_query_with(query, &installed, &available, &bundles, &preferences).map_err(text)?;
+        advise_search(query, &installed, &available, &bundles, &preferences).map_err(text)?;
     Ok(tool_ok(json!({
         "report": report,
         "rendered": report.format_human()

@@ -323,11 +323,28 @@ fn installed_packs_give_the_same_answers() {
     // Only one pack, which is not built in.
     let answers = compare(
         &["yolo/coco"],
-        &[query("red"), query("orange"), query("red person")],
+        &[
+            query("red"),
+            query("blur orange"),
+            query("core:orange"),
+            query("orange"),
+            query("red person"),
+            query("red | orange"),
+        ],
     );
-    assert_eq!(count(&answers[0]), 2);
-    assert!(error(&answers[1]).contains("E104"));
-    assert!(error(&answers[2]).contains("`picgrep install yolo/coco`"));
+    // `orange` is the fruit that the installed pack knows, and the built-in packs answer the other words.
+    assert_eq!(
+        answers[..3].iter().map(count).collect::<Vec<_>>(),
+        [2, 0, 1]
+    );
+    for answer in &answers[3..5] {
+        assert!(error(answer).contains("`picgrep install yolo/coco`"));
+    }
+    assert!(error(&answers[5]).contains("E104"));
+
+    // An open-vocabulary model does not guess a word that a built-in pack knows.
+    let answers = compare(&["clip/open"], &[query("red"), query("blur wombat")]);
+    assert_eq!(answers.iter().map(count).collect::<Vec<_>>(), [2, 0]);
 
     // No photo is blurred, so the models are never asked.
     let answers = compare(
