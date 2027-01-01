@@ -8,17 +8,17 @@
 //! 6. `onnx-embed` (`OnnxEmbedRunner`): DINOv2 & ArcFace/MobileFaceNet L2-normalized embedding extractor
 //! 7. `onnx-score` (`OnnxScoreRunner`): Depth Anything V2 & Image Quality / Aesthetic regression scoring
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use ndarray::{Array2, Array4};
 use ort::session::Session;
 use ort::value::Tensor;
 use picgrep_core::{
     BoundingBox, Detection, ExecutionProviderPref, InferenceOutput, InputScale, Manifest,
-    PicgrepPaths, SceneTag,
+    PicgrepPaths, PreprocessSpec, SceneTag,
 };
 
 use crate::decode::{
@@ -30,6 +30,54 @@ use crate::onnx::{
     softmax,
 };
 use crate::Runner;
+
+/// Writes one image into slot `batch_idx` of an NCHW tensor, normalized as `preprocess` in the
+/// manifest says. There is no per-runner default: without `scale` the values are plain `0..1`.
+fn fill_image(
+    tensor: &mut Array4<f32>,
+    batch_idx: usize,
+    rgb: &[u8],
+    w: u32,
+    h: u32,
+    spec: &PreprocessSpec,
+) {
+    fill_nchw_preprocess(
+        tensor,
+        batch_idx,
+        rgb,
+        w as usize,
+        h as usize,
+        spec,
+        InputScale::Unit,
+    );
+}
+
+/// Drops trailing dimensions of size 1 while the rank is above 2, so that the `[B, C, 1, 1]` output
+/// of a CNN head without a flatten layer is read as `[B, C]`.
+pub(crate) fn squeeze_trailing_ones(shape: &[i64]) -> &[i64] {
+    let mut dims = shape;
+    while dims.len() > 2 && dims[dims.len() - 1] == 1 {
+        dims = &dims[..dims.len() - 1];
+    }
+    dims
+}
+
+/// Splits a model output into the class scores of each of the `b` images that went in.
+fn class_rows<'a>(shape: &[i64], data: &'a [f32], b: usize) -> Result<Vec<&'a [f32]>, RunnerError> {
+    let dims = squeeze_trailing_ones(shape);
+    let num_classes = dims.last().map_or(0, |&d| d.max(0) as usize);
+    let rows_match = b == 1 || dims.first() == Some(&(b as i64));
+    if b == 0 || num_classes == 0 || data.len() < b * num_classes || !rows_match {
+        return Err(RunnerError::Onnx(format!(
+            "model output shape {shape:?} does not hold one row of class scores for each of {b} input image(s)"
+        )));
+    }
+    Ok(data
+        .chunks(data.len() / b)
+        .take(b)
+        .map(|row| &row[..num_classes])
+        .collect())
+}
 
 // ============================================================================
 // 1. DETR / RT-DETR v2 / RF-DETR Object Detector (`onnx-detr`)
@@ -114,6 +162,11 @@ impl Runner for OnnxDetrRunner {
             .map(|s| s.eq_ignore_ascii_case("xyxy"))
             .unwrap_or(false);
         let expects_orig_sizes = session.inputs().len() >= 2;
+        let output_names: Vec<String> = session
+            .outputs()
+            .iter()
+            .map(|o| o.name().to_string())
+            .collect();
 
         let mut results = Vec::with_capacity(batch.len());
         for chunk in batch.chunks(self.batch_size) {
@@ -122,17 +175,10 @@ impl Runner for OnnxDetrRunner {
             let mut orig_sizes = Array2::<i64>::zeros((b, 2));
             for (bi, img) in chunk.iter().enumerate() {
                 let rgb = resize_rgb(img, tw, th)?;
-                fill_nchw_preprocess(
-                    &mut tensor,
-                    bi,
-                    &rgb,
-                    tw as usize,
-                    th as usize,
-                    &self.manifest.preprocess,
-                    InputScale::Unit,
-                );
-                orig_sizes[[bi, 0]] = img.height as i64;
-                orig_sizes[[bi, 1]] = img.width as i64;
+                fill_image(&mut tensor, bi, &rgb, tw, th, &self.manifest.preprocess);
+                // The official RT-DETR / D-FINE post-processor expects [width, height].
+                orig_sizes[[bi, 0]] = img.width as i64;
+                orig_sizes[[bi, 1]] = img.height as i64;
             }
 
             let img_val =
@@ -186,10 +232,10 @@ impl Runner for OnnxDetrRunner {
                 let (b_shape, boxes) = outputs[1]
                     .try_extract_tensor::<f32>()
                     .map_err(|e| RunnerError::Onnx(e.to_string()))?;
-                let (logits_dims, logits_data, boxes_data) = if l_shape.last().copied().unwrap_or(0)
-                    == 4
-                    && b_shape.last().copied().unwrap_or(0) != 4
-                {
+                let (logits_dims, logits_data, boxes_data) = if detr_boxes_come_first(
+                    [&output_names[0], &output_names[1]],
+                    [l_shape.last() == Some(&4), b_shape.last() == Some(&4)],
+                ) {
                     // Some exports emit (pred_boxes, logits) reversed
                     (b_shape, boxes, logits)
                 } else {
@@ -224,6 +270,25 @@ impl Runner for OnnxDetrRunner {
         }
         Ok(results)
     }
+}
+
+/// Tells whether a 2-output DETR export lists its boxes before its logits. Output names decide first,
+/// because with exactly 4 classes both tensors end in 4; the shapes decide when the names do not.
+fn detr_boxes_come_first(names: [&str; 2], ends_in_4: [bool; 2]) -> bool {
+    let is_boxes = |i: usize| {
+        let n = names[i].to_ascii_lowercase();
+        ends_in_4[i] && (n.contains("box") || n == "dets")
+    };
+    let is_logits = |i: usize| {
+        let n = names[i].to_ascii_lowercase();
+        n.contains("logit") || n == "labels"
+    };
+    let first_is_boxes = is_boxes(0) || (is_logits(1) && ends_in_4[0]);
+    let second_is_boxes = is_boxes(1) || (is_logits(0) && ends_in_4[1]);
+    if first_is_boxes != second_is_boxes {
+        return first_is_boxes;
+    }
+    ends_in_4[0] && !ends_in_4[1]
 }
 
 /// Decodes standard DETR / RT-DETR / RF-DETR `(logits [B, Q, C], pred_boxes [B, Q, 4])` tensors.
@@ -385,6 +450,7 @@ pub struct OnnxEnricherRunner {
     weight_path: PathBuf,
     picgrep_paths: Option<PicgrepPaths>,
     ep_pref: ExecutionProviderPref,
+    batch_size: usize,
     session: Mutex<Option<Session>>,
 }
 
@@ -395,12 +461,19 @@ impl OnnxEnricherRunner {
             weight_path,
             picgrep_paths: None,
             ep_pref,
+            batch_size: 16,
             session: Mutex::new(None),
         }
     }
 
     pub fn with_paths(mut self, paths: PicgrepPaths) -> Self {
         self.picgrep_paths = Some(paths);
+        self
+    }
+
+    /// Sets how many crops go into one model call at most (default 16).
+    pub fn with_batch_size(mut self, batch_size: usize) -> Self {
+        self.batch_size = batch_size.max(1);
         self
     }
 
@@ -429,6 +502,37 @@ impl OnnxEnricherRunner {
             .input_size
             .map(|[w, h]| (w, h))
             .unwrap_or((224, 224));
+
+        let mut all_tags = Vec::with_capacity(crops.len());
+        for chunk in crops.chunks(self.batch_size) {
+            match self.classify_chunk(session, chunk, tw, th, conf_floor) {
+                Ok(tags) => all_tags.extend(tags),
+                // Many exports have a static batch dimension of 1, or answer with one row per call.
+                Err(_) if chunk.len() > 1 => {
+                    for crop in chunk {
+                        all_tags.extend(self.classify_chunk(
+                            session,
+                            std::slice::from_ref(crop),
+                            tw,
+                            th,
+                            conf_floor,
+                        )?);
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(all_tags)
+    }
+
+    fn classify_chunk(
+        &self,
+        session: &mut Session,
+        crops: &[DecodedImage],
+        tw: u32,
+        th: u32,
+        conf_floor: f32,
+    ) -> Result<Vec<Vec<SceneTag>>, RunnerError> {
         let labels = if !self.manifest.tags.is_empty() {
             &self.manifest.tags
         } else {
@@ -446,15 +550,7 @@ impl OnnxEnricherRunner {
         let mut tensor = Array4::<f32>::zeros((b, 3, th as usize, tw as usize));
         for (bi, crop) in crops.iter().enumerate() {
             let rgb = resize_rgb(crop, tw, th)?;
-            fill_nchw_preprocess(
-                &mut tensor,
-                bi,
-                &rgb,
-                tw as usize,
-                th as usize,
-                &self.manifest.preprocess,
-                InputScale::Imagenet,
-            );
+            fill_image(&mut tensor, bi, &rgb, tw, th, &self.manifest.preprocess);
         }
         let input_val = Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
         let outputs = session
@@ -463,11 +559,8 @@ impl OnnxEnricherRunner {
         let (shape, data) = outputs[0]
             .try_extract_tensor::<f32>()
             .map_err(|e| RunnerError::Onnx(e.to_string()))?;
-        let num_classes = (*shape.last().unwrap_or(&0)) as usize;
-
         let mut all_tags = Vec::with_capacity(b);
-        for bi in 0..b {
-            let slice = &data[bi * num_classes..(bi + 1) * num_classes];
+        for slice in class_rows(shape, data, b)? {
             let probs: Vec<f32> = if use_sigmoid {
                 slice.iter().map(|&x| sigmoid(x)).collect()
             } else {
@@ -630,15 +723,7 @@ impl Runner for OnnxSegRunner {
         for img in batch {
             let rgb = resize_rgb(img, tw, th)?;
             let mut tensor = Array4::<f32>::zeros((1, 3, th as usize, tw as usize));
-            fill_nchw_preprocess(
-                &mut tensor,
-                0,
-                &rgb,
-                tw as usize,
-                th as usize,
-                &self.manifest.preprocess,
-                InputScale::Imagenet,
-            );
+            fill_image(&mut tensor, 0, &rgb, tw, th, &self.manifest.preprocess);
             let input_val =
                 Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
             let outputs = session
@@ -834,6 +919,30 @@ pub fn decode_semantic_seg_map(
     }
 }
 
+/// `greedy_nms` for detections that carry the index of their proposal.
+fn greedy_nms_with_index(
+    mut proposals: Vec<(usize, Detection)>,
+    iou_threshold: f32,
+) -> Vec<(usize, Detection)> {
+    proposals.sort_by(|(_, a), (_, b)| {
+        b.conf
+            .total_cmp(&a.conf)
+            .then_with(|| a.label.cmp(&b.label))
+            .then_with(|| a.bbox.x1.total_cmp(&b.bbox.x1))
+            .then_with(|| a.bbox.y1.total_cmp(&b.bbox.y1))
+    });
+    let mut kept: Vec<(usize, Detection)> = Vec::new();
+    for (i, det) in proposals {
+        let suppressed = kept
+            .iter()
+            .any(|(_, k)| k.label == det.label && k.bbox.iou(&det.bbox) >= iou_threshold);
+        if !suppressed {
+            kept.push((i, det));
+        }
+    }
+    kept
+}
+
 /// Decodes YOLO-Seg 2-output tensors (`[1, 4+C+M, N]` + proto `[1, M, Mh, Mw]`).
 #[allow(clippy::too_many_arguments)]
 pub fn decode_yolo_seg_outputs(
@@ -869,7 +978,6 @@ pub fn decode_yolo_seg_outputs(
     };
 
     let mut raw = Vec::new();
-    let mut mask_area_by_class: HashMap<String, f32> = HashMap::new();
     for i in 0..n {
         let mut best_c = 0usize;
         let mut best_p = 0.0_f32;
@@ -896,7 +1004,23 @@ pub fn decode_yolo_seg_outputs(
         if bbox.area() <= 0.0 {
             continue;
         }
+        raw.push((
+            i,
+            Detection {
+                label: classes[best_c].clone(),
+                bbox,
+                conf: best_p,
+                attrs: Vec::new(),
+            },
+        ));
+    }
 
+    // Masks are measured after NMS only: a raw YOLO-Seg head emits many proposals for one object, and
+    // each of them would add to the area of its class.
+    let mut mask_area_by_class: BTreeMap<String, f32> = BTreeMap::new();
+    let mut detections = Vec::new();
+    for (i, mut det) in greedy_nms_with_index(raw, 0.45) {
+        let bbox = det.bbox;
         // Compute instance mask pixel area inside bbox using prototype dot product.
         let x_start = ((bbox.x1 * mw as f32).floor() as usize).min(mw);
         let x_end = ((bbox.x2 * mw as f32).ceil() as usize).min(mw);
@@ -925,17 +1049,12 @@ pub fn decode_yolo_seg_outputs(
         } else {
             bbox.area()
         };
-        let label = classes[best_c].clone();
-        *mask_area_by_class.entry(label.clone()).or_insert(0.0) += mask_ratio;
-        raw.push(Detection {
-            label,
-            bbox,
-            conf: best_p,
-            attrs: vec![format!("area_{}pct", (mask_ratio * 100.0).round() as u32)],
-        });
+        *mask_area_by_class.entry(det.label.clone()).or_insert(0.0) += mask_ratio;
+        det.attrs
+            .push(format!("area_{}pct", (mask_ratio * 100.0).round() as u32));
+        detections.push(det);
     }
 
-    let detections = greedy_nms(raw, 0.45);
     let scene_tags = mask_area_by_class
         .into_iter()
         .map(|(tag, area)| SceneTag {
@@ -1033,13 +1152,17 @@ impl Runner for OnnxPoseRunner {
 
         let mut results = Vec::with_capacity(batch.len());
         for img in batch {
-            let (canvas, lb) = letterbox_rgb_with_options(
-                img,
-                tw,
-                th,
-                self.manifest.preprocess.pad_value,
-                self.manifest.preprocess.letterbox_align,
-            )?;
+            let letterbox = || {
+                letterbox_rgb_with_options(
+                    img,
+                    tw,
+                    th,
+                    self.manifest.preprocess.pad_value,
+                    self.manifest.preprocess.letterbox_align,
+                )
+            };
+            // MoveNet (uint8) gets the plainly resized image and needs no letterbox at all.
+            let mut letterbox_info = None;
             let outputs = if is_u8_input {
                 let ch = nhwc_channels.unwrap_or(3);
                 let mut buf = Vec::with_capacity((tw * th) as usize * ch);
@@ -1062,16 +1185,10 @@ impl Runner for OnnxPoseRunner {
                     .run(ort::inputs![input_val])
                     .map_err(|e| RunnerError::Onnx(e.to_string()))?
             } else {
+                let (canvas, lb) = letterbox()?;
+                letterbox_info = Some(lb);
                 let mut tensor = Array4::<f32>::zeros((1, 3, th as usize, tw as usize));
-                fill_nchw_preprocess(
-                    &mut tensor,
-                    0,
-                    &canvas,
-                    tw as usize,
-                    th as usize,
-                    &self.manifest.preprocess,
-                    InputScale::Unit,
-                );
+                fill_image(&mut tensor, 0, &canvas, tw, th, &self.manifest.preprocess);
                 let input_val =
                     Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
                 session
@@ -1084,8 +1201,13 @@ impl Runner for OnnxPoseRunner {
             let dims: Vec<usize> = shape.iter().map(|&x| x as usize).collect();
 
             let dets = if dims.len() == 4 && dims[2] == 17 && dims[3] == 3 {
-                decode_movenet_keypoints(data, conf_floor)
+                let aspect = img.width as f32 / img.height.max(1) as f32;
+                decode_movenet_keypoints_with_aspect(data, conf_floor, aspect)
             } else if dims.len() == 3 {
+                let lb = match letterbox_info {
+                    Some(lb) => lb,
+                    None => letterbox()?.1,
+                };
                 decode_yolo_pose_outputs(&dims, data, &lb, conf_floor)
             } else {
                 Vec::new()
@@ -1116,7 +1238,19 @@ impl Runner for OnnxPoseRunner {
 ///
 /// COCO indices: 0=nose, 1=l_eye, 2=r_eye, 5=l_shoulder, 6=r_shoulder,
 /// 9=l_wrist, 10=r_wrist, 11=l_hip, 12=r_hip, 13=l_knee, 14=r_knee, 15=l_ankle, 16=r_ankle.
+///
+/// Assumes a square image; see `derive_pose_attributes_with_aspect` for any other shape.
 pub fn derive_pose_attributes(kps: &[(f32, f32, f32)], min_vis: f32) -> Vec<String> {
+    derive_pose_attributes_with_aspect(kps, min_vis, 1.0)
+}
+
+/// `derive_pose_attributes` for an image with the given `width / height`. Keypoints are normalized by
+/// width and height separately, so an x distance has to be scaled before it is compared with a y distance.
+pub fn derive_pose_attributes_with_aspect(
+    kps: &[(f32, f32, f32)],
+    min_vis: f32,
+    aspect: f32,
+) -> Vec<String> {
     if kps.len() < 17 {
         return Vec::new();
     }
@@ -1204,7 +1338,8 @@ pub fn derive_pose_attributes(kps: &[(f32, f32, f32)], min_vis: f32) -> Vec<Stri
             kps[12].0
         };
         let torso_dy = (hy - sy).abs();
-        let torso_dx = (hx - sx).abs();
+        let torso_dx_norm = (hx - sx).abs();
+        let torso_dx = torso_dx_norm * aspect;
         // Lying requires both a horizontal torso AND legs that are not standing vertically beneath the hips
         // (avoids misclassifying a forward-leaning / crouching person as lying).
         let legs_horizontal = match ankle_y {
@@ -1218,12 +1353,12 @@ pub fn derive_pose_attributes(kps: &[(f32, f32, f32)], min_vis: f32) -> Vec<Stri
                 } else {
                     kps[16].0
                 };
-                let full_dx = (ax - sx).abs().max(torso_dx);
+                let full_dx = ((ax - sx).abs() * aspect).max(torso_dx);
                 leg_dy < torso_dx * 0.75 && full_dx > full_dy * 1.25
             }
             None => true,
         };
-        if torso_dx > torso_dy * 1.6 && torso_dx > 0.10 && legs_horizontal {
+        if torso_dx > torso_dy * 1.6 && torso_dx_norm > 0.10 && legs_horizontal {
             attrs.push("lying".to_string());
         } else if let Some(ky) = knee_y {
             let thigh_dy = (ky - hy).abs();
@@ -1240,7 +1375,18 @@ pub fn derive_pose_attributes(kps: &[(f32, f32, f32)], min_vis: f32) -> Vec<Stri
 }
 
 /// Decodes MoveNet `[1, 1, 17, 3]` output (`[y, x, score]`) into a `person` Detection with pose attributes.
+///
+/// Assumes a square image; see `decode_movenet_keypoints_with_aspect` for any other shape.
 pub fn decode_movenet_keypoints(data: &[f32], conf_floor: f32) -> Vec<Detection> {
+    decode_movenet_keypoints_with_aspect(data, conf_floor, 1.0)
+}
+
+/// `decode_movenet_keypoints` for an image with the given `width / height`.
+pub fn decode_movenet_keypoints_with_aspect(
+    data: &[f32],
+    conf_floor: f32,
+    aspect: f32,
+) -> Vec<Detection> {
     if data.len() < 17 * 3 {
         return Vec::new();
     }
@@ -1275,7 +1421,7 @@ pub fn decode_movenet_keypoints(data: &[f32], conf_floor: f32) -> Vec<Detection>
     }
     let pad = 0.03;
     let bbox = BoundingBox::new(min_x - pad, min_y - pad, max_x + pad, max_y + pad);
-    let attrs = derive_pose_attributes(&kps, 0.25);
+    let attrs = derive_pose_attributes_with_aspect(&kps, 0.25, aspect);
     vec![Detection {
         label: "person".to_string(),
         bbox,
@@ -1311,6 +1457,16 @@ pub fn decode_yolo_pose_outputs(
     // End-to-end NMS-free YOLO26-Pose emits `[1, 300, 57]` as `[x1, y1, x2, y2, score, class_id, 17*3]`,
     // often already normalized in `[0, 1]`. Classic YOLOv8/v11-Pose emits `[1, 56, 8400]` as `[cx, cy, w, h, score, 17*3]` in pixels.
     let is_e2e_xyxy = stride_ch == 57;
+    // The YOLO26-Pose export divides all 51 keypoint values by the input size, visibility included, so
+    // the largest visibility is then about 1 / target_w. Decided once for the whole tensor: in a normal
+    // 0..1 export, one fully hidden person must not be scaled up.
+    let max_vis = (0..n)
+        .flat_map(|i| (0..17).map(move |k| (k, i)))
+        .map(|(k, i)| get(kp_offset + k * 3 + 2, i))
+        .fold(0.0_f32, f32::max);
+    let input_w = lb.target_w as f32;
+    let vis_is_scaled = is_e2e_xyxy && max_vis > 0.0 && max_vis * input_w <= 1.01;
+    let aspect = lb.orig_w as f32 / lb.orig_h.max(1) as f32;
 
     let mut raw = Vec::new();
     for i in 0..n {
@@ -1347,7 +1503,10 @@ pub fn decode_yolo_pose_outputs(
         for k in 0..17 {
             let kx_raw = get(kp_offset + k * 3, i);
             let ky_raw = get(kp_offset + k * 3 + 1, i);
-            let kv = get(kp_offset + k * 3 + 2, i);
+            let mut kv = get(kp_offset + k * 3 + 2, i);
+            if vis_is_scaled && is_normalized {
+                kv = (kv * input_w).clamp(0.0, 1.0);
+            }
             let (kx, ky) = if is_normalized {
                 lb.unmap_point(kx_raw * lb.target_w as f32, ky_raw * lb.target_h as f32)
             } else {
@@ -1355,7 +1514,7 @@ pub fn decode_yolo_pose_outputs(
             };
             kps.push((kx.clamp(0.0, 1.0), ky.clamp(0.0, 1.0), kv));
         }
-        let attrs = derive_pose_attributes(&kps, 0.3);
+        let attrs = derive_pose_attributes_with_aspect(&kps, 0.3, aspect);
         raw.push(Detection {
             label: "person".to_string(),
             bbox,
@@ -1370,6 +1529,9 @@ pub fn decode_yolo_pose_outputs(
 // 5. Multilingual SigLIP / SigLIP 2 (`onnx-siglip`) + Pure-Rust `tokenizer.json`
 // ============================================================================
 
+/// BPE merges as `(left id, right id) -> (rank, merged id)`.
+type BpeMerges = HashMap<(u32, u32), (u32, u32)>;
+
 /// Pure-Rust Hugging Face `tokenizer.json` loader supporting SentencePiece/Unigram (`▁`) and WordPiece (`##`)
 /// vocabularies for multilingual text prompts (English, Thai, Chinese, Japanese, Korean, 100+ languages).
 #[derive(Debug, Clone)]
@@ -1382,6 +1544,8 @@ pub struct HfJsonTokenizer {
     use_sp_prefix: bool,
     prepend_sp_prefix: bool,
     max_token_chars: usize,
+    /// Empty for vocabularies without merges, which use longest match.
+    merges: BpeMerges,
 }
 
 impl HfJsonTokenizer {
@@ -1444,11 +1608,7 @@ impl HfJsonTokenizer {
             .or_else(|| vocab.get("[UNK]"))
             .copied()
             .unwrap_or(0);
-        let eos_id = vocab
-            .get("</s>")
-            .or_else(|| vocab.get("<eos>"))
-            .or_else(|| vocab.get("[SEP]"))
-            .copied();
+        let eos_id = end_token_id(&root, &vocab);
         let pad_id = vocab
             .get("<pad>")
             .or_else(|| vocab.get("[PAD]"))
@@ -1464,6 +1624,12 @@ impl HfJsonTokenizer {
             == Some("Replace");
         let prepend_sp_prefix = use_sp_prefix && !is_replace_space_only;
 
+        let merges = if use_sp_prefix {
+            parse_bpe_merges(&root, &vocab)
+        } else {
+            HashMap::new()
+        };
+
         Ok(Self {
             vocab,
             unk_id,
@@ -1473,6 +1639,7 @@ impl HfJsonTokenizer {
             use_sp_prefix,
             prepend_sp_prefix,
             max_token_chars: max_token_chars.min(32),
+            merges,
         })
     }
 
@@ -1486,12 +1653,76 @@ impl HfJsonTokenizer {
         Self::from_json_str(&raw, max_len)
     }
 
+    /// UTF-8 byte fallback (`<0xXX>`) used by Gemma / SigLIP 2 / SentencePiece for rare scripts and emoji.
+    fn push_fallback(&self, ch: char, ids: &mut Vec<i64>) {
+        let before = ids.len();
+        let mut utf8_buf = [0u8; 4];
+        for b in ch.encode_utf8(&mut utf8_buf).bytes() {
+            if let Some(&id) = self.vocab.get(&format!("<0x{b:02X}>")) {
+                ids.push(id);
+            }
+        }
+        if ids.len() == before {
+            ids.push(self.unk_id);
+        }
+    }
+
+    fn encode_longest_match(&self, chars: &[char]) -> Vec<i64> {
+        let mut ids = Vec::new();
+        let mut i = 0usize;
+        while i < chars.len() && ids.len() + 1 < self.max_len {
+            let max_end = (i + self.max_token_chars).min(chars.len());
+            let matched = (i + 1..=max_end).rev().find_map(|end| {
+                let cand: String = chars[i..end].iter().collect();
+                self.vocab.get(&cand).map(|&id| (id, end))
+            });
+            if let Some((id, next_i)) = matched {
+                ids.push(id);
+                i = next_i;
+            } else {
+                self.push_fallback(chars[i], &mut ids);
+                i += 1;
+            }
+        }
+        ids
+    }
+
+    /// Applies the BPE merges, lowest rank first, starting from single characters.
+    fn encode_bpe(&self, chars: &[char]) -> Vec<i64> {
+        let mut ids = Vec::with_capacity(chars.len());
+        // Text far beyond the context length cannot change the result; do not spend time on it.
+        for &ch in chars.iter().take(self.max_len * self.max_token_chars) {
+            let mut buf = [0u8; 4];
+            match self.vocab.get(&*ch.encode_utf8(&mut buf)) {
+                Some(&id) => ids.push(id),
+                None => self.push_fallback(ch, &mut ids),
+            }
+        }
+        while let Some((_, at, merged)) = ids
+            .windows(2)
+            .enumerate()
+            .filter_map(|(i, w)| {
+                let pair = (u32::try_from(w[0]).ok()?, u32::try_from(w[1]).ok()?);
+                let &(rank, id) = self.merges.get(&pair)?;
+                Some((rank, i, id))
+            })
+            .min()
+        {
+            ids[at] = i64::from(merged);
+            ids.remove(at + 1);
+        }
+        ids
+    }
+
     /// Encodes a Unicode prompt (English, Thai, CJK, etc.) into fixed-length `max_len` token IDs.
     pub fn encode(&self, text: &str) -> Vec<i64> {
         let mut ids = Vec::with_capacity(self.max_len);
         let cleaned = text.trim();
         if self.use_sp_prefix {
-            // SentencePiece / Gemma / SigLIP 2 greedy longest-match over `▁`-separated Unicode characters.
+            // SigLIP was trained on lowercased text and its tokenizer lowercases.
+            let cleaned = cleaned.to_lowercase();
+            // SentencePiece / Gemma / SigLIP 2 over `▁`-separated Unicode characters: BPE merges when the
+            // file has them, otherwise greedy longest match.
             let mut sp = String::with_capacity(cleaned.len() + 8);
             let mut prev_space = self.prepend_sp_prefix;
             for ch in cleaned.chars() {
@@ -1506,41 +1737,12 @@ impl HfJsonTokenizer {
                 }
             }
             let chars: Vec<char> = sp.chars().collect();
-            let mut i = 0usize;
-            while i < chars.len() && ids.len() + 1 < self.max_len {
-                let max_end = (i + self.max_token_chars).min(chars.len());
-                let mut matched = None;
-                for end in (i + 1..=max_end).rev() {
-                    let cand: String = chars[i..end].iter().collect();
-                    if let Some(&id) = self.vocab.get(&cand) {
-                        matched = Some((id, end));
-                        break;
-                    }
-                }
-                if let Some((id, next_i)) = matched {
-                    ids.push(id);
-                    i = next_i;
-                } else {
-                    // UTF-8 byte-fallback (`<0xXX>`) used by Gemma / SigLIP 2 / SentencePiece for rare scripts & emoji
-                    let mut utf8_buf = [0u8; 4];
-                    let bytes = chars[i].encode_utf8(&mut utf8_buf).as_bytes();
-                    let mut pushed_byte = false;
-                    for &b in bytes {
-                        if ids.len() + 1 >= self.max_len {
-                            break;
-                        }
-                        let key = format!("<0x{b:02X}>");
-                        if let Some(&bid) = self.vocab.get(&key) {
-                            ids.push(bid);
-                            pushed_byte = true;
-                        }
-                    }
-                    if !pushed_byte {
-                        ids.push(self.unk_id);
-                    }
-                    i += 1;
-                }
-            }
+            ids = if self.merges.is_empty() {
+                self.encode_longest_match(&chars)
+            } else {
+                self.encode_bpe(&chars)
+            };
+            ids.truncate(self.max_len - 1); // leave room for the end token
         } else {
             // WordPiece / whitespace greedy subword fallback.
             for word in cleaned.split_whitespace() {
@@ -1589,6 +1791,72 @@ impl HfJsonTokenizer {
     }
 }
 
+/// The token that ends every prompt: what the file's own `post_processor` appends, otherwise a token
+/// with a usual name. The name alone can mislead: in SigLIP 2 `</s>` is an ordinary token next to the
+/// real end token `<eos>`.
+fn end_token_id(root: &serde_json::Value, vocab: &HashMap<String, i64>) -> Option<i64> {
+    let appended = root
+        .pointer("/post_processor/single")
+        .and_then(|s| s.as_array())
+        .and_then(|template| template.last())
+        .and_then(|last| last.pointer("/SpecialToken/id"))
+        .and_then(|name| name.as_str());
+    let is_special = |name: &str| {
+        root.get("added_tokens")
+            .and_then(|v| v.as_array())
+            .is_some_and(|added| {
+                added.iter().any(|t| {
+                    t.get("content").and_then(|c| c.as_str()) == Some(name)
+                        && t.get("special").and_then(|s| s.as_bool()) == Some(true)
+                })
+            })
+    };
+    let usual = ["</s>", "<eos>", "[SEP]"];
+    appended
+        .into_iter()
+        .chain(usual.into_iter().filter(|name| is_special(name)))
+        .chain(usual)
+        .find_map(|name| vocab.get(name).copied())
+}
+
+/// Reads `model.merges` of a BPE `tokenizer.json`, written as `"a b"` strings or `["a", "b"]` pairs.
+/// Kept as ids, because SigLIP 2 has about 580,000 of them.
+fn parse_bpe_merges(root: &serde_json::Value, vocab: &HashMap<String, i64>) -> BpeMerges {
+    let Some(model) = root.get("model") else {
+        return HashMap::new();
+    };
+    let list = match (
+        model.get("type").and_then(|t| t.as_str()),
+        model.get("merges").and_then(|m| m.as_array()),
+    ) {
+        (Some("BPE"), Some(list)) => list,
+        _ => return HashMap::new(),
+    };
+    let mut merges = HashMap::with_capacity(list.len());
+    let mut merged = String::new();
+    for (rank, entry) in list.iter().enumerate() {
+        let pair = match entry {
+            serde_json::Value::String(s) => s.split_once(' '),
+            serde_json::Value::Array(a) => match a.as_slice() {
+                [l, r] => l.as_str().zip(r.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((left, right)) = pair else {
+            continue;
+        };
+        merged.clear();
+        merged.push_str(left);
+        merged.push_str(right);
+        let id_of = |tok: &str| vocab.get(tok).and_then(|&id| u32::try_from(id).ok());
+        if let (Some(l), Some(r), Some(m)) = (id_of(left), id_of(right), id_of(&merged)) {
+            merges.entry((l, r)).or_insert((rank as u32, m));
+        }
+    }
+    merges
+}
+
 /// Native Tier-1 ONNX Multilingual SigLIP / SigLIP 2 runner (`onnx-siglip`).
 pub struct OnnxSiglipRunner {
     manifest: Manifest,
@@ -1597,7 +1865,7 @@ pub struct OnnxSiglipRunner {
     ep_pref: ExecutionProviderPref,
     vision_session: Mutex<Option<Session>>,
     text_session: Mutex<Option<Session>>,
-    tokenizer: Mutex<Option<HfJsonTokenizer>>,
+    tokenizer: Mutex<Option<Arc<HfJsonTokenizer>>>,
     text_cache: Mutex<HashMap<String, Vec<f32>>>,
 }
 
@@ -1644,13 +1912,13 @@ impl OnnxSiglipRunner {
         (vision, text)
     }
 
-    fn ensure_tokenizer(&self) -> Result<HfJsonTokenizer, RunnerError> {
+    fn ensure_tokenizer(&self) -> Result<Arc<HfJsonTokenizer>, RunnerError> {
         let mut guard = self
             .tokenizer
             .lock()
             .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
         if let Some(ref tok) = *guard {
-            return Ok(tok.clone());
+            return Ok(Arc::clone(tok));
         }
         let tok_file = self
             .manifest
@@ -1665,8 +1933,8 @@ impl OnnxSiglipRunner {
             .ok_or_else(|| {
                 RunnerError::Onnx("SigLIP runner missing PicgrepPaths for tokenizer.json".into())
             })?;
-        let tok = HfJsonTokenizer::from_file(&path, 64)?;
-        *guard = Some(tok.clone());
+        let tok = Arc::new(HfJsonTokenizer::from_file(&path, 64)?);
+        *guard = Some(Arc::clone(&tok));
         Ok(tok)
     }
 
@@ -1768,15 +2036,7 @@ impl OnnxSiglipRunner {
             .unwrap_or((224, 224));
         let rgb = resize_rgb(img, tw, th)?;
         let mut tensor = Array4::<f32>::zeros((1, 3, th as usize, tw as usize));
-        fill_nchw_preprocess(
-            &mut tensor,
-            0,
-            &rgb,
-            tw as usize,
-            th as usize,
-            &self.manifest.preprocess,
-            InputScale::Symmetric,
-        );
+        fill_image(&mut tensor, 0, &rgb, tw, th, &self.manifest.preprocess);
 
         let mut guard = self
             .vision_session
@@ -1949,15 +2209,7 @@ impl Runner for OnnxEmbedRunner {
             let mut tensor = Array4::<f32>::zeros((b, 3, th as usize, tw as usize));
             for (bi, img) in chunk.iter().enumerate() {
                 let rgb = resize_rgb(img, tw, th)?;
-                fill_nchw_preprocess(
-                    &mut tensor,
-                    bi,
-                    &rgb,
-                    tw as usize,
-                    th as usize,
-                    &self.manifest.preprocess,
-                    InputScale::Imagenet,
-                );
+                fill_image(&mut tensor, bi, &rgb, tw, th, &self.manifest.preprocess);
             }
             let input_val =
                 Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
@@ -1975,6 +2227,16 @@ impl Runner for OnnxEmbedRunner {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| "embedded".to_string());
+
+            let needed = match shape.len() {
+                2 | 3 => shape[1..].iter().map(|&d| d.max(0) as usize).product(),
+                _ => 0,
+            };
+            if matches!(shape.len(), 2 | 3) && (needed == 0 || data.len() < b * needed) {
+                return Err(RunnerError::Onnx(format!(
+                    "embedding output shape {shape:?} does not hold one vector for each of {b} input image(s)"
+                )));
+            }
 
             for bi in 0..b {
                 let vec = if shape.len() == 2 {
@@ -2076,15 +2338,7 @@ impl Runner for OnnxScoreRunner {
         for img in batch {
             let rgb = resize_rgb(img, tw, th)?;
             let mut tensor = Array4::<f32>::zeros((1, 3, th as usize, tw as usize));
-            fill_nchw_preprocess(
-                &mut tensor,
-                0,
-                &rgb,
-                tw as usize,
-                th as usize,
-                &self.manifest.preprocess,
-                InputScale::Imagenet,
-            );
+            fill_image(&mut tensor, 0, &rgb, tw, th, &self.manifest.preprocess);
             let input_val =
                 Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
             let outputs = session
@@ -2104,10 +2358,11 @@ impl Runner for OnnxScoreRunner {
                 };
                 decode_depth_map_tags(data, h, w, conf_floor)
             } else {
-                decode_score_tags(
+                decode_score_tags_with_activation(
                     data,
                     &self.manifest.tags,
                     self.manifest.preprocess.score_scale,
+                    self.manifest.preprocess.activation.as_deref(),
                     conf_floor,
                 )
             };
@@ -2122,6 +2377,7 @@ impl Runner for OnnxScoreRunner {
 
 /// Analyzes a monocular depth map (higher values = closer to camera, DepthAnything convention)
 /// and emits `close_subject`, `shallow_depth`, and `deep_scene` tags with calibrated confidences.
+/// `deep_scene` only means that there is no near subject in the centre; it does not recognise landscapes.
 pub fn decode_depth_map_tags(data: &[f32], h: usize, w: usize, conf_floor: f32) -> Vec<SceneTag> {
     if h == 0 || w == 0 || data.len() < h * w {
         return Vec::new();
@@ -2135,7 +2391,11 @@ pub fn decode_depth_map_tags(data: &[f32], h: usize, w: usize, conf_floor: f32) 
             max_v = max_v.max(v);
         }
     }
-    let range = (max_v - min_v).max(1e-6);
+    let range = max_v - min_v;
+    // A constant map says nothing about near and far. (No finite value at all gives a negative range.)
+    if range <= (max_v.abs().max(min_v.abs()) * 1e-4).max(1e-6) {
+        return Vec::new();
+    }
 
     // Compare center region (foreground subject) vs outer border (background).
     let y0 = h / 4;
@@ -2196,10 +2456,24 @@ pub fn decode_depth_map_tags(data: &[f32], h: usize, w: usize, conf_floor: f32) 
 }
 
 /// Decodes continuous regression (`[1]` / `[1, 1]`) or binary quality logits (`[1, 2]`) into `SceneTag`s.
+/// A single score is divided by `score_scale` if given, and clamped to `0..1`.
 pub fn decode_score_tags(
     data: &[f32],
     labels: &[String],
     score_scale: Option<f32>,
+    conf_floor: f32,
+) -> Vec<SceneTag> {
+    decode_score_tags_with_activation(data, labels, score_scale, None, conf_floor)
+}
+
+/// `decode_score_tags` with the manifest's `activation`: `"sigmoid"` maps a single raw score through the
+/// sigmoid when there is no `score_scale`. The mapping never depends on the value itself, so a better
+/// image cannot get a lower score.
+pub fn decode_score_tags_with_activation(
+    data: &[f32],
+    labels: &[String],
+    score_scale: Option<f32>,
+    activation: Option<&str>,
     conf_floor: f32,
 ) -> Vec<SceneTag> {
     if data.is_empty() {
@@ -2210,10 +2484,10 @@ pub fn decode_score_tags(
         let raw = data[0];
         let norm = if let Some(scale) = score_scale {
             (raw / scale.max(1e-6)).clamp(0.0, 1.0)
-        } else if (0.0..=1.0).contains(&raw) {
-            raw
-        } else {
+        } else if activation.is_some_and(|a| a.eq_ignore_ascii_case("sigmoid")) {
             sigmoid(raw)
+        } else {
+            raw.clamp(0.0, 1.0)
         };
         let high_tag = labels
             .first()
@@ -2556,5 +2830,223 @@ mod tests {
         lying[16] = (0.89, 0.64, 0.9);
         let lying_attrs = derive_pose_attributes(&lying, 0.25);
         assert!(lying_attrs.contains(&"lying".to_string()));
+    }
+    #[test]
+    fn yolo_seg_area_ignores_duplicate_proposals() {
+        // Two classes, one mask channel, 10x10 prototype grid that is foreground everywhere.
+        let classes = ["box".to_string(), "other".to_string()];
+        let protos = vec![1.0_f32; 100];
+        let tags_of = |boxes: &[[f32; 4]]| {
+            // Rows [cx, cy, w, h, p(box), p(other), mask coefficient] in a 100x100 input.
+            let data: Vec<f32> = boxes
+                .iter()
+                .flat_map(|b| b.iter().copied().chain([0.9, 0.1, 5.0]))
+                .collect();
+            decode_yolo_seg_outputs(
+                &[1, boxes.len(), 7],
+                &data,
+                &[1, 1, 10, 10],
+                &protos,
+                &classes,
+                100.0,
+                100.0,
+                0.25,
+            )
+        };
+        let left = [20.0, 50.0, 20.0, 20.0]; // 4% of the image
+        let right = [80.0, 50.0, 20.0, 40.0]; // 8%
+        for (boxes, count, area) in [
+            (vec![left], 1, 0.04),
+            (vec![left; 12], 1, 0.04),
+            (vec![left, right, left, right], 2, 0.12),
+        ] {
+            let out = tags_of(&boxes);
+            assert_eq!(out.detections.len(), count);
+            assert_eq!(out.scene_tags.len(), 1);
+            assert_eq!(out.scene_tags[0].tag, "box");
+            assert!(
+                (out.scene_tags[0].conf - area).abs() < 1e-4,
+                "{:?}",
+                out.scene_tags
+            );
+        }
+        let out = tags_of(&[left, right]);
+        let area_of = |left_half: bool| {
+            let d = out
+                .detections
+                .iter()
+                .find(|d| (d.bbox.x1 < 0.5) == left_half);
+            d.unwrap().attrs.clone()
+        };
+        assert_eq!(area_of(true), ["area_4pct"]);
+        assert_eq!(area_of(false), ["area_8pct"]);
+    }
+
+    #[test]
+    fn yolo_pose_visibility_scale_is_decided_for_the_whole_tensor() {
+        let lb = LetterboxInfo {
+            orig_w: 640,
+            orig_h: 640,
+            target_w: 640,
+            target_h: 640,
+            scale: 1.0,
+            pad_x: 0.0,
+            pad_y: 0.0,
+        };
+        let row = |x: f32, vis: f32| {
+            let mut r = vec![0.0_f32; 57];
+            r[..5].copy_from_slice(&[x, 0.1, x + 0.3, 0.9, 0.9]);
+            for (k, kx, ky) in [(0, 0.15, 0.3), (9, 0.05, 0.2), (10, 0.25, 0.2)] {
+                r[6 + k * 3..9 + k * 3].copy_from_slice(&[x + kx, ky, vis]);
+            }
+            r
+        };
+        let hands_up = |first: f32, second: f32| -> Vec<bool> {
+            let data = [row(0.1, first), row(0.6, second)].concat();
+            let mut dets = decode_yolo_pose_outputs(&[1, 2, 57], &data, &lb, 0.3);
+            dets.sort_by(|a, b| a.bbox.x1.total_cmp(&b.bbox.x1));
+            dets.iter()
+                .map(|d| d.attrs.contains(&"hands_up".to_string()))
+                .collect()
+        };
+        assert_eq!(hands_up(0.95 / 640.0, 0.1 / 640.0), [true, false]);
+        // A normal 0..1 export with one hidden person: 0.001 stays hidden.
+        assert_eq!(hands_up(0.95, 0.001), [true, false]);
+    }
+
+    #[test]
+    fn pose_attributes_do_not_depend_on_the_shape_of_the_canvas() {
+        // Torso leaning 45 degrees: shoulder at (100, 100) px, hip at (280, 280) px, ankles hidden.
+        let attrs = |w: f32, h: f32| {
+            let mut kps = vec![(0.0, 0.0, 0.0); 17];
+            kps[5] = (100.0 / w, 100.0 / h, 0.9);
+            kps[11] = (280.0 / w, 280.0 / h, 0.9);
+            derive_pose_attributes_with_aspect(&kps, 0.25, w / h)
+        };
+        assert_eq!(attrs(600.0, 1200.0), attrs(1200.0, 600.0));
+        assert!(!attrs(600.0, 1200.0).contains(&"lying".to_string()));
+
+        // The decoders pass the shape of the photo on.
+        let mut data = vec![0.0_f32; 51];
+        for (k, x, y) in [(5, 0.2, 0.1), (6, 0.2, 0.1), (11, 0.5, 0.25)] {
+            data[k * 3..k * 3 + 3].copy_from_slice(&[y, x, 0.9]);
+        }
+        let lying = |dets: Vec<Detection>| dets[0].attrs.contains(&"lying".to_string());
+        assert!(lying(decode_movenet_keypoints(&data, 0.3)));
+        assert!(!lying(decode_movenet_keypoints_with_aspect(
+            &data, 0.3, 0.5
+        )));
+    }
+
+    #[test]
+    fn siglip_tokenizer_ignores_letter_case() {
+        let tok = HfJsonTokenizer::from_json_str(
+            r#"{"normalizer":{"type":"Replace"},"model":{"type":"BPE","vocab":{"<pad>":0,"<eos>":1,"<unk>":3,"wild":10,"▁animals":11}}}"#,
+            16,
+        )
+        .unwrap();
+        assert_eq!(&tok.encode("wild animals")[..3], &[10, 11, 1]);
+        assert_eq!(tok.encode("Wild ANIMALS"), tok.encode("wild animals"));
+    }
+
+    #[test]
+    fn siglip_tokenizer_ends_prompts_with_the_real_end_token() {
+        // Like the SigLIP 2 file: `</s>` is an ordinary token, `<eos>` ends the prompt.
+        let vocab = r#"{"<pad>":0,"<eos>":1,"<unk>":3,"cat":10,"</s>":213}"#;
+        let added = r#"[{"id":1,"content":"<eos>","special":true},{"id":213,"content":"</s>","special":false}]"#;
+        let template = r#"{"type":"TemplateProcessing","single":[{"Sequence":{"id":"A","type_id":0}},{"SpecialToken":{"id":"<eos>","type_id":0}}]}"#;
+        for (extra, want) in [
+            (format!(r#","post_processor":{template}"#), 1),
+            (format!(r#","added_tokens":{added}"#), 1),
+            // Nothing in the file decides: the first usual name wins, as before.
+            (String::new(), 213),
+        ] {
+            let json = format!(
+                r#"{{"normalizer":{{"type":"Replace"}},"model":{{"type":"BPE","vocab":{vocab}}}{extra}}}"#
+            );
+            let tok = HfJsonTokenizer::from_json_str(&json, 16).unwrap();
+            assert_eq!(&tok.encode("cat")[..3], &[10, want, 0], "{extra}");
+        }
+    }
+
+    #[test]
+    fn siglip_tokenizer_applies_bpe_merges_in_rank_order() {
+        // Longest match gives `mood|y`; the merges give `mo|ody`.
+        let vocab = r#"{"<pad>":0,"<eos>":1,"<unk>":3,"m":10,"o":11,"d":12,"y":13,"mo":14,"dy":15,"ody":16,"mood":17,"▁mo":18,"<0xC3>":195,"<0xA9>":169}"#;
+        for merges in [
+            r#"["m o", "d y", "o dy", "mo od", "missing x"]"#,
+            r#"[["m","o"], ["d","y"], ["o","dy"], ["mo","od"]]"#,
+        ] {
+            let json = format!(
+                r#"{{"normalizer":{{"type":"Replace"}},"model":{{"type":"BPE","vocab":{vocab},"merges":{merges}}}}}"#
+            );
+            let tok = HfJsonTokenizer::from_json_str(&json, 16).unwrap();
+            assert_eq!(&tok.encode("Moody")[..3], &[14, 16, 1]);
+            // Byte fallback still works, and the end token survives a prompt that is too long.
+            assert_eq!(&tok.encode("mé")[..4], &[10, 195, 169, 1]);
+            let long = tok.encode(&"moody".repeat(1000));
+            assert_eq!((long.len(), long[15]), (16, 1));
+        }
+        let no_merges = format!(
+            r#"{{"normalizer":{{"type":"Replace"}},"model":{{"type":"BPE","vocab":{vocab}}}}}"#
+        );
+        let tok = HfJsonTokenizer::from_json_str(&no_merges, 16).unwrap();
+        assert_eq!(&tok.encode("moody")[..3], &[17, 13, 1]);
+    }
+
+    #[test]
+    fn constant_depth_map_gets_no_depth_tags() {
+        for v in [0.0, 1.0, 250.0, f32::NAN] {
+            assert!(decode_depth_map_tags(&[v; 64], 8, 8, 0.01).is_empty());
+        }
+    }
+
+    #[test]
+    fn single_score_mapping_is_monotonic_in_every_mode() {
+        let labels = ["hi".to_string()];
+        for (scale, activation) in [
+            (None, None),
+            (None, Some("none")),
+            (None, Some("sigmoid")),
+            (Some(10.0), None),
+        ] {
+            let confs: Vec<f32> = [-1.0, -0.1, 0.0, 0.1, 1.0, 1.1, 5.0]
+                .iter()
+                .map(|&raw| {
+                    decode_score_tags_with_activation(&[raw], &labels, scale, activation, 0.0)[0]
+                        .conf
+                })
+                .collect();
+            assert!(
+                confs.windows(2).all(|w| w[0] <= w[1]),
+                "{scale:?} {activation:?}: {confs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn detr_output_order_comes_from_names_then_shapes() {
+        let first = detr_boxes_come_first;
+        assert!(first(["pred_boxes", "logits"], [true, true]));
+        assert!(first(["dets", "labels"], [true, true]));
+        assert!(!first(["logits", "pred_boxes"], [true, true]));
+        assert!(first(["a", "b"], [true, false]));
+        assert!(!first(["a", "b"], [false, true]));
+        // A name that contradicts the shape does not win.
+        assert!(!first(["box_logits", "out"], [false, true]));
+    }
+
+    #[test]
+    fn class_rows_reads_unflattened_heads_and_rejects_missing_rows() {
+        let data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        assert_eq!(
+            class_rows(&[2, 3, 1, 1], &data, 2).unwrap(),
+            [&data[..3], &data[3..]]
+        );
+        // [B, T, C] outputs keep reading the first token of each image.
+        assert_eq!(class_rows(&[1, 2, 3], &data, 1).unwrap(), [&data[..3]]);
+        for shape in [&[1, 3][..], &[2, 0], &[]] {
+            assert!(class_rows(shape, &data[..3], 2).is_err(), "{shape:?}");
+        }
     }
 }
