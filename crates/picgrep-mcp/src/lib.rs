@@ -197,7 +197,7 @@ fn define_tools() -> Value {
         {
             "name": "picgrep_install",
             "title": "Install Registry Model Pack",
-            "description": "Install a model pack such as `clip/open` or `ocr/english`, or a bundle such as `@bundle/starter`, from the registry. Find ids with `picgrep_packs` or `picgrep_plan`; use `picgrep_add_pack` for your own ONNX model. Downloads the model files, which can be hundreds of MB, checks their SHA-256 and writes below `PICGREP_HOME/packages` and `PICGREP_HOME/weights`. Refuses packs that run external programs (Tier-2) and manifest files; the user installs those in a terminal. Never replaces a pack that the user added from a file or a model of their own. With PICGREP_OFFLINE set, only packs that need no download can be installed. Returns JSON `{ \"package\": ..., \"installed_count\": N, \"installed\": [...] }`.",
+            "description": "Install a model pack such as `clip/open` or `ocr/english`, or a bundle such as `@bundle/starter`, from the registry. Find ids with `picgrep_packs` or `picgrep_plan`; use `picgrep_add_pack` for your own ONNX model. Downloads the model files, which can be hundreds of MB, checks their SHA-256 and writes below `PICGREP_HOME/packages` and `PICGREP_HOME/weights`. Refuses packs that run external programs (Tier-2) and manifest files; the user installs those in a terminal. Refuses to replace a pack that the user added from a file or a model of their own. It cannot recognise every such pack that v0.3.6 or earlier added. With PICGREP_OFFLINE set, only packs that need no download can be installed. Returns JSON `{ \"package\": ..., \"installed_count\": N, \"installed\": [...] }`.",
             "annotations": {
                 "title": "Install Registry Model Pack",
                 "readOnlyHint": false,
@@ -804,10 +804,12 @@ fn tool_vocab(paths: &PicgrepPaths) -> ToolResult {
 
 fn tool_plan(args: &Arguments, paths: &PicgrepPaths) -> ToolResult {
     let pm = open_manager(paths)?;
-    let mut installed = pm.list_installed().map_err(text)?;
+    let installed = pm.list_installed().map_err(text)?;
+    let mut usable = installed.clone();
     let mut available = pm.available_manifests().map_err(text)?;
-    if args.flag("commercial_only") {
-        installed.retain(|m| m.is_commercial_friendly());
+    let commercial_only = args.flag("commercial_only");
+    if commercial_only {
+        usable.retain(|m| m.is_commercial_friendly());
         available.retain(|m| m.is_commercial_friendly());
     }
     let bundles = pm.available_bundles().unwrap_or_default();
@@ -815,8 +817,8 @@ fn tool_plan(args: &Arguments, paths: &PicgrepPaths) -> ToolResult {
     let preferences = pack_preferences(&config);
     let query = args.expect_text("query");
     let mut report =
-        advise_search(query, &installed, &available, &bundles, &preferences).map_err(text)?;
-    advice::add_ignored_preferences(&mut report, paths, &config, &installed);
+        advise_search(query, &usable, &available, &bundles, &preferences).map_err(text)?;
+    advice::add_ignored_preferences(&mut report, paths, &config, &installed, commercial_only);
     Ok(tool_ok(json!({
         "report": report,
         "rendered": report.format_human()
@@ -980,13 +982,12 @@ fn save_sheet(
 /// Settings for preferred packs that have no effect on this query.
 fn unused_preferences(query: &ResolvedQuery, pm: &PackageManager) -> Result<Vec<String>, String> {
     let installed = pm.list_installed().map_err(text)?;
-    let usable = installed.iter().map(|m| (m.role, m.id.as_str()));
     let config = pm.load_config().map_err(text)?;
     let used = || {
         let packs = query.requirements.iter();
         packs.map(|pack| (pack.role, pack.package_id.as_str()))
     };
-    let ignored = ignored_preferences(pm.paths(), &config, usable).into_iter();
+    let ignored = ignored_preferences(pm.paths(), &config, &installed, false).into_iter();
     let ignored = ignored.filter(|ignored| ignored.matters_for(used()));
     Ok(ignored.map(|ignored| ignored.message).collect())
 }
@@ -1849,6 +1850,12 @@ mod tests {
             let error = ask(tool, "forklift");
             assert!(
                 error.contains("clip/open") && error.contains("picgrep_plan"),
+                "{error}"
+            );
+            // The pack that knows `cat` would not help.
+            let error = ask(tool, "nope:cat");
+            assert!(
+                error.contains("picgrep_plan") && !error.contains("yolo/coco"),
                 "{error}"
             );
             // Nothing is missing here.

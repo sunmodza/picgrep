@@ -1210,6 +1210,25 @@ fn a_preference_without_effect_is_reported() {
         }
         // This search would not use the pack anyway.
         assert_eq!(search("red"), "");
+        // Without a terminal the interactive mode ends at once.
+        let interactive = s.run(&["-i", "red", "empty"]).expect(2).stderr;
+        assert!(interactive.contains(hint), "{config}: {interactive}");
+    }
+
+    // An installed pack is not called missing.
+    let own = "id: my/ocr\nversion: 1.0.0\nlicense: CC-BY-NC-4.0\nrole: ocr\ncost: medium\nrunner: onnx-ocr\nweights:\n  - name: m.onnx\n    url: https://example.com/m.onnx\n    sha256: 0000000000000000000000000000000000000000000000000000000000000000\n";
+    let own = s.manifest("ocr.yaml", own);
+    s.run(&["install", &own, "--manifest-only"]).expect(0);
+    write("preferred_ocr = \"my/ocr\"\n");
+    assert_eq!(search("text:\"hi\""), "");
+    let text = ["text:\"hi\"", "empty", "--commercial-only", "--explain"];
+    let search = s.run(&text).expect(1).stderr;
+    let plan = s.run(&["plan", text[0], text[2]]).expect(0).stdout;
+    for output in [search, plan] {
+        assert!(
+            output.contains("whose license CC-BY-NC-4.0") && !output.contains("not an installed"),
+            "{output}"
+        );
     }
 }
 
@@ -1235,11 +1254,61 @@ fn installing_over_an_own_pack_is_reported() {
         }
         let run = s.run(args).expect(0);
         assert!(
-            run.stderr.contains("replaced your own `yolo/coco`"),
+            run.stderr.contains("this replaces your own `yolo/coco`"),
             "{args:?}: {}",
             run.stderr
         );
         assert!(!version());
         assert_eq!(s.run(args).expect(0).stderr, "");
     }
+}
+
+#[test]
+fn a_bundle_that_fails_after_it_replaced_an_own_pack_says_so() {
+    let s = Setup::new();
+    let pack = |id: &str, class: &str, url: &str, file: &Path| {
+        format!(
+            "id: {id}\nversion: 1.0.0\nlicense: MIT\nrole: detector\ncost: low\nrunner: onnx-yolo\n\
+             classes: [{class}]\nweights:\n  - name: m.onnx\n    url: {url}\n    sha256: {}\n",
+            picgrep_registry::sha256_file(file).unwrap()
+        )
+    };
+    let corp = s.home.path().join("corp");
+    for folder in ["packages/corp/one", "packages/corp/two", "bundles"] {
+        fs::create_dir_all(corp.join(folder)).unwrap();
+    }
+    let weight = s.photo("a_red.png");
+    let url = weight.to_str().unwrap();
+    let write = |file: &str, text: String| fs::write(corp.join(file), text).unwrap();
+    write(
+        "packages/corp/one/manifest.yaml",
+        pack("corp/one", "crate", url, &weight),
+    );
+    write(
+        "packages/corp/two/manifest.yaml",
+        pack(
+            "corp/two",
+            "pallet",
+            "https://example.com/m.onnx",
+            &s.photo("b_red.png"),
+        ),
+    );
+    write(
+        "bundles/both.yaml",
+        "name: both\ndescription: Both\npackages: [corp/one, corp/two]\n".into(),
+    );
+    s.run(&["registry", "add", "corp", corp.to_str().unwrap()])
+        .expect(0);
+
+    let own = s.manifest("own.yaml", &pack("corp/one", "helmet", url, &weight));
+    s.run(&["install", &own]).expect(0);
+    // The second pack would need a download.
+    let run = s.run(&["install", "@bundle/both"]).expect(2);
+    let installed = fs::read_to_string(s.installed("corp/one").join("manifest.yaml")).unwrap();
+    assert!(installed.contains("crate"), "{installed}");
+    assert!(
+        run.stderr.contains("this replaces your own `corp/one`"),
+        "{}",
+        run.stderr
+    );
 }

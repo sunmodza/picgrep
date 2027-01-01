@@ -102,8 +102,22 @@ pub fn run_interactive(cli: &Cli, paths: PicgrepPaths) -> Result<ExitCode, Strin
             ..search_options(cli)?
         },
     };
+    warn_about_preferences(&paths, cli.commercial_only);
     picgrep_tui::run_interactive_with(paths, options).map_err(failed)?;
     Ok(ExitCode::Match)
+}
+
+/// The screen of the interactive mode has no place for these, so they stay in the terminal behind it.
+fn warn_about_preferences(paths: &PicgrepPaths, commercial_only: bool) {
+    // The interactive mode reports what fails here.
+    let Ok(pm) = PackageManager::new(paths.clone()) else {
+        return;
+    };
+    if let (Ok(config), Ok(installed)) = (pm.load_config(), pm.list_installed()) {
+        for ignored in ignored_preferences(paths, &config, &installed, commercial_only) {
+            errln!("warning: {}", ignored.message);
+        }
+    }
 }
 
 /// The options that apply to every kind of search.
@@ -181,7 +195,7 @@ fn run_query(
     paths: &PicgrepPaths,
 ) -> Result<ExitCode, String> {
     let pm = PackageManager::new(paths.clone()).map_err(failed)?;
-    let config = pm.load_config().map_err(failed)?;
+    let mut config = pm.load_config().map_err(failed)?;
     let preferences = pack_preferences(&config);
 
     // In a home that cannot be written, searches still work.
@@ -200,8 +214,18 @@ fn run_query(
         CacheStore::open_or_recreate(&paths.cache_db())
     };
     let cache = Arc::new(cache.map_err(failed)?);
-    let usable = manifests.iter().map(|m| (m.role, m.id.as_str()));
-    let ignored_preferences = ignored_preferences(paths, &config, usable);
+    // All of them: a pack that `--commercial-only` leaves out is not missing.
+    let installed = pm.list_installed().map_err(failed)?;
+    let ignored_preferences = ignored_preferences(paths, &config, &installed, cli.commercial_only);
+    if cli.commercial_only {
+        // The engine does not see this pack and would call it missing.
+        let is_left_out = |id: &mut String| {
+            let mut packs = installed.iter();
+            packs.any(|m| m.id == id.trim() && !m.is_commercial_friendly())
+        };
+        config.preferred_ocr.take_if(is_left_out);
+        config.preferred_open_vocab.take_if(is_left_out);
+    }
     let engine = SearchEngine::from_installed(manifests, paths, &config, cache).map_err(failed)?;
     // Before stdin is read: a mistake in the query should not wait for the paths.
     let (resolved, plan) = engine

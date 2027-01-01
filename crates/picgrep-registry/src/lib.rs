@@ -77,7 +77,8 @@ pub struct InstallOptions {
     pub manifest_only: bool,
     pub force: bool,
     /// Fails with [`RegistryError::LocalPackage`], before anything is written, if a package from a registry would
-    /// replace one that the user installed from a file or with `picgrep pack add`.
+    /// replace one that the user installed from a file or with `picgrep pack add`. Packages that v0.3.6 or earlier
+    /// installed are recognised only by a model file on this computer or the license `custom`.
     pub keep_local: bool,
 }
 
@@ -424,14 +425,13 @@ impl PackageManager {
             self.check_sources(manifest, source)?;
         }
         if opts.keep_local {
-            let local = format!("{SOURCE_COMMENT}{}", PackageSource::Local);
-            let is_local = |id: &str| {
-                let installed = self.paths.package_dir(id).join("manifest.yaml");
+            let would_be_lost = |offer: &Manifest| {
+                let installed = self.paths.package_dir(&offer.id).join("manifest.yaml");
                 let yaml = fs::read_to_string(installed).unwrap_or_default();
-                yaml.lines().any(|line| line == local)
+                is_local_package(&yaml, offer)
             };
-            let replaced = packages.iter().map(|(manifest, _)| manifest.id.as_str());
-            let replaced: Vec<&str> = replaced.filter(|id| is_local(id)).collect();
+            let replaced = packages.iter().filter(|(offer, _)| would_be_lost(offer));
+            let replaced: Vec<&str> = replaced.map(|(offer, _)| offer.id.as_str()).collect();
             if !replaced.is_empty() {
                 return Err(RegistryError::LocalPackage(replaced.join("`, `")));
             }
@@ -884,6 +884,24 @@ impl Drop for PackageDir {
     }
 }
 
+/// Returns `true` if the user installed this manifest from a file or with `picgrep pack add`, and not from the registry
+/// that has `offer`.
+fn is_local_package(yaml: &str, offer: &Manifest) -> bool {
+    let mut source = yaml.lines().filter_map(|l| l.strip_prefix(SOURCE_COMMENT));
+    if let Some(source) = source.next() {
+        return source == PackageSource::Local.to_string();
+    }
+    // Up to v0.3.6 no source was noted. Official packages are downloaded from the web, and none has the license
+    // `custom`, which `pack add` sets when the user names no other.
+    let Ok(installed) = Manifest::from_yaml(yaml) else {
+        return false;
+    };
+    let mut files = installed.weights.iter().chain(&installed.assets);
+    let has_own_file = files.any(|file| !store::is_http_url(&file.url));
+    (has_own_file || installed.license == "custom")
+        && (&installed.weights, &installed.assets) != (&offer.weights, &offer.assets)
+}
+
 /// Returns `true` if both manifests can use the same downloaded files.
 fn has_same_files(a: &Manifest, b: &Manifest) -> bool {
     let weights =
@@ -1106,6 +1124,52 @@ mod tests {
             ("", "1.0.0"),
         ] {
             assert!(!is_newer(a, b) && !is_newer(b, a), "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn packs_of_the_user_are_recognised_also_without_a_source() {
+        let official = starter::embedded_manifest("yolo/coco").unwrap();
+        let is_local = |change: &dyn Fn(&mut Manifest), source: &str| {
+            let mut installed = official.clone();
+            change(&mut installed);
+            let yaml = serde_yaml::to_string(&installed).unwrap();
+            is_local_package(&format!("{source}{yaml}"), &official)
+        };
+        let url = |url: &'static str| move |m: &mut Manifest| m.weights[0].url = url.into();
+        // What v0.3.6 wrote.
+        assert!(is_local(&url("file://C:\\models\\m.onnx"), ""));
+        assert!(is_local(&url("/srv/models/m.onnx"), ""));
+        let pack_add = |m: &mut Manifest| {
+            m.license = "custom".into();
+            m.weights[0].sha256 = "0".repeat(64);
+        };
+        assert!(is_local(&pack_add, ""));
+        // An older official manifest.
+        let older = |m: &mut Manifest| m.version = "1.0.0".into();
+        assert!(!is_local(&older, ""));
+
+        // What this version writes.
+        let unchanged = |_: &mut Manifest| ();
+        assert!(!is_local(&unchanged, ""));
+        assert!(is_local(
+            &unchanged,
+            &format!("{SOURCE_COMMENT}{}\n", PackageSource::Local)
+        ));
+        let corp = PackageSource::Registry("corp".into());
+        assert!(!is_local(&pack_add, &format!("{SOURCE_COMMENT}{corp}\n")));
+
+        // A registry in a local folder can offer such files, too.
+        let mut offer = official.clone();
+        pack_add(&mut offer);
+        url("/srv/models/m.onnx")(&mut offer);
+        let yaml = serde_yaml::to_string(&offer).unwrap();
+        assert!(!is_local_package(&yaml, &offer));
+        assert!(!is_local_package("", &offer));
+
+        for manifest in starter::load_embedded_manifests() {
+            let yaml = serde_yaml::to_string(&manifest).unwrap();
+            assert!(!is_local_package(&yaml, &official), "{}", manifest.id);
         }
     }
 

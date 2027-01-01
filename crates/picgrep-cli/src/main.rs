@@ -465,11 +465,11 @@ fn install(
     };
     match attempt(true) {
         Err(RegistryError::LocalPackage(ids)) => {
-            let reports = attempt(false)?;
+            // First, because a bundle can fail after it has replaced some of its members.
             errln!(
-                "note: replaced your own `{ids}`, which came from a file or `picgrep pack add`; to get it back, add it again, under another id to keep both"
+                "note: this replaces your own `{ids}`, which came from a file or `picgrep pack add`; to get it back, add it again, under another id to keep both"
             );
-            Ok(reports)
+            attempt(false)
         }
         other => other,
     }
@@ -1504,13 +1504,14 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     return ExitCode::Error;
                 }
             };
-            let mut installed = match pm.list_installed() {
+            let installed = match pm.list_installed() {
                 Ok(m) => m,
                 Err(e) => {
                     errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
+            let mut usable = installed.clone();
             let mut available = match pm.available_manifests() {
                 Ok(m) => m,
                 Err(e) => {
@@ -1519,7 +1520,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 }
             };
             if commercial_only {
-                installed.retain(|m| m.is_commercial_friendly());
+                usable.retain(|m| m.is_commercial_friendly());
                 available.retain(|m| m.is_commercial_friendly());
             }
             let bundles = pm.available_bundles().unwrap_or_default();
@@ -1531,9 +1532,16 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 }
             };
             let preferences = pack_preferences(&config);
-            match advise_search(&query, &installed, &available, &bundles, &preferences) {
+            match advise_search(&query, &usable, &available, &bundles, &preferences) {
                 Ok(mut report) => {
-                    add_ignored_preferences(&mut report, pm.paths(), &config, &installed);
+                    let paths = pm.paths();
+                    add_ignored_preferences(
+                        &mut report,
+                        paths,
+                        &config,
+                        &installed,
+                        commercial_only,
+                    );
                     if json {
                         output::print_json(&report);
                     } else {

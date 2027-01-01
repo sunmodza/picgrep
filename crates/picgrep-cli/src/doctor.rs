@@ -79,8 +79,7 @@ pub fn run(paths: &PicgrepPaths) -> ExitCode {
 
     match pm.list_installed() {
         Ok(packs) => {
-            let usable = packs.iter().map(|m| (m.role, m.id.as_str()));
-            for ignored in ignored_preferences(paths, &cfg, usable) {
+            for ignored in ignored_preferences(paths, &cfg, &packs, false) {
                 outln!("  WARNING: {}", one_line(&ignored.message));
             }
             let in_registry: BTreeSet<String> = pm
