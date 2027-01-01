@@ -35,6 +35,7 @@ impl Default for ContactSheetOptions {
 }
 
 const BACKGROUND: [u8; 3] = [24, 24, 28];
+const CAPTION_BACKGROUND: [u8; 3] = [18, 18, 22];
 const CAPTION_HEIGHT: u32 = 24;
 const MAX_AUTO_COLUMNS: u32 = 6;
 const TILE_SIDES: std::ops::RangeInclusive<u32> = 32..=2048;
@@ -43,8 +44,8 @@ const MAX_PADDING: u32 = 256;
 const MAX_PIXELS: u64 = 500_000_000;
 
 /// Checks a contact sheet before a long search collects its images: the sizes, the file format that the
-/// extension of `output_path` stands for, and that a file can be created there. For that it writes an empty file next to
-/// `output_path`, or in the nearest folder that exists, and deletes it again.
+/// extension of `output_path` stands for, and that a file can be created there. For that it creates an empty file next to
+/// `output_path`, or an empty folder where a missing one belongs, and deletes it again.
 pub fn check_contact_sheet(
     output_path: &Path,
     opts: &ContactSheetOptions,
@@ -70,12 +71,17 @@ pub fn check_contact_sheet(
         return Err(unusable(format!("`{}` is not a folder", folder.display())));
     }
     let probe = unfinished_file(folder);
-    File::create_new(&probe)
-        .and_then(|file| {
+    // Files and folders can need different permissions: in `C:\`, normal users may only create folders.
+    let is_direct_parent = target.parent().map(or_current_folder) == Some(folder);
+    let tried = if is_direct_parent {
+        File::create_new(&probe).and_then(|file| {
             drop(file);
             fs::remove_file(&probe)
         })
-        .map_err(|e| unusable(e.to_string()))
+    } else {
+        fs::create_dir(&probe).and_then(|()| fs::remove_dir(&probe))
+    };
+    tried.map_err(|e| unusable(e.to_string()))
 }
 
 /// The file behind a link, so that the link stays in place.
@@ -204,9 +210,7 @@ fn check_canvas(
 /// JPEG compresses blocks of 8 pixels, so these pixels only keep one color if the padding is at least 8 (the
 /// default). Other formats need a padding of 1.
 pub(crate) fn is_contact_sheet(path: &Path) -> bool {
-    // JPEG and the palette of GIF change the color a little, but everywhere in the same way. The dark edge of a
-    // photo is never that even.
-    const TOLERANCE: u8 = 12;
+    /// How much the pixels of an even edge differ.
     const SPREAD: u8 = 3;
     // Up to v0.3.6 a label could run through the padding on the right, up to the last column but one. JPEG then also
     // changes the last column, but not beside the padding at the top and the caption at the bottom.
@@ -227,21 +231,34 @@ pub(crate) fn is_contact_sheet(path: &Path) -> bool {
     };
     let is_near =
         |a: [u8; 3], b: [u8; 3], most: u8| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= most);
+    let format = ImageFormat::from_path(path).ok();
+    // JPEG rounds the color and the palette of GIF changes it, but everywhere in the same way. A screenshot in dark
+    // mode can have an even edge, too, so the color must not differ more than that.
+    let tolerance = match format {
+        Some(ImageFormat::Jpeg) => 1,
+        Some(ImageFormat::Gif) => 12,
+        _ => 0,
+    };
     let corner = pixel(0, 0);
     let is_frame = |x: u32, y: u32| is_near(pixel(x, y), corner, SPREAD);
-    let is_jpeg = matches!(ImageFormat::from_path(path), Ok(ImageFormat::Jpeg));
-    let can_hold_label = |y: u32| is_jpeg && y >= 8 && y + CAPTION_HEIGHT < height;
-    let is_right_edge = |y: u32| {
-        let most = if can_hold_label(y) {
-            SPREAD_BESIDE_LABEL
-        } else {
-            SPREAD
-        };
-        is_near(pixel(width - 1, y), corner, most)
+    let can_hold_label = |y: u32| y >= 8 && y + CAPTION_HEIGHT < height;
+    let is_beside_label =
+        |y: u32| can_hold_label(y) && is_near(pixel(width - 1, y), corner, SPREAD_BESIDE_LABEL);
+    // A sheet with labels has captions. This row of the last one is too far below its text for JPEG to mix them.
+    let has_caption = || {
+        let mut columns = 16..TILE_SIDES.start() - 8;
+        columns.all(|x| is_near(pixel(x, height - 10), CAPTION_BACKGROUND, SPREAD))
     };
-    is_near(corner, BACKGROUND, TOLERANCE)
+    let is_right_edge = || {
+        (0..height).all(|y| is_frame(width - 1, y))
+            || format == Some(ImageFormat::Jpeg)
+                && has_caption()
+                && (0..height).all(|y| is_frame(width - 1, y) || is_beside_label(y))
+    };
+    is_near(corner, BACKGROUND, tolerance)
         && (0..width).all(|x| is_frame(x, 0) && is_frame(x, height - 1))
-        && (0..height).all(|y| is_frame(0, y) && is_right_edge(y))
+        && (0..height).all(|y| is_frame(0, y))
+        && is_right_edge()
 }
 
 /// Renders matched images into a single contact sheet. The format follows the extension of `output_path`.
@@ -387,7 +404,14 @@ pub fn render_contact_sheet(
 
         if opts.draw_labels {
             let cap_y = oy + opts.tile_height;
-            fill_rect(&mut canvas, ox, cap_y, cell_w, caption_h, Rgb([18, 18, 22]));
+            fill_rect(
+                &mut canvas,
+                ox,
+                cap_y,
+                cell_w,
+                caption_h,
+                Rgb(CAPTION_BACKGROUND),
+            );
             let fname = rec
                 .path
                 .file_name()
@@ -1028,6 +1052,23 @@ mod tests {
             let height = tile_height + CAPTION_HEIGHT + 16;
             let mut sheet = RgbImage::from_pixel(width, height, Rgb(BACKGROUND));
             fill_rect(&mut sheet, 8, 8, width - 16, tile_height, Rgb([114; 3]));
+            let caption = Rgb(CAPTION_BACKGROUND);
+            fill_rect(
+                &mut sheet,
+                8,
+                8 + tile_height,
+                width - 16,
+                CAPTION_HEIGHT,
+                caption,
+            );
+            draw_text_5x7(
+                &mut sheet,
+                12,
+                16 + tile_height,
+                width,
+                "000000025603.JPG",
+                Rgb([235; 3]),
+            );
             for (n, y) in (10..tile_height).step_by(8).enumerate() {
                 let (x, color) = (width - 30 + n as u32 % 6, Rgb(colors[n % 3]));
                 draw_text_5x7(&mut sheet, x, y, width - 1, "MW%8#MW", color);
@@ -1043,6 +1084,41 @@ mod tests {
             fill_rect(&mut sheet, width - 1, height - 20, 1, 9, Rgb([90; 3]));
             sheet.save(&path).unwrap();
             assert!(!is_contact_sheet(&path), "{width}");
+        }
+    }
+
+    /// A dark page with a light content block. `scrollbar` is its color and how many rows it has.
+    fn screenshot(background: [u8; 3], scrollbar: Option<([u8; 3], u32)>) -> RgbImage {
+        let mut image = RgbImage::from_pixel(1280, 800, Rgb(background));
+        fill_rect(&mut image, 200, 100, 700, 500, Rgb([220, 220, 225]));
+        if let Some((color, rows)) = scrollbar {
+            fill_rect(&mut image, 1268, 60, 12, rows, Rgb(color));
+        }
+        image
+    }
+
+    #[test]
+    fn a_screenshot_in_dark_mode_is_not_a_sheet() {
+        let tmp = tempfile::tempdir().unwrap();
+        let is_sheet = |image: &RgbImage, name: &str| {
+            let path = tmp.path().join(name);
+            image.save(&path).unwrap();
+            is_contact_sheet(&path)
+        };
+        for background in [[27, 27, 31], BACKGROUND] {
+            for scrollbar in [([90, 90, 94], 300), ([60, 60, 64], 30)] {
+                let image = screenshot(background, Some(scrollbar));
+                for name in ["a.jpg", "a.png"] {
+                    assert!(!is_sheet(&image, name), "{background:?} {scrollbar:?}");
+                }
+            }
+        }
+        // Without a scrollbar all four edges are even, but in another color than those of a sheet.
+        for background in [[27, 27, 31], [30, 30, 30]] {
+            let image = screenshot(background, None);
+            for name in ["a.jpg", "a.png"] {
+                assert!(!is_sheet(&image, name), "{background:?}");
+            }
         }
     }
 
@@ -1094,7 +1170,14 @@ mod tests {
         let opts = ContactSheetOptions::default();
         let err = check_contact_sheet(&folder.join("sheet.png"), &opts).unwrap_err();
         assert!(err.to_string().contains("cannot write to"), "{err}");
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        // On Unix, this folder forbids new folders, too. On Windows they have their own permission, which `C:\` grants.
+        let in_new_folder = folder.join("new/sheet.png");
+        let checked = check_contact_sheet(&in_new_folder, &opts);
+        let saved = generate_contact_sheet(&[record("x.jpg")], &in_new_folder, &opts);
+        assert_eq!(checked.is_ok(), cfg!(windows), "{checked:?}");
+        assert_eq!(saved.is_ok(), cfg!(windows), "{saved:?}");
+        let left: Vec<_> = fs::read_dir(&folder).unwrap().flatten().collect();
+        assert_eq!(left.len(), usize::from(cfg!(windows)), "{left:?}");
     }
 
     #[test]
