@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use picgrep_cache::CacheStore;
-use picgrep_core::{Manifest, PicgrepConfig, PicgrepPaths};
-use picgrep_dsl::compile_query;
+use picgrep_core::{Manifest, PicgrepConfig, PicgrepPaths, Role};
+use picgrep_dsl::{compile_query_with, PackPreferences};
 use picgrep_engine::{SearchEngine, SearchInput, SearchOptions};
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
@@ -11,7 +11,24 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::autocomplete::{apply_suggestion, suggest, Suggestion};
+use crate::autocomplete::{apply_suggestion, suggest_with, Suggestion};
+
+/// Rows that PageUp and PageDown move the match list.
+const MATCH_SCROLL_ROWS: usize = 10;
+
+/// What `picgrep -i` starts with.
+#[derive(Debug, Clone, Default)]
+pub struct InteractiveOptions {
+    /// Query to start with. It is searched at once.
+    pub query: Option<String>,
+    /// Files and folders to search; empty means the current folder.
+    pub paths: Vec<PathBuf>,
+    /// Use and suggest only packs whose licence allows commercial use.
+    pub commercial_only: bool,
+    /// Options for every search. `no_cache` also keeps the cache file closed. `explain`, `similarity_ref` and
+    /// `open_vocab_rank_mode` are ignored, because the match list is neither explained nor ranked.
+    pub search: SearchOptions,
+}
 
 /// Live validation state of the current query in the TUI.
 #[derive(Debug, Clone)]
@@ -33,22 +50,30 @@ pub struct TuiApp {
     pub selected_suggestion: usize,
     pub diagnostic: DiagnosticState,
     pub matched_paths: Vec<PathBuf>,
+    /// First row of `matched_paths` that is shown.
+    pub match_offset: usize,
     pub total_scanned: u64,
+    pub skipped: u64,
     pub elapsed_ms: u64,
+    /// The query that produced `matched_paths`. They are marked as old when it differs from `query`.
+    pub results_query: Option<String>,
+    /// Why the last search failed, until the query is edited.
+    pub search_error: Option<String>,
     pub search_paths: Vec<PathBuf>,
-    pub recursive: bool,
+    pub search_options: SearchOptions,
+    pub preferences: PackPreferences,
     pub engine: Option<SearchEngine>,
 }
 
 impl TuiApp {
+    /// Starts with `manifests` and `engine` as they are: `commercial_only` is applied by [`Self::from_paths`].
     pub fn new(
         manifests: Vec<Manifest>,
-        initial_query: Option<String>,
-        search_paths: Vec<PathBuf>,
-        recursive: bool,
+        options: InteractiveOptions,
+        preferences: PackPreferences,
         engine: Option<SearchEngine>,
     ) -> Self {
-        let query = initial_query.unwrap_or_default();
+        let query = options.query.unwrap_or_default();
         let cursor = query.len();
         let mut app = Self {
             query,
@@ -58,38 +83,50 @@ impl TuiApp {
             selected_suggestion: 0,
             diagnostic: DiagnosticState::Empty,
             matched_paths: Vec::new(),
+            match_offset: 0,
             total_scanned: 0,
+            skipped: 0,
             elapsed_ms: 0,
-            search_paths,
-            recursive,
+            results_query: None,
+            search_error: None,
+            search_paths: options.paths,
+            search_options: SearchOptions {
+                explain: false,
+                similarity_ref: None,
+                open_vocab_rank_mode: false,
+                ..options.search
+            },
+            preferences,
             engine,
         };
         app.refresh_analysis();
         app
     }
 
-    pub fn from_paths(
-        paths: PicgrepPaths,
-        initial_query: Option<String>,
-        search_paths: Vec<PathBuf>,
-        recursive: bool,
-    ) -> Result<Self, String> {
+    pub fn from_paths(paths: PicgrepPaths, options: InteractiveOptions) -> Result<Self, String> {
         let pm = picgrep_registry::PackageManager::new(paths.clone()).map_err(|e| e.to_string())?;
         if pm.list_installed().map(|m| m.is_empty()).unwrap_or(false) {
             let _ = pm.ensure_builtins_installed();
         }
-        let manifests = pm.list_installed().map_err(|e| e.to_string())?;
+        let mut manifests = pm.list_installed().map_err(|e| e.to_string())?;
+        if options.commercial_only {
+            manifests.retain(Manifest::is_commercial_friendly);
+        }
         let config = PicgrepConfig::load(&paths.config_file()).map_err(|e| e.to_string())?;
-        let cache = Arc::new(CacheStore::open(&paths.cache_db()).map_err(|e| e.to_string())?);
+        let preferred = |role| config.preferred_package(role).map(str::to_string);
+        let preferences = PackPreferences {
+            ocr: preferred(Role::Ocr),
+            open_vocab: preferred(Role::OpenVocab),
+        };
+        let cache = if options.search.no_cache {
+            CacheStore::open_in_memory()
+        } else {
+            CacheStore::open_or_recreate(&paths.cache_db())
+        };
+        let cache = Arc::new(cache.map_err(|e| e.to_string())?);
         let engine = SearchEngine::from_installed(manifests.clone(), &paths, &config, cache)
             .map_err(|e| e.to_string())?;
-        Ok(Self::new(
-            manifests,
-            initial_query,
-            search_paths,
-            recursive,
-            Some(engine),
-        ))
+        Ok(Self::new(manifests, options, preferences, Some(engine)))
     }
 
     pub fn insert_char(&mut self, ch: char) {
@@ -109,6 +146,12 @@ impl TuiApp {
             .unwrap_or(0);
         self.query.drain(prev..self.cursor);
         self.cursor = prev;
+        self.refresh_analysis();
+    }
+
+    pub fn clear_query(&mut self) {
+        self.query.clear();
+        self.cursor = 0;
         self.refresh_analysis();
     }
 
@@ -148,6 +191,15 @@ impl TuiApp {
         }
     }
 
+    pub fn scroll_matches_down(&mut self) {
+        let last = self.matched_paths.len().saturating_sub(1);
+        self.match_offset = (self.match_offset + MATCH_SCROLL_ROWS).min(last);
+    }
+
+    pub fn scroll_matches_up(&mut self) {
+        self.match_offset = self.match_offset.saturating_sub(MATCH_SCROLL_ROWS);
+    }
+
     pub fn accept_suggestion(&mut self) {
         if let Some(s) = self.suggestions.get(self.selected_suggestion).cloned() {
             let (new_q, new_c) = apply_suggestion(&self.query, self.cursor, &s);
@@ -158,23 +210,24 @@ impl TuiApp {
     }
 
     pub fn refresh_suggestions(&mut self) {
-        self.suggestions = suggest(&self.query, self.cursor, &self.manifests);
-        if self.selected_suggestion >= self.suggestions.len() {
-            self.selected_suggestion = 0;
-        }
+        self.suggestions =
+            suggest_with(&self.query, self.cursor, &self.manifests, &self.preferences);
+        self.selected_suggestion = 0;
     }
 
     /// Recomputes autocomplete suggestions and static scope diagnostics on every edit.
     pub fn refresh_analysis(&mut self) {
         self.refresh_suggestions();
+        self.search_error = None;
         if self.query.trim().is_empty() {
             self.diagnostic = DiagnosticState::Empty;
-            self.matched_paths.clear();
-            self.total_scanned = 0;
+            self.clear_results();
             return;
         }
-        match compile_query(&self.query, &self.manifests) {
-            Ok(rq) => {
+        match compile_query_with(&self.query, &self.manifests, &self.preferences) {
+            Ok(mut rq) => {
+                // The box has few lines, so the notes that matter on every run come first.
+                rq.notes.sort_by_key(|n| !n.kind.always_shown());
                 let stages = rq
                     .requirements
                     .iter()
@@ -193,6 +246,15 @@ impl TuiApp {
         }
     }
 
+    fn clear_results(&mut self) {
+        self.matched_paths.clear();
+        self.match_offset = 0;
+        self.total_scanned = 0;
+        self.skipped = 0;
+        self.elapsed_ms = 0;
+        self.results_query = None;
+    }
+
     /// Executes the currently valid query against `search_paths` and updates live matches.
     pub fn run_live_search(&mut self) {
         if !matches!(self.diagnostic, DiagnosticState::Valid { .. }) {
@@ -202,19 +264,48 @@ impl TuiApp {
             return;
         };
         let mut found = Vec::new();
-        let opts = SearchOptions {
-            recursive: self.recursive,
-            ..Default::default()
-        };
-        if let Ok(summary) = engine.execute(
+        let result = engine.execute(
             &self.query,
             SearchInput::Paths(self.search_paths.clone()),
-            &opts,
+            &self.search_options,
             |rec| found.push(rec.path.clone()),
-        ) {
-            self.matched_paths = found;
-            self.total_scanned = summary.total_scanned;
-            self.elapsed_ms = summary.elapsed_ms;
+        );
+        self.clear_results();
+        match result {
+            Ok(summary) => {
+                self.matched_paths = found;
+                self.total_scanned = summary.total_scanned;
+                self.skipped = summary.corrupt_skipped;
+                self.elapsed_ms = summary.elapsed_ms;
+                self.results_query = Some(self.query.clone());
+                self.search_error = None;
+            }
+            Err(e) => self.search_error = Some(e.to_string()),
+        }
+    }
+
+    /// Title of the match list, with the important part first: an 80 column terminal shows 38 characters of it.
+    fn matches_title(&self) -> String {
+        match &self.results_query {
+            None => " Matches ".to_string(),
+            Some(old) if *old != self.query => {
+                format!(" Old matches (Enter): \"{old}\" ")
+            }
+            Some(_) => {
+                let skipped = match self.skipped {
+                    0 => String::new(),
+                    n => format!(", {n} skipped"),
+                };
+                let time = match self.elapsed_ms {
+                    ms @ 0..=999 => format!("{ms} ms"),
+                    ms => format!("{:.1} s", ms as f64 / 1000.0),
+                };
+                format!(
+                    " {} of {} match{skipped} ({time}) ",
+                    self.matched_paths.len(),
+                    self.total_scanned,
+                )
+            }
         }
     }
 
@@ -231,33 +322,41 @@ impl TuiApp {
             .split(f.area());
 
         // 1. Query input bar
-        let input = Paragraph::new(self.query.as_str())
+        let input_block = Block::default()
+            .borders(Borders::ALL)
+            .title(" picgrep -i  |  Scene Query ");
+        let input_area = input_block.inner(chunks[0]);
+        let (visible, cursor_column) = self.visible_query(input_area.width);
+        let input = Paragraph::new(visible)
             .style(Style::default().fg(Color::White))
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" picgrep -i  |  Scene Query "),
-            );
+            .block(input_block);
         f.render_widget(input, chunks[0]);
+        if !input_area.is_empty() {
+            f.set_cursor_position((input_area.x + cursor_column, input_area.y));
+        }
 
         // 2. Static diagnostic / execution plan bar
-        let (diag_text, diag_color) = match &self.diagnostic {
-            DiagnosticState::Empty => (
+        let (diag_text, diag_color) = match (&self.search_error, &self.diagnostic) {
+            (Some(err), _) => (format!("Search failed: {err}"), Color::Red),
+            (None, DiagnosticState::Empty) => (
                 "Type a scene query (e.g. `-blur red`, `cat{2} on sofa`, `text:\"Error\"`)."
                     .to_string(),
                 Color::DarkGray,
             ),
-            DiagnosticState::Valid {
-                plan_summary,
-                notes,
-            } => {
+            (
+                None,
+                DiagnosticState::Valid {
+                    plan_summary,
+                    notes,
+                },
+            ) => {
                 let mut msg = format!("OK  Plan: {plan_summary}");
                 for n in notes {
                     msg.push_str(&format!("\n    note: {n}"));
                 }
                 (msg, Color::Green)
             }
-            DiagnosticState::Invalid(err) => (err.clone(), Color::Red),
+            (None, DiagnosticState::Invalid(err)) => (err.clone(), Color::Red),
         };
         let diag_widget = Paragraph::new(diag_text)
             .style(Style::default().fg(diag_color))
@@ -275,11 +374,15 @@ impl TuiApp {
             .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
             .split(chunks[2]);
 
+        // Both lists have a border above and below.
+        let rows = usize::from(chunks[2].height.saturating_sub(2));
+        let first_suggestion = (self.selected_suggestion + 1).saturating_sub(rows);
         let suggestion_items: Vec<ListItem<'_>> = self
             .suggestions
             .iter()
             .enumerate()
-            .take(20)
+            .skip(first_suggestion)
+            .take(rows)
             .map(|(idx, s)| {
                 let style = if idx == self.selected_suggestion {
                     Style::default()
@@ -312,24 +415,42 @@ impl TuiApp {
         let match_items: Vec<ListItem<'_>> = self
             .matched_paths
             .iter()
-            .take(50)
+            .skip(self.match_offset)
+            .take(rows)
             .map(|p| ListItem::new(p.display().to_string()))
             .collect();
-        let matches_title = format!(
-            " Matches: {} / {} scanned ({} ms) ",
-            self.matched_paths.len(),
-            self.total_scanned,
-            self.elapsed_ms
-        );
-        let match_list = List::new(match_items)
-            .block(Block::default().borders(Borders::ALL).title(matches_title));
-        f.render_widget(match_list, mid[1]);
+        let mut match_block = Block::default()
+            .borders(Borders::ALL)
+            .title(self.matches_title());
+        if match_items.len() < self.matched_paths.len() {
+            match_block = match_block.title_bottom(format!(
+                " {}-{} of {} (PgUp/PgDn) ",
+                self.match_offset + 1,
+                self.match_offset + match_items.len(),
+                self.matched_paths.len()
+            ));
+        }
+        f.render_widget(List::new(match_items).block(match_block), mid[1]);
 
-        // 4. Footer
+        // 4. Footer. It fits into 80 columns; the keys that scroll are named below a list that needs them.
         let footer = Paragraph::new(
-            " Tab: accept suggestion | Up/Down: navigate | Enter: run search | Esc/Ctrl+C: quit ",
+            " Esc: quit | Enter: search | Tab: accept | Up/Down: select | Ctrl+U: clear ",
         )
         .style(Style::default().fg(Color::DarkGray));
         f.render_widget(footer, chunks[3]);
+    }
+
+    /// The part of the query that fits into `width` columns with the cursor in it, and the cursor's column there.
+    /// Columns are display columns: a CJK character takes two and a Thai vowel sign none.
+    fn visible_query(&self, width: u16) -> (&str, u16) {
+        let last_column = usize::from(width.saturating_sub(1));
+        let before = &self.query[..self.cursor];
+        let column = |start: usize| Span::raw(&before[start..]).width();
+        let start = before
+            .char_indices()
+            .map(|(i, _)| i)
+            .find(|&i| column(i) <= last_column)
+            .unwrap_or(self.cursor);
+        (&self.query[start..], column(start) as u16)
     }
 }

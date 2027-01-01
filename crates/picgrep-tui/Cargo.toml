@@ -15,6 +15,7 @@ picgrep-core.workspace = true
 picgrep-dsl.workspace = true
 picgrep-engine.workspace = true
 picgrep-registry.workspace = true
+picgrep-runners.workspace = true
 ratatui.workspace = true
 thiserror.workspace = true
 

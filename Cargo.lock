@@ -1365,6 +1365,7 @@ dependencies = [
  "picgrep-dsl",
  "picgrep-engine",
  "picgrep-registry",
+ "picgrep-runners",
  "ratatui",
  "tempfile",
  "thiserror 2.0.27",
