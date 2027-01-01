@@ -305,10 +305,28 @@ fn one_broken_manifest_does_not_hide_the_other_packs() {
     // v0.3.6 accepted this id.
     let legacy = manifest_yaml("my/Hard Hat", &weight, &weight);
     home.write("a/home/packages/my/Hard Hat/manifest.yaml", &legacy);
+    // Files that `picgrep remove` cannot name.
+    let by_hand = [
+        "a/home/packages/manifest.yaml",
+        "a/home/packages/foo/manifest.yaml",
+    ]
+    .map(|path| home.write(path, ""));
 
     assert_eq!(home.installed(), ["core/quality"]);
     assert!(!home.pm.vocab().unwrap().is_empty());
-    let broken = home.pm.broken_packages().unwrap();
+    let (broken, no_package): (Vec<_>, Vec<_>) = home
+        .pm
+        .broken_packages()
+        .unwrap()
+        .into_iter()
+        .partition(|b| b.repair.contains("picgrep remove"));
+    assert_eq!(no_package.len(), 2);
+    for package in no_package {
+        assert!(by_hand.contains(&package.manifest_path));
+        assert!(package.repair.contains("by hand"));
+        assert!(home.pm.remove(&package.package_id).is_err());
+        fs::remove_file(package.manifest_path).unwrap();
+    }
     let ids: Vec<_> = broken.iter().map(|b| b.package_id.as_str()).collect();
     assert_eq!(ids, ["my/Hard Hat", "x/empty"]);
     assert!(broken[1].manifest_path.ends_with("x/empty/manifest.yaml"));
@@ -412,7 +430,8 @@ fn installed_official_packs_get_corrected_manifests() {
         old.classes[43] = "coco_class_43".into();
         old.aliases.clear();
         change(&mut old);
-        home.pm.install_manifest(&old, &manifest_only()).unwrap();
+        let yaml = serde_yaml::to_string(&old).unwrap();
+        home.write("a/home/packages/yolo/coco/manifest.yaml", &yaml);
         let on_disk = home.files();
         let installed = home.pm.list_installed().unwrap().remove(0);
         assert_eq!(home.files(), on_disk, "reading must not write");
@@ -439,6 +458,37 @@ fn installed_official_packs_get_corrected_manifests() {
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0].package_id, "yolo/coco");
     assert_eq!(updates[0].available_version, "1.0.1");
+}
+
+/// Same files and an older version, but other settings than the official pack.
+#[test]
+fn a_manifest_that_the_user_chose_is_not_replaced() {
+    let home = Home::new();
+    let available = home.pm.available_manifests().unwrap();
+    let mut own = available.into_iter().find(|m| m.id == "yolo/coco").unwrap();
+    own.version = "1.0.0".into();
+    own.default_conf = 0.77;
+    let yaml = serde_yaml::to_string(&own).unwrap();
+    let file = home.write("reg/packages/yolo/coco/manifest.yaml", &yaml);
+    let source = home.path("reg").display().to_string();
+    home.pm.add_registry("corp", &source).unwrap();
+    let corp = PackageSource::from_registry_name("corp");
+    let opts = manifest_only();
+    let installed = || home.pm.list_installed().unwrap().remove(0);
+
+    home.pm.install(file.to_str().unwrap(), &opts).unwrap();
+    assert_eq!(installed(), own);
+    home.pm
+        .install_from(&PackageSource::BuiltIn, "yolo/coco", &opts)
+        .unwrap();
+    assert_eq!(installed().version, "1.0.1");
+    home.pm.install_from(&corp, "yolo/coco", &opts).unwrap();
+    assert_eq!(installed(), own);
+
+    // Not even as a suggestion, because that would undo the choice.
+    own.weights[0].sha256 = "a".repeat(64);
+    home.pm.install_manifest(&own, &opts).unwrap();
+    assert!(home.pm.pack_updates().unwrap().is_empty());
 }
 
 #[test]
@@ -486,4 +536,31 @@ fn another_registry_cannot_take_over_an_official_pack() {
 
     // Other official packs and bundles are not affected.
     assert!(home.pm.install("@bundle/lite", &opts).is_ok());
+}
+
+/// The current folder belongs to the whole process, so the install runs in a process of its own.
+#[test]
+fn a_manifest_in_the_current_folder_can_be_installed_by_its_bare_name() {
+    let home = Home::new();
+    home.write_registry("reg", "acme/box", "v1");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "install_bare_manifest_name"])
+        .current_dir(home.path("reg/packages/acme/box"))
+        .env("PICGREP_TEST_HOME", home.pm.paths().root())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(home.installed(), ["acme/box"]);
+}
+
+#[test]
+#[ignore = "started by a_manifest_in_the_current_folder_can_be_installed_by_its_bare_name"]
+fn install_bare_manifest_name() {
+    let Ok(home) = std::env::var("PICGREP_TEST_HOME") else {
+        return;
+    };
+    let pm = PackageManager::new(PicgrepPaths::from_root(home)).unwrap();
+    let report = pm.install("manifest.yaml", &InstallOptions::default());
+    // The weight and the asset have relative paths.
+    assert_eq!(report.unwrap()[0].weights_verified, 2);
 }

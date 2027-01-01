@@ -80,7 +80,12 @@ pub(crate) fn read_bundle(path: &Path) -> Option<BundleManifest> {
 /// Makes relative weight and asset paths independent of the current folder: they are relative to the
 /// folder of their manifest.
 pub(crate) fn resolve_relative_sources(manifest: &mut Manifest, folder: &Path) -> io::Result<()> {
-    let folder = std::path::absolute(folder)?;
+    // The parent of a bare file name such as `manifest.yaml` is empty, not `.`.
+    let folder = if folder.as_os_str().is_empty() {
+        std::env::current_dir()?
+    } else {
+        std::path::absolute(folder)?
+    };
     for file in manifest.weights.iter_mut().chain(&mut manifest.assets) {
         let is_url = is_http_url(&file.url) || file.url.starts_with("file://");
         if !is_url && !Path::new(&file.url).is_absolute() {
@@ -256,13 +261,14 @@ impl PackageManager {
         fs::create_dir_all(&registry_dir)?;
         store::remove_stale_temp_files(&registry_dir);
 
-        let synced = TempDir::reserve_in(&registry_dir);
+        let work = TempDir::create_in(&registry_dir)?;
+        let synced = work.path.join("new");
         let src = local_path(url_or_path);
         let content = if is_git_url(url_or_path) {
-            git_clone(url_or_path, &synced.path)?;
-            read_registry(&synced.path, None)?
+            git_clone(url_or_path, &synced)?;
+            read_registry(&synced, None)?
         } else if src.is_dir() {
-            read_registry(src, Some(&synced.path))?
+            read_registry(src, Some(&synced))?
         } else {
             return Err(RegistryError::Registry(format!(
                 "registry source `{}` is neither a folder nor a Git URL \
@@ -285,20 +291,20 @@ impl PackageManager {
             url: redact_url(url_or_path),
         });
         let dest = registry_dir.join(name);
-        let previous = TempDir::reserve_in(&registry_dir);
+        let previous = work.path.join("previous");
         // Not `exists()`: a link to a missing folder is in the way, too.
         let had_previous = fs::symlink_metadata(&dest).is_ok();
         if had_previous {
-            store::rename_over(&dest, &previous.path)?;
+            store::rename_over(&dest, &previous)?;
         }
-        let replaced = store::rename_over(&synced.path, &dest)
+        let replaced = store::rename_over(&synced, &dest)
             .map_err(RegistryError::from)
             .and_then(|()| self.save_config(&cfg));
         if let Err(e) = replaced {
             let _ = fs::remove_dir_all(&dest);
-            if had_previous && store::rename_over(&previous.path, &dest).is_err() {
+            if had_previous && store::rename_over(&previous, &dest).is_err() {
                 // Better a folder with an odd name than no copy at all.
-                std::mem::forget(previous);
+                std::mem::forget(work);
             }
             return Err(e);
         }
@@ -332,6 +338,25 @@ mod tests {
         assert!(is_official_url(&format!("{official}/")));
         assert!(!is_official_url(&format!("{official}-fork")));
         assert!(!is_official_url("./registry"));
+    }
+
+    #[test]
+    fn sources_of_a_bare_manifest_name_are_in_the_current_folder() {
+        let yaml = format!(
+            "id: a/b\nversion: 1.0.0\nlicense: MIT\nrole: detector\ncost: low\nrunner: onnx-yolo\nclasses: [x]\nweights:\n  - {{ name: w.onnx, url: w.onnx, sha256: {} }}\n",
+            "a".repeat(64)
+        );
+        let here = std::env::current_dir().unwrap();
+        for manifest_path in ["manifest.yaml", "./manifest.yaml"] {
+            let mut manifest = Manifest::from_yaml(&yaml).unwrap();
+            let folder = Path::new(manifest_path).parent().unwrap();
+            resolve_relative_sources(&mut manifest, folder).unwrap();
+            assert_eq!(
+                Path::new(&manifest.weights[0].url),
+                here.join("w.onnx"),
+                "{manifest_path}"
+            );
+        }
     }
 
     fn link_folder(target: &Path, link: &Path) -> bool {

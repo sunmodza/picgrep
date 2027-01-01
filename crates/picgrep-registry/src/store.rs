@@ -1,9 +1,10 @@
 //! Downloads and file writes that stay correct when they fail or when several processes run at once.
 
-use std::fs::{self, File};
+use std::collections::hash_map::RandomState;
+use std::fs::{self, File, OpenOptions};
+use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use picgrep_core::{offline_mode, WeightSource};
@@ -15,14 +16,26 @@ use crate::RegistryError;
 const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 const TEMP_DIR_PREFIX: &str = ".tmp-";
 
-/// Unique among all running picgrep processes.
-fn unique_suffix() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    format!(
-        "{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
+/// Random name parts for temporary files. The process id would not do: in containers that share a
+/// volume every picgrep has the same one.
+fn random_suffixes() -> impl Iterator<Item = String> {
+    std::iter::repeat_with(|| format!("{:016x}", RandomState::new().build_hasher().finish()))
+        .take(16)
+}
+
+/// Calls `create` with one suffix after the other until the name is not taken.
+fn create_unique<T>(
+    suffixes: impl IntoIterator<Item = String>,
+    create: impl Fn(&str) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut result = Err(io::ErrorKind::AlreadyExists.into());
+    for suffix in suffixes {
+        result = create(&suffix);
+        if !matches!(&result, Err(e) if e.kind() == io::ErrorKind::AlreadyExists) {
+            break;
+        }
+    }
+    result
 }
 
 /// A file next to its final place. It is deleted when dropped, unless it was moved there.
@@ -32,14 +45,26 @@ pub(crate) struct TempFile {
 
 impl TempFile {
     fn create_beside(dest: &Path) -> io::Result<(Self, File)> {
+        Self::create_with(dest, random_suffixes())
+    }
+
+    fn create_with(
+        dest: &Path,
+        suffixes: impl IntoIterator<Item = String>,
+    ) -> io::Result<(Self, File)> {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut name = dest.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".{}.part", unique_suffix()));
-        let path = dest.with_file_name(name);
-        let file = File::create(&path)?;
-        Ok((Self { path }, file))
+        create_unique(suffixes, |suffix| {
+            let mut name = dest.file_name().unwrap_or_default().to_os_string();
+            name.push(format!(".{suffix}.part"));
+            let path = dest.with_file_name(name);
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            Ok((Self { path }, file))
+        })
     }
 
     /// Moves the file to `dest`. A correct file that another process put there first is kept, also
@@ -61,17 +86,23 @@ impl Drop for TempFile {
     }
 }
 
-/// A folder inside `parent` that is deleted when dropped, unless it was moved away.
+/// A new folder that is deleted with its content when dropped.
 pub(crate) struct TempDir {
     pub(crate) path: PathBuf,
 }
 
 impl TempDir {
-    /// Only picks the name. Directory scans skip it, because it starts with a dot.
-    pub(crate) fn reserve_in(parent: &Path) -> Self {
-        Self {
-            path: parent.join(format!("{TEMP_DIR_PREFIX}{}", unique_suffix())),
-        }
+    /// Directory scans skip the folder, because its name starts with a dot.
+    pub(crate) fn create_in(parent: &Path) -> io::Result<Self> {
+        Self::create_with(parent, random_suffixes())
+    }
+
+    fn create_with(parent: &Path, suffixes: impl IntoIterator<Item = String>) -> io::Result<Self> {
+        create_unique(suffixes, |suffix| {
+            let path = parent.join(format!("{TEMP_DIR_PREFIX}{suffix}"));
+            fs::create_dir(&path)?;
+            Ok(Self { path })
+        })
     }
 }
 
@@ -456,6 +487,36 @@ pub(crate) mod tests {
             assert_eq!(file_count(&store), 1);
             fs::remove_file(&dest).unwrap();
         }
+    }
+
+    /// Two containers with a shared volume may pick the same name.
+    #[test]
+    fn temporary_names_of_others_are_not_touched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("custom");
+        let other_file = tmp.path().join("custom.a.part");
+        fs::write(&other_file, "download of another process").unwrap();
+        let other_folder = tmp.path().join(".tmp-a");
+        fs::create_dir(&other_folder).unwrap();
+        let suffixes = || ["a", "b"].map(String::from);
+
+        let (file, _) = TempFile::create_with(&dest, suffixes()).unwrap();
+        assert_eq!(file.path, tmp.path().join("custom.b.part"));
+        let folder = TempDir::create_with(tmp.path(), suffixes()).unwrap();
+        assert_eq!(folder.path, tmp.path().join(".tmp-b"));
+        // Nothing is free any more.
+        assert!(TempFile::create_with(&dest, suffixes()).is_err());
+        assert!(TempDir::create_with(tmp.path(), suffixes()).is_err());
+
+        drop((file, folder));
+        assert_eq!(file_count(tmp.path()), 2);
+        assert_eq!(
+            fs::read_to_string(other_file).unwrap(),
+            "download of another process"
+        );
+        assert!(other_folder.is_dir());
+        let names: std::collections::BTreeSet<_> = random_suffixes().collect();
+        assert_eq!(names.len(), 16);
     }
 
     #[test]

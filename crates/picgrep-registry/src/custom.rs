@@ -354,7 +354,7 @@ impl PackageManager {
     ) -> Result<InstallReport, RegistryError> {
         let raw = fs::read_to_string(yaml_path)?;
         let mut manifest = Manifest::from_yaml(&raw)?;
-        let folder = yaml_path.parent().unwrap_or_else(|| Path::new("."));
+        let folder = yaml_path.parent().unwrap_or(yaml_path);
         sync::resolve_relative_sources(&mut manifest, folder)?;
         self.install_manifest(&manifest, opts)
     }

@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use picgrep_core::{
-    BundleManifest, CoreError, CostTier, Manifest, PicgrepConfig, PicgrepPaths, Role, WeightSource,
+    validate_package_id, BundleManifest, CoreError, CostTier, Manifest, PicgrepConfig,
+    PicgrepPaths, Role, WeightSource,
 };
 use picgrep_dsl::narrow_candidates;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,10 @@ pub const STARTER_PACKAGES: &[&str] = &[
     "ocr/rapid",
     "clip/open",
 ];
+
+/// Starts the first line of an installed manifest that did not come from the official registry. A
+/// comment, because released versions refuse unknown fields and rewrite the whole file on install.
+const SOURCE_COMMENT: &str = "# picgrep source: ";
 
 /// Runners without a model file.
 const BUILTIN_RUNNERS: &[&str] = &["builtin/quality", "builtin/color"];
@@ -138,10 +143,35 @@ pub struct AvailablePackage {
 /// An installed package whose `manifest.yaml` cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrokenPackage {
-    /// The folder below `packages/`, which is what `picgrep remove` expects.
+    /// The folder below `packages/`. Not always a valid id.
     pub package_id: String,
     pub manifest_path: PathBuf,
     pub problem: String,
+    /// What the user can do about it, as a sentence.
+    pub repair: String,
+}
+
+/// An installed manifest as it is on disk.
+struct InstalledManifest {
+    manifest: Manifest,
+    /// The user installed it from a file or another registry, so official corrections do not apply.
+    is_own_choice: bool,
+}
+
+impl InstalledManifest {
+    /// The official manifest that is built into this version, if it is newer than this one.
+    /// External plugins stay as the user approved them.
+    fn newer_official(&self) -> Option<Manifest> {
+        let installed = &self.manifest;
+        if self.is_own_choice || installed.is_tier2() {
+            return None;
+        }
+        starter::embedded_manifest(&installed.id).filter(|official| {
+            is_newer(&official.version, &installed.version)
+                && official.runner == installed.runner
+                && !official.is_tier2()
+        })
+    }
 }
 
 /// An installed official package for which this picgrep version knows newer files.
@@ -206,7 +236,7 @@ impl PackageManager {
 
     /// Saves `config.toml`. An interrupted write keeps the old file.
     pub fn save_config(&self, cfg: &PicgrepConfig) -> Result<(), RegistryError> {
-        let temp = store::TempDir::reserve_in(self.paths.root());
+        let temp = store::TempDir::create_in(self.paths.root())?;
         let draft = temp.path.join("config.toml");
         cfg.save(&draft)?;
         // The file itself may be a link to one the user keeps elsewhere.
@@ -537,7 +567,11 @@ impl PackageManager {
                 downloaded += 1;
             }
         }
-        let yaml = serde_yaml::to_string(manifest)?;
+        let mut yaml = serde_yaml::to_string(manifest)?;
+        if source != PackageSource::BuiltIn {
+            let source = source.to_string();
+            yaml = format!("{SOURCE_COMMENT}{}\n{yaml}", source.escape_debug());
+        }
         for (file, target, sha256) in new_assets {
             file.store_as(&target, sha256)?;
         }
@@ -577,30 +611,30 @@ impl PackageManager {
     /// Lists all installed package manifests sorted by `(cost, id)`.
     ///
     /// A manifest that cannot be used is skipped with a warning on stderr, once per process. Official
-    /// packages get the corrections of this picgrep version without a new download.
+    /// packages get the corrections of this picgrep version without a new download. Packages that the
+    /// user installed from a file or another registry stay as they are.
     pub fn list_installed(&self) -> Result<Vec<Manifest>, RegistryError> {
         static WARNED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-        let (mut manifests, broken) = self.scan_installed()?;
+        let (installed, broken) = self.scan_installed()?;
         for package in broken {
             let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
             if warned.insert(package.manifest_path.clone()) {
                 eprintln!(
-                    "picgrep: warning: skipping installed package `{id}`, its manifest cannot be used: {}: {}. \
-                     Install or add it again, or delete it with `picgrep remove \"{id}\"`.",
+                    "picgrep: warning: skipping an installed package, its manifest cannot be used: {}: {}. {}",
                     package.manifest_path.display(),
                     package.problem,
-                    id = package.package_id,
+                    package.repair,
                 );
             }
         }
-        for manifest in &mut manifests {
-            if let Some(embedded) = newer_embedded(manifest) {
-                if has_same_files(manifest, &embedded) {
-                    *manifest = embedded;
-                }
-            }
-        }
+        let corrected = |installed: InstalledManifest| {
+            let official = installed.newer_official();
+            official
+                .filter(|official| has_same_files(&installed.manifest, official))
+                .unwrap_or(installed.manifest)
+        };
+        let mut manifests: Vec<Manifest> = installed.into_iter().map(corrected).collect();
         manifests.sort_by(|a, b| a.cost.cmp(&b.cost).then_with(|| a.id.cmp(&b.id)));
         Ok(manifests)
     }
@@ -613,32 +647,44 @@ impl PackageManager {
     /// Installed official packages that need `picgrep install <id>` to get newer files. Corrections
     /// that need no download are already part of [`Self::list_installed`].
     pub fn pack_updates(&self) -> Result<Vec<PackUpdate>, RegistryError> {
-        let (manifests, _) = self.scan_installed()?;
-        let updates = manifests.iter().filter_map(|installed| {
-            let embedded = newer_embedded(installed)?;
-            (!has_same_files(installed, &embedded)).then(|| PackUpdate {
-                package_id: installed.id.clone(),
-                installed_version: installed.version.clone(),
-                available_version: embedded.version,
+        let (installed, _) = self.scan_installed()?;
+        let updates = installed.into_iter().filter_map(|installed| {
+            let official = installed.newer_official()?;
+            let installed = installed.manifest;
+            (!has_same_files(&installed, &official)).then_some(PackUpdate {
+                package_id: installed.id,
+                installed_version: installed.version,
+                available_version: official.version,
             })
         });
         Ok(updates.collect())
     }
 
-    fn scan_installed(&self) -> Result<(Vec<Manifest>, Vec<BrokenPackage>), RegistryError> {
+    fn scan_installed(
+        &self,
+    ) -> Result<(Vec<InstalledManifest>, Vec<BrokenPackage>), RegistryError> {
         let root = self.paths.packages_dir();
+        let read = |path: &Path| -> Result<InstalledManifest, RegistryError> {
+            let yaml = fs::read_to_string(path)?;
+            Ok(InstalledManifest {
+                manifest: Manifest::from_yaml(&yaml)?,
+                is_own_choice: yaml.lines().any(|line| line.starts_with(SOURCE_COMMENT)),
+            })
+        };
         let mut manifests = Vec::new();
         let mut broken = Vec::new();
         for path in sync::find_files(&root, 2, sync::is_manifest_file)? {
-            match sync::read_manifest(&path) {
+            match read(&path) {
                 Ok(manifest) => manifests.push(manifest),
                 // Another process has just removed it.
                 Err(RegistryError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
                     let folder = path.parent().and_then(|p| p.strip_prefix(&root).ok());
                     let package_id = folder.unwrap_or(&path).to_string_lossy();
+                    let package_id = package_id.replace(std::path::MAIN_SEPARATOR, "/");
                     broken.push(BrokenPackage {
-                        package_id: package_id.replace(std::path::MAIN_SEPARATOR, "/"),
+                        repair: self.repair_advice(&package_id, &path),
+                        package_id,
                         problem: e.to_string(),
                         manifest_path: path,
                     });
@@ -646,6 +692,22 @@ impl PackageManager {
             }
         }
         Ok((manifests, broken))
+    }
+
+    fn repair_advice(&self, package_id: &str, manifest_path: &Path) -> String {
+        let remove = format!("`picgrep remove \"{package_id}\"`");
+        // A file outside of a package folder, or a folder name that no id can express.
+        let can_remove = self
+            .paths
+            .removable_package_dir(package_id)
+            .is_ok_and(|dir| manifest_path.parent() == Some(&dir));
+        if !can_remove {
+            "Delete this file by hand.".into()
+        } else if validate_package_id(package_id).is_ok() {
+            format!("Install or add `{package_id}` again, or delete it with {remove}.")
+        } else {
+            format!("Delete it with {remove}.")
+        }
     }
 
     /// Ensures the zero-weight built-in heuristic packages (`core/quality`, `core/color`) are installed.
@@ -809,17 +871,6 @@ impl Drop for PackageDir {
             }
         }
     }
-}
-
-/// The official manifest that is built into this version, if it is newer than the installed one.
-/// External plugins stay as the user approved them.
-fn newer_embedded(installed: &Manifest) -> Option<Manifest> {
-    let embedded = starter::embedded_manifest(&installed.id)?;
-    (is_newer(&embedded.version, &installed.version)
-        && embedded.runner == installed.runner
-        && !embedded.is_tier2()
-        && !installed.is_tier2())
-    .then_some(embedded)
 }
 
 /// Returns `true` if both manifests can use the same downloaded files.
