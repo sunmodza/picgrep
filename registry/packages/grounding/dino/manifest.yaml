@@ -2,7 +2,7 @@ id: grounding/dino
 version: 0.1.1
 license: Apache-2.0
 commercial_use: true
-description: Protocol template for a Grounding DINO plugin that matches arbitrary objects on the whole image, without boxes for spatial or count queries. The Python module picgrep_grounding_dino is not shipped. It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, added to a copy of this manifest with `--with <path>` in the command.
+description: Protocol template for a Grounding DINO plugin that matches arbitrary objects on the whole image, without boxes for spatial or count queries. The Python module picgrep_grounding_dino is not shipped. It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, added to a copy of this manifest with `--with <absolute path>` in the command.
 role: open_vocab
 cost: high
 runner: plugin/stdio
@@ -15,4 +15,4 @@ weights: []
 plugin:
   transport: stdio
   env_type: uv_venv
-  command: ["uv", "run", "--no-project", "--no-config", "--with", "transformers", "python", "-I", "-m", "picgrep_grounding_dino"]
+  command: ["uv", "tool", "run", "--no-config", "--with", "transformers", "python", "-I", "-m", "picgrep_grounding_dino"]

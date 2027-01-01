@@ -254,6 +254,9 @@ export function loadRegistry() {
 const toMb = (bytes) => Math.round((bytes / (1024 * 1024)) * 10) / 10;
 const withSize = (f) => ({ name: f.name, url: f.url, sha256: f.sha256, size_mb: toMb(f.size_bytes), size_bytes: f.size_bytes });
 
+// Same rule as the identifiers in crates/picgrep-dsl/src/lexer.rs.
+export const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(-[A-Za-z0-9_]+)*$/;
+
 function tierOf(runner) {
   if (runner.startsWith("builtin/")) return "Built-in";
   return runner.startsWith("plugin/") ? "Tier-2 Plugin" : "Tier-1 ONNX";
@@ -286,7 +289,7 @@ function toPack({ data: m, yaml }, previous) {
     assets,
     preprocess: { ...PREPROCESS_DEFAULTS, ...m.preprocess },
     plugin: m.plugin ?? null,
-    examples: previous?.examples ?? [...classes, ...tags].slice(0, 1),
+    examples: previous?.examples ?? [...classes, ...tags].filter((term) => IDENTIFIER.test(term)).slice(0, 1),
     // The file itself, so that the website can show and copy it unchanged.
     manifest_yaml: yaml
   };

@@ -2,7 +2,7 @@ id: vllm/qwen25-vl
 version: 0.1.0
 license: Apache-2.0
 commercial_use: true
-description: Protocol template for a local vLLM server with Qwen2.5-VL (complex attributes, PPE, and reasoning). It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because vLLM itself has no such endpoint.
+description: Protocol template for a local vLLM server with Qwen2.5-VL (complex attributes, PPE, and reasoning). It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because vLLM itself has no such endpoint. Put the address of the adapter into `endpoint` in a copy of this manifest.
 role: open_vocab
 cost: high
 runner: plugin/http

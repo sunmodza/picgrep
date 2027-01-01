@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { CATALOG_PATH, loadRegistry, parseCatalog, parseYaml, renderCatalog } from "../../scripts/sync_catalog.mjs";
+import { CATALOG_PATH, IDENTIFIER, loadRegistry, parseCatalog, parseYaml, renderCatalog } from "../../scripts/sync_catalog.mjs";
 
 const repoFile = (rel) => fileURLToPath(new URL(`../../${rel}`, import.meta.url));
 const readText = (file) => fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
@@ -16,8 +16,15 @@ const manifests = registry.manifests.map((m) => m.data);
 const catalogText = readText(CATALOG_PATH);
 const catalog = parseCatalog(catalogText);
 
-// Same rule as the identifiers in crates/picgrep-dsl/src/lexer.rs.
-const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(-[A-Za-z0-9_]+)*$/;
+const manifestOf = (id) => {
+  const found = manifests.find((m) => m.id === id);
+  assert.ok(found, `${id} is not in registry/packages`);
+  return found;
+};
+
+// Named one by one, so that a new pack with 80 other classes or with a working adapter is not held to their rules.
+const COCO_80_PACKS = ["yolo/coco", "yolo/coco-nano", "yolo/coco-tiny", "yolo/coco-m", "yolo/coco-l", "detr/rtdetr-v2"];
+const TEMPLATE_PACKS = ["grounding/dino", "ollama/vision", "vllm/qwen25-vl", "vllm/gemma3-vision"];
 
 const COCO_80 = `person bicycle car motorcycle airplane bus train truck boat traffic_light fire_hydrant stop_sign
   parking_meter bench bird cat dog horse sheep cow elephant bear zebra giraffe backpack umbrella handbag tie suitcase
@@ -118,38 +125,84 @@ test("vocabulary is unique, reachable, and can be typed in a query", () => {
 });
 
 test("COCO packs list the COCO classes in order", () => {
-  const coco80 = manifests.filter((m) => m.classes?.length === 80);
-  assert.equal(coco80.length, 6);
-  for (const m of coco80) {
+  for (const m of COCO_80_PACKS.map(manifestOf)) {
     assert.deepEqual(m.classes.map((c) => (c === "sofa" ? "couch" : c)), COCO_80, m.id);
     assert.equal(m.aliases.coco_class_43, "knife", m.id);
     assert.equal(m.aliases.coco_class_76, "scissors", m.id);
   }
-  const rfdetr = manifests.find((m) => m.id === "detr/rfdetr");
-  assert.equal(rfdetr.classes.length, 91);
-  assert.deepEqual(rfdetr.classes.filter((c) => !c.startsWith("coco_unused_")), COCO_80);
+  // COCO-91 keeps the 80 names in order and leaves these slots empty.
+  const unused = new Set([0, 12, 26, 29, 30, 45, 66, 68, 69, 71, 83]);
+  const names = COCO_80.values();
+  const coco91 = Array.from({ length: 91 }, (_, i) => (unused.has(i) ? `coco_unused_${i}` : names.next().value));
+  assert.deepEqual(manifestOf("detr/rfdetr").classes, coco91);
 });
 
 test("licenses follow the notices inside the weight files", () => {
-  const find = (id) => manifests.find((m) => m.id === id);
   // All five come from Ultralytics or a fork of it.
   for (const id of ["face/yolo", "pose/yolo", "safety/fire-smoke", "plate/anpr", "doc/layout"]) {
-    assert.equal(find(id).license, "AGPL-3.0", id);
-    assert.equal(find(id).commercial_use, false, id);
+    assert.equal(manifestOf(id).license, "AGPL-3.0", id);
+    assert.equal(manifestOf(id).commercial_use, false, id);
   }
-  assert.match(find("vllm/gemma3-vision").description, /Gemma Terms of Use/);
+  assert.match(manifestOf("vllm/gemma3-vision").description, /Gemma Terms of Use/);
 });
 
-test("Tier-2 packs say that they need an adapter and cannot load code from the searched folder", () => {
-  const plugins = manifests.filter((m) => m.plugin);
-  assert.equal(plugins.length, 4);
-  for (const m of plugins) {
-    assert.match(m.description, /^Protocol template .*your own adapter/, m.id);
-    const command = m.plugin.command ?? [];
-    if (command.includes("python")) assert.ok(command.includes("-I"), `${m.id}: python needs -I`);
-    if (command[0] === "uv") {
-      assert.ok(command.includes("--no-project") && command.includes("--no-config"), `${m.id}: uv reads the current folder`);
-    }
+test("protocol templates say that they need an adapter and how to connect it", () => {
+  for (const m of TEMPLATE_PACKS.map(manifestOf)) {
+    assert.match(m.description, /^Protocol template .*your own adapter.* copy of this manifest/, m.id);
+  }
+});
+
+/**
+ * Names the known ways in which a plugin command loads code from the current folder, which is the searched one.
+ * `uv run` takes packages from a `.venv` there or above, even with `--no-project`, `--isolated` and `python -I`.
+ */
+function commandProblem(command) {
+  const words = command.map((w) => w.replace(/\.exe$/i, ""));
+  const python = words.findIndex((w) => /^(.*[\\/])?(python[\d.]*|pythonw|py)(@.*)?$/.test(w));
+  if (python !== -1) {
+    const rest = words.slice(python + 1);
+    const program = rest.findIndex((w) => !w.startsWith("-") || w === "-m" || w === "-c");
+    const isolated = rest.indexOf("-I");
+    if (isolated === -1 || (program !== -1 && isolated > program)) return "start python with -I";
+    if (/^[^-\\/:][^\\/:]*\.py$/.test(rest[program] ?? "")) return "use no relative path";
+  }
+  if (words.some((w) => /^\.{1,2}([\\/]|$)/.test(w))) return "use no relative path";
+  if (words[0] === "uv" && words.slice(1, 3).join(" ") !== "tool run") return "use `uv tool run`";
+  if (["uv", "uvx"].includes(words[0])) {
+    const ownOptions = python === -1 ? words : words.slice(0, python);
+    if (!ownOptions.includes("--no-config")) return "pass --no-config to uv";
+  }
+  return null;
+}
+
+test("plugin commands avoid the known ways to load code from the searched folder", () => {
+  const safe = [
+    "uv tool run --no-config --with transformers python -I -m adapter",
+    "uvx --no-config adapter",
+    "python3 -I -m adapter",
+    "python3 -I /opt/adapter.py",
+    "my-adapter --stdio"
+  ];
+  const unsafe = [
+    "uv run --no-project --no-config --with transformers python -I -m adapter",
+    "uv run --isolated --no-project --no-config python -I -m adapter",
+    "uv --no-config run adapter",
+    "uv tool run --with transformers python -I -m adapter",
+    "uv tool run --no-config python -m adapter",
+    "uvx adapter",
+    "python -m adapter",
+    "python3 -m adapter",
+    "python3.12 -m adapter -I",
+    "/usr/bin/python3 -m adapter",
+    "python.exe -m adapter",
+    "python -I adapter.py",
+    "uv tool run --no-config --with ./adapter python -I -m adapter"
+  ];
+  for (const command of safe) assert.equal(commandProblem(command.split(" ")), null, command);
+  for (const command of unsafe) assert.notEqual(commandProblem(command.split(" ")), null, command);
+
+  for (const m of manifests) {
+    if (m.plugin?.command) assert.equal(commandProblem(m.plugin.command), null, m.id);
   }
 });
 
@@ -172,8 +225,9 @@ test("catalog.js matches the registry", () => {
 });
 
 test("a new run keeps hand-written fields and follows added and removed packs", () => {
-  const added = { data: { ...manifests[0], id: "new/pack", tags: ["fresh"], classes: [] }, yaml: "id: new/pack\n" };
-  const [removed, ...rest] = registry.manifests;
+  const added = { data: { ...manifests[0], id: "new/pack", tags: ["2fresh", "fresh"], classes: [] }, yaml: "id: new/pack\n" };
+  const removed = registry.manifests.find((m) => m.data.id === catalog.packs[0].id);
+  const rest = registry.manifests.filter((m) => m !== removed);
   const edited = structuredClone(catalog);
   edited.version = "9.9.9";
   edited.packs.reverse();

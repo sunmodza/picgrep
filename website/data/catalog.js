@@ -1547,7 +1547,7 @@ window.PICGREP_CATALOG = {
       "runner": "plugin/http",
       "download_mb": 0,
       "is_ecosystem": true,
-      "summary": "Protocol template for a local vLLM server with Qwen2.5-VL (complex attributes, PPE, and reasoning). It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because vLLM itself has no such endpoint.",
+      "summary": "Protocol template for a local vLLM server with Qwen2.5-VL (complex attributes, PPE, and reasoning). It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because vLLM itself has no such endpoint. Put the address of the adapter into `endpoint` in a copy of this manifest.",
       "tags": [
         "vlm_reasoning",
         "ppe_check",
@@ -1582,7 +1582,7 @@ window.PICGREP_CATALOG = {
         "-blur person wearing_helmet",
         "-blur forklift"
       ],
-      "manifest_yaml": "id: vllm/qwen25-vl\nversion: 0.1.0\nlicense: Apache-2.0\ncommercial_use: true\ndescription: Protocol template for a local vLLM server with Qwen2.5-VL (complex attributes, PPE, and reasoning). It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because vLLM itself has no such endpoint.\nrole: open_vocab\ncost: high\nrunner: plugin/http\ndefault_conf: 0.50\nest_ms: 420.0\ntags:\n  - vlm_reasoning\n  - ppe_check\n  - defect_check\n  - emotion_check\naliases: {}\nweights: []\nplugin:\n  transport: http\n  endpoint: http://127.0.0.1:8000/v1/picgrep/infer\n  env_type: local_http"
+      "manifest_yaml": "id: vllm/qwen25-vl\nversion: 0.1.0\nlicense: Apache-2.0\ncommercial_use: true\ndescription: Protocol template for a local vLLM server with Qwen2.5-VL (complex attributes, PPE, and reasoning). It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because vLLM itself has no such endpoint. Put the address of the adapter into `endpoint` in a copy of this manifest.\nrole: open_vocab\ncost: high\nrunner: plugin/http\ndefault_conf: 0.50\nest_ms: 420.0\ntags:\n  - vlm_reasoning\n  - ppe_check\n  - defect_check\n  - emotion_check\naliases: {}\nweights: []\nplugin:\n  transport: http\n  endpoint: http://127.0.0.1:8000/v1/picgrep/infer\n  env_type: local_http"
     },
     {
       "id": "vllm/gemma3-vision",
@@ -1598,7 +1598,7 @@ window.PICGREP_CATALOG = {
       "runner": "plugin/http",
       "download_mb": 0,
       "is_ecosystem": true,
-      "summary": "Protocol template for a local vLLM server with Gemma 3 Vision. It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because vLLM itself has no such endpoint. The license here covers this template only. The Gemma 3 model is under the Gemma Terms of Use.",
+      "summary": "Protocol template for a local vLLM server with Gemma 3 Vision. It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because vLLM itself has no such endpoint. Put the address of the adapter into `endpoint` in a copy of this manifest. The license here covers this template only. The Gemma 3 model is under the Gemma Terms of Use.",
       "tags": [
         "gemma_vlm",
         "visual_qa"
@@ -1631,7 +1631,7 @@ window.PICGREP_CATALOG = {
         "-blur cracked_screen laptop",
         "sharp messy_desk"
       ],
-      "manifest_yaml": "id: vllm/gemma3-vision\nversion: 0.1.0\nlicense: Apache-2.0\ncommercial_use: true\ndescription: Protocol template for a local vLLM server with Gemma 3 Vision. It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because vLLM itself has no such endpoint. The license here covers this template only. The Gemma 3 model is under the Gemma Terms of Use.\nrole: open_vocab\ncost: high\nrunner: plugin/http\ndefault_conf: 0.50\nest_ms: 350.0\ntags:\n  - gemma_vlm\n  - visual_qa\naliases: {}\nweights: []\nplugin:\n  transport: http\n  endpoint: http://127.0.0.1:8000/v1/picgrep/infer\n  env_type: local_http"
+      "manifest_yaml": "id: vllm/gemma3-vision\nversion: 0.1.0\nlicense: Apache-2.0\ncommercial_use: true\ndescription: Protocol template for a local vLLM server with Gemma 3 Vision. It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because vLLM itself has no such endpoint. Put the address of the adapter into `endpoint` in a copy of this manifest. The license here covers this template only. The Gemma 3 model is under the Gemma Terms of Use.\nrole: open_vocab\ncost: high\nrunner: plugin/http\ndefault_conf: 0.50\nest_ms: 350.0\ntags:\n  - gemma_vlm\n  - visual_qa\naliases: {}\nweights: []\nplugin:\n  transport: http\n  endpoint: http://127.0.0.1:8000/v1/picgrep/infer\n  env_type: local_http"
     },
     {
       "id": "ollama/vision",
@@ -1647,7 +1647,7 @@ window.PICGREP_CATALOG = {
       "runner": "plugin/http",
       "download_mb": 0,
       "is_ecosystem": true,
-      "summary": "Protocol template for local Ollama vision models (qwen2.5vl, llama3.2-vision). It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because Ollama itself has no such endpoint.",
+      "summary": "Protocol template for local Ollama vision models (qwen2.5vl, llama3.2-vision). It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because Ollama itself has no such endpoint. Put the address of the adapter into `endpoint` in a copy of this manifest.",
       "tags": [
         "ollama_vlm"
       ],
@@ -1678,7 +1678,7 @@ window.PICGREP_CATALOG = {
       "examples": [
         "-blur person holding_umbrella"
       ],
-      "manifest_yaml": "id: ollama/vision\nversion: 0.1.0\nlicense: MIT\ncommercial_use: true\ndescription: Protocol template for local Ollama vision models (qwen2.5vl, llama3.2-vision). It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because Ollama itself has no such endpoint.\nrole: open_vocab\ncost: high\nrunner: plugin/http\ndefault_conf: 0.50\nest_ms: 500.0\ntags:\n  - ollama_vlm\naliases: {}\nweights: []\nplugin:\n  transport: http\n  endpoint: http://127.0.0.1:11434/api/picgrep\n  env_type: local_http"
+      "manifest_yaml": "id: ollama/vision\nversion: 0.1.0\nlicense: MIT\ncommercial_use: true\ndescription: Protocol template for local Ollama vision models (qwen2.5vl, llama3.2-vision). It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because Ollama itself has no such endpoint. Put the address of the adapter into `endpoint` in a copy of this manifest.\nrole: open_vocab\ncost: high\nrunner: plugin/http\ndefault_conf: 0.50\nest_ms: 500.0\ntags:\n  - ollama_vlm\naliases: {}\nweights: []\nplugin:\n  transport: http\n  endpoint: http://127.0.0.1:11434/api/picgrep\n  env_type: local_http"
     },
     {
       "id": "grounding/dino",
@@ -1694,7 +1694,7 @@ window.PICGREP_CATALOG = {
       "runner": "plugin/stdio",
       "download_mb": 0,
       "is_ecosystem": true,
-      "summary": "Protocol template for a Grounding DINO plugin that matches arbitrary objects on the whole image, without boxes for spatial or count queries. The Python module picgrep_grounding_dino is not shipped. It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, added to a copy of this manifest with `--with <path>` in the command.",
+      "summary": "Protocol template for a Grounding DINO plugin that matches arbitrary objects on the whole image, without boxes for spatial or count queries. The Python module picgrep_grounding_dino is not shipped. It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, added to a copy of this manifest with `--with <absolute path>` in the command.",
       "tags": [
         "open_grounding"
       ],
@@ -1722,8 +1722,8 @@ window.PICGREP_CATALOG = {
         "env_type": "uv_venv",
         "command": [
           "uv",
+          "tool",
           "run",
-          "--no-project",
           "--no-config",
           "--with",
           "transformers",
@@ -1737,7 +1737,7 @@ window.PICGREP_CATALOG = {
         "-blur forklift",
         "grounding:forklift -dark"
       ],
-      "manifest_yaml": "id: grounding/dino\nversion: 0.1.1\nlicense: Apache-2.0\ncommercial_use: true\ndescription: Protocol template for a Grounding DINO plugin that matches arbitrary objects on the whole image, without boxes for spatial or count queries. The Python module picgrep_grounding_dino is not shipped. It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, added to a copy of this manifest with `--with <path>` in the command.\nrole: open_vocab\ncost: high\nrunner: plugin/stdio\ndefault_conf: 0.35\nest_ms: 280.0\ntags:\n  - open_grounding\naliases: {}\nweights: []\nplugin:\n  transport: stdio\n  env_type: uv_venv\n  command: [\"uv\", \"run\", \"--no-project\", \"--no-config\", \"--with\", \"transformers\", \"python\", \"-I\", \"-m\", \"picgrep_grounding_dino\"]"
+      "manifest_yaml": "id: grounding/dino\nversion: 0.1.1\nlicense: Apache-2.0\ncommercial_use: true\ndescription: Protocol template for a Grounding DINO plugin that matches arbitrary objects on the whole image, without boxes for spatial or count queries. The Python module picgrep_grounding_dino is not shipped. It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, added to a copy of this manifest with `--with <absolute path>` in the command.\nrole: open_vocab\ncost: high\nrunner: plugin/stdio\ndefault_conf: 0.35\nest_ms: 280.0\ntags:\n  - open_grounding\naliases: {}\nweights: []\nplugin:\n  transport: stdio\n  env_type: uv_venv\n  command: [\"uv\", \"tool\", \"run\", \"--no-config\", \"--with\", \"transformers\", \"python\", \"-I\", \"-m\", \"picgrep_grounding_dino\"]"
     },
     {
       "id": "clip/siglip2",
