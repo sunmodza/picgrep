@@ -30,10 +30,12 @@ pub use onnx::{
     RuntimeDiagnostics, RuntimeInfo,
 };
 pub use onnx_extra::{
-    decode_depth_map_tags, decode_detr_outputs, decode_movenet_keypoints, decode_score_tags,
+    decode_depth_map_tags, decode_detr_outputs, decode_movenet_keypoints,
+    decode_movenet_keypoints_with_aspect, decode_score_tags, decode_score_tags_with_activation,
     decode_semantic_seg_map, decode_yolo_pose_outputs, decode_yolo_seg_outputs,
-    derive_pose_attributes, HfJsonTokenizer, OnnxDetrRunner, OnnxEmbedRunner, OnnxEnricherRunner,
-    OnnxPoseRunner, OnnxScoreRunner, OnnxSegRunner, OnnxSiglipRunner,
+    derive_pose_attributes, derive_pose_attributes_with_aspect, HfJsonTokenizer, OnnxDetrRunner,
+    OnnxEmbedRunner, OnnxEnricherRunner, OnnxPoseRunner, OnnxScoreRunner, OnnxSegRunner,
+    OnnxSiglipRunner,
 };
 use picgrep_core::{Detection, InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths};
 pub use plugin::PluginRunner;
@@ -163,6 +165,7 @@ pub fn build_runner(
             })?;
             Ok(Arc::new(
                 OnnxEnricherRunner::new(manifest.clone(), weight, config.execution_provider)
+                    .with_batch_size(config.batch_size)
                     .with_paths(paths.clone()),
             ))
         }
