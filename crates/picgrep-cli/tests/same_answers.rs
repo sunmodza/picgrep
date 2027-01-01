@@ -134,6 +134,27 @@ fn ask_cli(home: &Path, photos: &Path, case: &Case) -> Answer {
     }
 }
 
+/// Leaves only the outputs of packs that ran on both sides. The measured times decide which pack runs first, and a
+/// search stops as soon as the answer is known, so one side may have asked a pack that the other did not need.
+fn keep_shared_outputs(left: &mut Answer, right: &mut Answer) {
+    let (Answer::Found { matches: left, .. }, Answer::Found { matches: right, .. }) = (left, right)
+    else {
+        return;
+    };
+    for (left, right) in left.iter_mut().zip(right) {
+        if let (Some(left), Some(right)) = (
+            left["outputs"].as_object_mut(),
+            right["outputs"].as_object_mut(),
+        ) {
+            // A comparison with `similar` asks no pack at all.
+            let is_same = left == right;
+            left.retain(|pack, _| right.contains_key(pack));
+            right.retain(|pack, _| left.contains_key(pack));
+            assert!(is_same || !left.is_empty(), "no pack ran on both sides");
+        }
+    }
+}
+
 /// One server answers all cases.
 fn ask_mcp(home: &Path, photos: &Path, cases: &[Case]) -> Vec<Answer> {
     let mut child = picgrep(home, photos)
@@ -267,12 +288,13 @@ fn compare(packs: &[&str], cases: &[Case]) -> Vec<Answer> {
         assert!(out.status.success(), "{}", stderr(&out));
     }
     // The CLI comes first, so that it cannot profit from what the server installs.
-    let answers: Vec<Answer> = cases
+    let mut answers: Vec<Answer> = cases
         .iter()
         .map(|case| ask_cli(home.path(), photos.path(), case))
         .collect();
-    let over_mcp = ask_mcp(home.path(), photos.path(), cases);
-    for ((case, cli), mcp) in cases.iter().zip(&answers).zip(&over_mcp) {
+    let mut over_mcp = ask_mcp(home.path(), photos.path(), cases);
+    for ((case, cli), mcp) in cases.iter().zip(&mut answers).zip(&mut over_mcp) {
+        keep_shared_outputs(cli, mcp);
         let asked = format!("{packs:?} {:?} {}", case.query, case.options);
         assert_eq!(cli, mcp, "{asked}: left is the CLI, right is MCP");
         if let (Some(query), true) = (case.query, case.options == json!({})) {
