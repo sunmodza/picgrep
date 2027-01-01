@@ -277,11 +277,9 @@ impl PackageManager {
     pub fn available_manifests(&self) -> Result<Vec<Manifest>, RegistryError> {
         let mut by_id: BTreeMap<String, AvailablePackage> = BTreeMap::new();
         for package in self.available_packages()? {
-            // Ids that differ only in case are one package, see `resolve_package`.
-            let id = package.manifest.id.to_ascii_lowercase();
-            let taken_by = by_id.get(&id).map(|p| &p.source);
+            let taken_by = by_id.get(&package.manifest.id).map(|p| &p.source);
             if taken_by != Some(&PackageSource::BuiltIn) {
-                by_id.insert(id, package);
+                by_id.insert(package.manifest.id.clone(), package);
             }
         }
         Ok(by_id.into_values().map(|p| p.manifest).collect())

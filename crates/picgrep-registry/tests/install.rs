@@ -560,8 +560,12 @@ fn another_spelling_of_an_official_id_is_a_conflict_too() {
     let available = home.pm.available_manifests().unwrap();
     let is_coco = |id: &str| id.eq_ignore_ascii_case("yolo/coco");
     let coco: Vec<_> = available.iter().filter(|m| is_coco(&m.id)).collect();
-    assert_eq!(coco.len(), 1);
-    assert_eq!(coco[0].id, "yolo/coco");
+    // Callers look up bundle members by their exact id, for example to check the licence.
+    let ids: Vec<_> = coco.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["YOLO/Coco", "yolo/coco"]);
+    assert_ne!(coco[0].weights, coco[1].weights);
+    let official = picgrep_registry::starter::load_embedded_manifests();
+    assert!(official.contains(coco[1]));
 
     let acme = PackageSource::from_registry_name("acme");
     let report = home.pm.install_from(&acme, "YOLO/Coco", &opts).unwrap();

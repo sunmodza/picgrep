@@ -132,20 +132,23 @@ pub fn resolve_model_source_url(raw: &str) -> Result<ResolvedSource, RegistryErr
 
     // 1. Hugging Face shorthand: `hf://owner/repo/path/to/model.onnx` or `hf://owner/repo@rev/path/to/model.onnx`
     if let Some(rest) = trimmed.strip_prefix("hf://") {
-        let mut parts = rest.splitn(3, '/');
+        // A query can hold a token, which must not become part of the file name.
+        let (path, query) = rest.split_at(rest.find(['?', '#']).unwrap_or(rest.len()));
+        let mut parts = path.splitn(3, '/');
         let owner = parts.next().unwrap_or("");
         let repo_and_rev = parts.next().unwrap_or("");
         let file_path = parts.next().unwrap_or("").trim_start_matches('/');
         if owner.is_empty() || repo_and_rev.is_empty() || file_path.is_empty() {
             return Err(RegistryError::Registry(format!(
-                "invalid Hugging Face URI `{trimmed}`: expected `hf://<owner>/<repo>/<path/to/model.onnx>` (or `hf://<owner>/<repo>@<rev>/<file.onnx>`)"
+                "invalid Hugging Face URI `{}`: expected `hf://<owner>/<repo>/<path/to/model.onnx>` (or `hf://<owner>/<repo>@<rev>/<file.onnx>`)",
+                sync::redact_url(trimmed)
             )));
         }
         let (repo, rev) = match repo_and_rev.split_once('@') {
             Some((r, rv)) if !rv.is_empty() => (r, rv),
             _ => (repo_and_rev, "main"),
         };
-        let url = format!("https://huggingface.co/{owner}/{repo}/resolve/{rev}/{file_path}");
+        let url = format!("https://huggingface.co/{owner}/{repo}/resolve/{rev}/{file_path}{query}");
         let hf_config_url = Some(format!(
             "https://huggingface.co/{owner}/{repo}/resolve/{rev}/config.json"
         ));
@@ -646,6 +649,32 @@ mod tests {
                 ),
             }
         );
+    }
+
+    #[test]
+    fn a_query_is_not_part_of_an_hf_file_name() {
+        for query in ["?token=SECRET", "?token=SEC/RET", "#SECRET"] {
+            let source = format!("hf://org/model@v2/onnx/m.onnx{query}");
+            assert_eq!(
+                resolve_model_source_url(&source).unwrap(),
+                ResolvedSource::Remote {
+                    url: format!("https://huggingface.co/org/model/resolve/v2/onnx/m.onnx{query}"),
+                    filename: "m.onnx".into(),
+                    hf_config_url: Some(
+                        "https://huggingface.co/org/model/resolve/v2/config.json".into()
+                    ),
+                }
+            );
+        }
+        // The path to the model is missing.
+        for source in [
+            "hf://org/m.onnx?token=SECRET",
+            "hf://org/model?token=SEC/RET",
+        ] {
+            let error = resolve_model_source_url(source).unwrap_err().to_string();
+            assert!(error.contains("hf://org/m"), "{error}");
+            assert!(!error.contains("SEC"), "{error}");
+        }
     }
 
     fn helmet_spec(from: String) -> CustomPackSpec {
