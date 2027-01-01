@@ -1,7 +1,10 @@
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsStr;
 use std::fs;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use ndarray::{Array2, Array4};
 use ort::ep::{self, ExecutionProvider as OrtExecutionProvider};
@@ -16,8 +19,8 @@ use picgrep_core::{
 use crate::clip_bpe::{ClipBpeTokenizer, CLIP_CONTEXT_LENGTH};
 
 use crate::decode::{
-    crop_rgb, letterbox_rgb_with_options, resize_ocr_rec_crop, resize_pad_multiple_32, resize_rgb,
-    DecodedImage, LetterboxInfo,
+    crop_pixels, crop_rgb, letterbox_rgb_with_options, long_image_tiles, resize_ocr_rec_crop,
+    resize_pad_multiple_32, resize_rgb, DecodedImage, LetterboxInfo,
 };
 use crate::error::RunnerError;
 use crate::Runner;
@@ -72,34 +75,64 @@ pub fn onnxruntime_lib_name() -> &'static str {
 /// 2. `<PICGREP_HOME>/runtime/<lib>`
 /// 3. `<picgrep_exe_dir>/<lib>`
 /// 4. OS system library locations (e.g. `C:\Windows\System32\onnxruntime.dll` on Windows 11)
+/// 5. On Windows, the absolute folders in `PATH`
 pub fn detect_runtime_info(
     paths: Option<&PicgrepPaths>,
     ep_pref: ExecutionProviderPref,
 ) -> RuntimeInfo {
+    let exe = std::env::current_exe().ok();
+    let candidates = runtime_candidates(
+        std::env::var("ORT_DYLIB_PATH").ok().as_deref(),
+        paths.map(PicgrepPaths::root),
+        exe.as_deref().and_then(Path::parent),
+        std::env::var_os("PATH").as_deref(),
+    );
+    let dylib_path = candidates.iter().find(|p| p.is_file()).cloned();
+    RuntimeInfo {
+        dylib_path,
+        searched_paths: candidates,
+        preferred_providers: execution_provider_order(ep_pref),
+    }
+}
+
+/// Every place that may hold the library, best first. The environment comes in as arguments so
+/// tests do not depend on it.
+fn runtime_candidates(
+    env_path: Option<&str>,
+    home: Option<&Path>,
+    exe_dir: Option<&Path>,
+    search_path: Option<&OsStr>,
+) -> Vec<PathBuf> {
     let lib = onnxruntime_lib_name();
     let mut candidates = Vec::new();
 
-    if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
-        if !env_path.trim().is_empty() {
-            candidates.push(PathBuf::from(env_path));
-        }
+    if let Some(env_path) = env_path.filter(|p| !p.trim().is_empty()) {
+        candidates.push(PathBuf::from(env_path));
     }
-    if let Some(p) = paths {
-        let rt_dir = p.root().join("runtime");
+    if let Some(home) = home {
+        let rt_dir = home.join("runtime");
         candidates.push(rt_dir.join(lib));
         collect_versioned_ort_libs(&rt_dir, &mut candidates);
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join(lib));
-            collect_versioned_ort_libs(dir, &mut candidates);
-        }
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join(lib));
+        collect_versioned_ort_libs(dir, &mut candidates);
     }
 
     #[cfg(target_os = "windows")]
     {
         candidates.push(PathBuf::from(r"C:\Windows\System32\onnxruntime.dll"));
+        // An empty or relative entry means the current folder, which may hold anybody's files.
+        candidates.extend(
+            search_path
+                .into_iter()
+                .flat_map(std::env::split_paths)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(lib)),
+        );
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = search_path; // The system loader searches its own places there.
     #[cfg(target_os = "macos")]
     {
         candidates.push(PathBuf::from("/opt/homebrew/lib/libonnxruntime.dylib"));
@@ -114,13 +147,24 @@ pub fn detect_runtime_info(
             "/usr/lib/aarch64-linux-gnu/libonnxruntime.so",
         ));
     }
+    candidates
+}
 
-    let dylib_path = candidates.iter().find(|p| p.is_file()).cloned();
-    RuntimeInfo {
-        dylib_path,
-        searched_paths: candidates,
-        preferred_providers: execution_provider_order(ep_pref),
+/// The library to load. Without a known file, Linux and macOS ask the system loader for the bare
+/// name. Windows would also look for that in the current folder, so there it is an error.
+fn library_to_load(found: Option<&Path>) -> Result<PathBuf, String> {
+    match found {
+        Some(path) => Ok(path.to_path_buf()),
+        None if cfg!(target_os = "windows") => Err(missing_runtime_error()),
+        None => Ok(PathBuf::from(onnxruntime_lib_name())),
     }
+}
+
+fn missing_runtime_error() -> String {
+    let lib = onnxruntime_lib_name();
+    format!(
+        "could not locate `{lib}`. Set ORT_DYLIB_PATH or place `{lib}` into `~/.picgrep/runtime/`"
+    )
 }
 
 fn collect_versioned_ort_libs(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -177,54 +221,101 @@ pub fn execution_provider_order(pref: ExecutionProviderPref) -> Vec<ExecutionPro
     }
 }
 
-static ORT_ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
+static ORT_ENV: OnceLock<ort::environment::Environment> = OnceLock::new();
+
+/// A start that failed, and the library file it failed with.
+struct FailedStart {
+    library: PathBuf,
+    modified: Option<SystemTime>,
+    error: String,
+}
+
+static ORT_FAILED_START: Mutex<Option<FailedStart>> = Mutex::new(None);
 
 /// Initializes (once per process) the ONNX Runtime dynamic environment, probing standard library paths.
+///
+/// A failure is not final: a server or TUI that keeps running works as soon as a good library is
+/// in place. Only the very same file is not tried again, because every image of a scan would.
 pub fn get_or_init_ort_env(
     paths: Option<&PicgrepPaths>,
     ep_pref: ExecutionProviderPref,
 ) -> Result<&'static ort::environment::Environment, RunnerError> {
-    let res = ORT_ENV.get_or_init(|| {
-        let info = detect_runtime_info(paths, ep_pref);
-        let mut providers: Vec<ep::ExecutionProviderDispatch> = Vec::new();
-        for p in &info.preferred_providers {
-            match p {
-                #[cfg(feature = "cuda")]
-                ExecutionProvider::Cuda => providers.push(ep::CUDA::default().build()),
-                #[cfg(feature = "coreml")]
-                ExecutionProvider::CoreMl => providers.push(ep::CoreML::default().build()),
-                #[cfg(feature = "directml")]
-                ExecutionProvider::DirectMl => providers.push(ep::DirectML::default().build()),
-                ExecutionProvider::Cpu => providers.push(ep::CPU::default().build()),
-                #[allow(unreachable_patterns)]
-                _ => {}
-            }
-        }
-        if providers.is_empty() {
-            providers.push(ep::CPU::default().build());
-        }
+    if let Some(env) = ORT_ENV.get() {
+        return Ok(env);
+    }
+    // The guarded value is replaced as a whole, so it is valid even after a panic.
+    let mut failed = ORT_FAILED_START
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(env) = ORT_ENV.get() {
+        return Ok(env);
+    }
+    let info = detect_runtime_info(paths, ep_pref);
+    match start_unless_failed_before(&mut failed, info.dylib_path.as_deref(), || {
+        start_ort_env(&info)
+    }) {
+        Ok(env) => Ok(ORT_ENV.get_or_init(|| env)),
+        Err(e) => Err(RunnerError::Onnx(e)),
+    }
+}
 
-        let builder = if let Some(ref dylib) = info.dylib_path {
-            ort::init_from(dylib).map_err(|e| {
-                format!("failed to load ONNX Runtime library `{}`: {e}", dylib.display())
-            })?
-        } else {
-            ort::init_from(onnxruntime_lib_name()).map_err(|e| {
+/// Runs `start`, but repeats the last error while the library file is the one that caused it.
+fn start_unless_failed_before<T>(
+    failed: &mut Option<FailedStart>,
+    library: Option<&Path>,
+    start: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let modified = library.and_then(|p| fs::metadata(p).ok()?.modified().ok());
+    if let Some(last) = failed.as_ref() {
+        if library == Some(&last.library) && modified == last.modified {
+            return Err(last.error.clone());
+        }
+    }
+    let result = start();
+    *failed = match (&result, library) {
+        (Err(error), Some(library)) => Some(FailedStart {
+            library: library.to_path_buf(),
+            modified,
+            error: error.clone(),
+        }),
+        _ => None,
+    };
+    result
+}
+
+fn start_ort_env(info: &RuntimeInfo) -> Result<ort::environment::Environment, String> {
+    let mut providers: Vec<ep::ExecutionProviderDispatch> = Vec::new();
+    for p in &info.preferred_providers {
+        match p {
+            #[cfg(feature = "cuda")]
+            ExecutionProvider::Cuda => providers.push(ep::CUDA::default().build()),
+            #[cfg(feature = "coreml")]
+            ExecutionProvider::CoreMl => providers.push(ep::CoreML::default().build()),
+            #[cfg(feature = "directml")]
+            ExecutionProvider::DirectMl => providers.push(ep::DirectML::default().build()),
+            ExecutionProvider::Cpu => providers.push(ep::CPU::default().build()),
+            #[allow(unreachable_patterns)]
+            _ => {}
+        }
+    }
+    if providers.is_empty() {
+        providers.push(ep::CPU::default().build());
+    }
+
+    let library = library_to_load(info.dylib_path.as_deref())?;
+    ort::init_from(&library)
+        .map_err(|e| match &info.dylib_path {
+            Some(path) => {
                 format!(
-                    "could not locate `{}` ({e}). Set ORT_DYLIB_PATH or place `{}` into `~/.picgrep/runtime/`",
-                    onnxruntime_lib_name(),
-                    onnxruntime_lib_name()
+                    "failed to load ONNX Runtime library `{}`: {e}",
+                    path.display()
                 )
-            })?
-        };
-
-        builder
-            .with_execution_providers(providers)
-            .build()
-            .map_err(|e| e.to_string())
-    });
-
-    res.as_ref().map_err(|e| RunnerError::Onnx(e.clone()))
+            }
+            None => format!("{} ({e})", missing_runtime_error()),
+        })?
+        .with_execution_providers(providers)
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 /// Probes the live ONNX Runtime library version, build info, and available execution providers (`picgrep doctor`).
@@ -439,6 +530,7 @@ impl OnnxYoloRunner {
         let dims: Vec<usize> = shape.iter().map(|&d| d as usize).collect();
         let mut out = Vec::with_capacity(b);
         for (bi, info) in lb_infos.iter().enumerate() {
+            check_yolo_output(&dims, data, bi, classes, info, conf_floor, preprocess)?;
             let dets = decode_yolo_output_with_options(
                 &dims,
                 data,
@@ -628,14 +720,13 @@ impl Runner for OnnxClassifierRunner {
                     } else {
                         resize_rgb(img, tw, th)?
                     };
-                    fill_nchw_preprocess(
+                    fill_nchw_spec(
                         &mut nchw_tmp,
                         0,
                         &rgb,
                         tw as usize,
                         th as usize,
                         &self.manifest.preprocess,
-                        InputScale::Imagenet,
                     );
                     for y in 0..th as usize {
                         for x in 0..tw as usize {
@@ -661,14 +752,13 @@ impl Runner for OnnxClassifierRunner {
                     } else {
                         resize_rgb(img, tw, th)?
                     };
-                    fill_nchw_preprocess(
+                    fill_nchw_spec(
                         &mut tensor,
                         bi,
                         &rgb,
                         tw as usize,
                         th as usize,
                         &self.manifest.preprocess,
-                        InputScale::Imagenet,
                     );
                 }
                 Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?
@@ -680,7 +770,7 @@ impl Runner for OnnxClassifierRunner {
                 .try_extract_tensor::<f32>()
                 .map_err(|e| RunnerError::Onnx(e.to_string()))?;
 
-            let num_classes = (*shape.last().unwrap_or(&0)) as usize;
+            let num_classes = class_count(shape, data.len(), b)?;
             let act_mode = self
                 .manifest
                 .preprocess
@@ -713,6 +803,28 @@ impl Runner for OnnxClassifierRunner {
             }
         }
         Ok(results)
+    }
+}
+
+/// The number of class scores per image in a classifier output of shape `[B, C]`. Exports that keep
+/// the spatial dimensions, such as `[B, C, 1, 1]`, mean the same.
+pub(crate) fn class_count(
+    shape: &[i64],
+    data_len: usize,
+    batch: usize,
+) -> Result<usize, RunnerError> {
+    let mut dims = shape;
+    while let [rest @ .., 1] = dims {
+        if rest.len() < 2 {
+            break;
+        }
+        dims = rest;
+    }
+    match *dims {
+        [b, c] if b == batch as i64 && c > 0 && data_len == batch * c as usize => Ok(c as usize),
+        _ => Err(RunnerError::Onnx(format!(
+            "unexpected classifier output shape {shape:?} for {batch} image(s) (expected [batch, classes])"
+        ))),
     }
 }
 
@@ -865,12 +977,10 @@ impl OnnxOcrRunner {
         dict: &CtcDictionary,
         preprocess: &PreprocessSpec,
         use_rapidocr_rec_defaults: bool,
-        conf_floor: f32,
-        bbox: BoundingBox,
-    ) -> Result<Option<OcrSpan>, RunnerError> {
+    ) -> Result<(String, f32), RunnerError> {
         let (rgb, canvas_w, canvas_h) = if use_rapidocr_rec_defaults {
             // RapidOCR PP-OCRv4: fixed height 48px preserving aspect ratio + right-pad with 0
-            resize_ocr_rec_crop(crop, 48, 320, 1024)?
+            resize_ocr_rec_crop(crop, OCR_REC_HEIGHT, 320, OCR_REC_MAX_WIDTH)?
         } else {
             (resize_rgb(crop, 320, 48)?, 320, 48)
         };
@@ -901,12 +1011,102 @@ impl OnnxOcrRunner {
         if shape.len() == 3 {
             let steps = shape[1] as usize;
             let vocab_size = shape[2] as usize;
-            let (text, conf) = dict.decode_greedy(data, steps, vocab_size);
-            if !text.is_empty() && conf >= conf_floor {
-                return Ok(Some(OcrSpan { text, bbox, conf }));
-            }
+            return Ok(dict.decode_greedy(data, steps, vocab_size));
         }
-        Ok(None)
+        Ok((String::new(), 0.0))
+    }
+
+    /// Reads one detected text line, in pieces if it is too long for the recognizer.
+    fn recognize_line(
+        rec_session: &mut Session,
+        line: &DecodedImage,
+        dict: &CtcDictionary,
+        preprocess: &PreprocessSpec,
+    ) -> Result<(String, f32), RunnerError> {
+        let max_width = (u64::from(line.height) * u64::from(OCR_REC_MAX_WIDTH)
+            / u64::from(OCR_REC_HEIGHT)) as u32;
+        if line.width <= max_width {
+            return Self::recognize_crop(rec_session, line, dict, preprocess, true);
+        }
+        let mut text = String::new();
+        let mut conf_sum = 0.0;
+        let mut chars = 0usize;
+        for piece in split_long_line(line, max_width) {
+            let crop = crop_pixels(line, [piece.start, 0, piece.end, line.height]);
+            let (part, conf) = Self::recognize_crop(rec_session, &crop, dict, preprocess, true)?;
+            if part.is_empty() {
+                continue;
+            }
+            if piece.after_space && !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&part);
+            conf_sum += conf * part.chars().count() as f32;
+            chars += part.chars().count();
+        }
+        Ok((text, conf_sum / chars.max(1) as f32))
+    }
+
+    /// Finds the text lines of an image.
+    fn detect_lines(
+        det_session: &mut Session,
+        img: &DecodedImage,
+        preprocess: &PreprocessSpec,
+    ) -> Result<Vec<BoundingBox>, RunnerError> {
+        let whole_image = || vec![BoundingBox::new(0.0, 0.0, 1.0, 1.0)];
+        let Some(tiles) = long_image_tiles(img.width, img.height, OCR_DET_SIDE) else {
+            let mask = Self::detect_text(det_session, img, preprocess)?;
+            return Ok(mask.map_or_else(whole_image, TextMask::into_boxes));
+        };
+        // The marks of all tiles go into one mask, so a line that crosses a tile edge stays whole
+        // and a line that two tiles see is not found twice.
+        let mut stitched = StitchedMask::new(img.width, img.height);
+        for tile in tiles {
+            let crop = crop_pixels(img, tile);
+            let Some(mask) = Self::detect_text(det_session, &crop, preprocess)? else {
+                return Ok(whole_image());
+            };
+            stitched.add(&mask, tile[0], tile[1]);
+        }
+        Ok(stitched.mask.into_boxes())
+    }
+
+    /// Runs `det.onnx` once (multiple-of-32 resize/pad + ImageNet normalization). `None` if the
+    /// output is not a DBNet map.
+    fn detect_text(
+        det_session: &mut Session,
+        img: &DecodedImage,
+        preprocess: &PreprocessSpec,
+    ) -> Result<Option<TextMask>, RunnerError> {
+        let (rgb, pad_w, pad_h, valid_w, valid_h) = resize_pad_multiple_32(img, OCR_DET_SIDE)?;
+        let mut tensor = Array4::<f32>::zeros((1, 3, pad_h as usize, pad_w as usize));
+        fill_nchw_configured(
+            &mut tensor,
+            0,
+            &rgb,
+            pad_w as usize,
+            pad_h as usize,
+            preprocess.color_order,
+            InputScale::Imagenet,
+        );
+        let input_val = Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
+        let det_out = det_session
+            .run(ort::inputs![input_val])
+            .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+        let (dshape, ddata) = det_out[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| RunnerError::Onnx(e.to_string()))?;
+        if dshape.len() != 4 {
+            return Ok(None);
+        }
+        Ok(Some(TextMask::new(
+            ddata,
+            dshape[3] as usize,
+            dshape[2] as usize,
+            valid_w as usize,
+            valid_h as usize,
+            0.3,
+        )))
     }
 }
 
@@ -968,65 +1168,25 @@ impl Runner for OnnxOcrRunner {
         let mut results = Vec::with_capacity(batch.len());
         for img in batch {
             let mut ocr_spans = Vec::new();
-            if let Some(det_session) = det_guard.as_mut() {
-                // Stage 1: RapidOCR PP-OCRv4 `det.onnx` (multiple-of-32 resize/pad + ImageNet normalization)
-                let (rgb, pad_w, pad_h, valid_w, valid_h) = resize_pad_multiple_32(img, 960)?;
-                let mut tensor = Array4::<f32>::zeros((1, 3, pad_h as usize, pad_w as usize));
-                fill_nchw_configured(
-                    &mut tensor,
-                    0,
-                    &rgb,
-                    pad_w as usize,
-                    pad_h as usize,
-                    self.manifest.preprocess.color_order,
-                    InputScale::Imagenet,
-                );
-                let input_val =
-                    Tensor::from_array(tensor).map_err(|e| RunnerError::Onnx(e.to_string()))?;
-                let det_out = det_session
-                    .run(ort::inputs![input_val])
-                    .map_err(|e| RunnerError::Onnx(e.to_string()))?;
-                let (dshape, ddata) = det_out[0]
-                    .try_extract_tensor::<f32>()
-                    .map_err(|e| RunnerError::Onnx(e.to_string()))?;
-
-                let boxes = if dshape.len() == 4 {
-                    extract_dbnet_boxes_valid(
-                        ddata,
-                        dshape[3] as usize,
-                        dshape[2] as usize,
-                        valid_w as usize,
-                        valid_h as usize,
-                        0.3,
-                    )
-                } else {
-                    vec![BoundingBox::new(0.0, 0.0, 1.0, 1.0)]
-                };
-
-                for bbox in boxes {
-                    let crop = crop_rgb(img, bbox);
-                    if let Some(span) = Self::recognize_crop(
-                        rec_session,
-                        &crop,
-                        dict,
-                        &self.manifest.preprocess,
-                        true,
-                        conf_floor,
-                        bbox,
-                    )? {
-                        ocr_spans.push(span);
-                    }
+            let mut keep = |(text, conf): (String, f32), bbox| {
+                if !text.is_empty() && conf >= conf_floor {
+                    ocr_spans.push(OcrSpan { text, bbox, conf });
                 }
-            } else if let Some(span) = Self::recognize_crop(
-                rec_session,
-                img,
-                dict,
-                &self.manifest.preprocess,
-                false,
-                conf_floor,
-                BoundingBox::new(0.0, 0.0, 1.0, 1.0),
-            )? {
-                ocr_spans.push(span);
+            };
+            let preprocess = &self.manifest.preprocess;
+            if let Some(det_session) = det_guard.as_mut() {
+                for bbox in Self::detect_lines(det_session, img, preprocess)? {
+                    let line = crop_rgb(img, bbox);
+                    keep(
+                        Self::recognize_line(rec_session, &line, dict, preprocess)?,
+                        bbox,
+                    );
+                }
+            } else {
+                keep(
+                    Self::recognize_crop(rec_session, img, dict, preprocess, false)?,
+                    BoundingBox::new(0.0, 0.0, 1.0, 1.0),
+                );
             }
             results.push(InferenceOutput {
                 ocr_spans,
@@ -1035,6 +1195,162 @@ impl Runner for OnnxOcrRunner {
         }
         let per_img_ms = (t_infer.elapsed().as_secs_f32() * 1000.0) / (batch.len() as f32);
         Ok((results, per_img_ms))
+    }
+}
+
+/// Longest side at which the text detector sees an image, or each tile of a very long one.
+const OCR_DET_SIDE: u32 = 960;
+/// Input height of the PP-OCRv4 recognizer.
+const OCR_REC_HEIGHT: u32 = 48;
+/// Widest recognizer input. Longer lines are read in pieces.
+const OCR_REC_MAX_WIDTH: u32 = 4096;
+
+/// A range of pixel columns of a text line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LinePiece {
+    start: u32,
+    end: u32,
+    /// Whether the gap before this piece is as wide as a space.
+    after_space: bool,
+}
+
+/// Cuts a text line into pieces of at most `max_width` columns, each time in the widest gap near
+/// the end of the piece. Squeezing the whole line instead would make it unreadable.
+fn split_long_line(line: &DecodedImage, max_width: u32) -> Vec<LinePiece> {
+    let max_width = max_width.max(2);
+    // Brightness range of a column: small where no letter is.
+    let contrast = |x: u32| {
+        let (mut low, mut high) = (u8::MAX, u8::MIN);
+        for row in line.rgb.chunks_exact(line.width as usize * 3) {
+            let green = row[x as usize * 3 + 1];
+            low = low.min(green);
+            high = high.max(green);
+        }
+        high - low
+    };
+    let mut pieces = Vec::new();
+    let mut piece = LinePiece {
+        start: 0,
+        end: line.width,
+        after_space: false,
+    };
+    while line.width - piece.start > max_width {
+        let last = piece.start + max_width;
+        // Ten line heights hold a word gap in practically every text.
+        let first = last - line.height.saturating_mul(10).clamp(1, max_width / 2);
+        let columns: Vec<u8> = (first..last).map(contrast).collect();
+        let empty = columns.iter().min().map_or(0, |low| low.saturating_add(24));
+        let (mut gap, mut gap_len, mut run) = (0usize, 0usize, 0usize);
+        for (x, &column) in columns.iter().enumerate() {
+            run = if column <= empty { run + 1 } else { 0 };
+            if run > gap_len {
+                (gap, gap_len) = (x + 1 - run, run);
+            }
+        }
+        piece.end = first + (gap + gap_len / 2) as u32;
+        piece.end = piece.end.max(piece.start + 1);
+        pieces.push(piece);
+        piece = LinePiece {
+            start: piece.end,
+            end: line.width,
+            after_space: gap_len as u32 * 6 >= line.height,
+        };
+    }
+    pieces.push(piece);
+    pieces
+}
+
+/// The pixels that the text detector marked, at the scale it worked at.
+struct TextMask {
+    width: usize,
+    height: usize,
+    marked: Vec<bool>,
+}
+
+impl TextMask {
+    /// Takes the unpadded `(valid_w, valid_h)` part of a `[H, W]` probability map.
+    fn new(
+        prob_map: &[f32],
+        w: usize,
+        h: usize,
+        valid_w: usize,
+        valid_h: usize,
+        threshold: f32,
+    ) -> Self {
+        let (width, height) = (valid_w.min(w), valid_h.min(h));
+        if width == 0 || height == 0 || prob_map.len() < w * h {
+            return Self::empty(0, 0);
+        }
+        let marked = prob_map
+            .chunks_exact(w)
+            .take(height)
+            .flat_map(|row| row[..width].iter().map(|&p| p >= threshold))
+            .collect();
+        Self {
+            width,
+            height,
+            marked,
+        }
+    }
+
+    fn empty(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            marked: vec![false; width * height],
+        }
+    }
+}
+
+/// One text mask for a whole image that the detector saw in tiles.
+struct StitchedMask {
+    mask: TextMask,
+    /// Mask pixels per image pixel.
+    scale: f64,
+    /// How far along the long side the tiles so far reach.
+    covered: usize,
+}
+
+impl StitchedMask {
+    fn new(width: u32, height: u32) -> Self {
+        // `long_image_tiles` makes tiles that are this long, and the detector shrinks them to fit.
+        let tile = OCR_DET_SIDE.max(width.min(height));
+        let scale = f64::from(OCR_DET_SIDE) / f64::from(tile);
+        let scaled = |side: u32| (f64::from(side) * scale).round() as usize;
+        Self {
+            mask: TextMask::empty(scaled(width), scaled(height)),
+            scale,
+            covered: 0,
+        }
+    }
+
+    /// Adds the mask of the tile whose top left corner is at the image pixel `(x, y)`. Each tile
+    /// decides up to the middle of its overlap, because it sees text at its edge only in part.
+    fn add(&mut self, tile: &TextMask, x: u32, y: u32) {
+        let scaled = |at: u32| (f64::from(at) * self.scale).round() as usize;
+        let (x, y) = (scaled(x), scaled(y));
+        let vertical = self.mask.height >= self.mask.width;
+        let (start, len) = if vertical {
+            (y, tile.height)
+        } else {
+            (x, tile.width)
+        };
+        let skip = self.covered.saturating_sub(start) / 2;
+        self.covered = start + len;
+        let (skip_x, skip_y) = if vertical { (0, skip) } else { (skip, 0) };
+
+        // Rounding can make a tile one pixel larger than its place.
+        let width = tile.width.min(self.mask.width.saturating_sub(x));
+        let height = tile.height.min(self.mask.height.saturating_sub(y));
+        if skip_x >= width {
+            return;
+        }
+        for row in skip_y..height {
+            let from = row * tile.width;
+            let to = (y + row) * self.mask.width + x;
+            self.mask.marked[to + skip_x..to + width]
+                .copy_from_slice(&tile.marked[from + skip_x..from + width]);
+        }
     }
 }
 
@@ -1058,66 +1374,63 @@ pub fn extract_dbnet_boxes_valid(
     valid_h: usize,
     threshold: f32,
 ) -> Vec<BoundingBox> {
-    if w == 0 || h == 0 || valid_w == 0 || valid_h == 0 || prob_map.len() < w * h {
-        return Vec::new();
-    }
-    let vw = valid_w.min(w);
-    let vh = valid_h.min(h);
-    let mut visited = vec![false; w * h];
-    let mut boxes = Vec::new();
-    let mut queue = VecDeque::new();
+    TextMask::new(prob_map, w, h, valid_w, valid_h, threshold).into_boxes()
+}
 
-    for y in 0..vh {
-        for x in 0..vw {
-            let idx = y * w + x;
-            if visited[idx] || prob_map[idx] < threshold {
-                continue;
-            }
-            visited[idx] = true;
-            queue.push_back((x, y));
-            let (mut min_x, mut max_x, mut min_y, mut max_y) = (x, x, y, y);
-            let mut pixels = 0usize;
+impl TextMask {
+    /// One normalized box around each connected group of marked pixels, grown to the full letters.
+    fn into_boxes(self) -> Vec<BoundingBox> {
+        let (vw, vh, mut marked) = (self.width, self.height, self.marked);
+        let mut boxes = Vec::new();
+        let mut queue = VecDeque::new();
 
-            while let Some((cx, cy)) = queue.pop_front() {
-                pixels += 1;
-                min_x = min_x.min(cx);
-                max_x = max_x.max(cx);
-                min_y = min_y.min(cy);
-                max_y = max_y.max(cy);
+        for y in 0..vh {
+            for x in 0..vw {
+                // Visited pixels lose their mark.
+                if !mem::take(&mut marked[y * vw + x]) {
+                    continue;
+                }
+                queue.push_back((x, y));
+                let (mut min_x, mut max_x, mut min_y, mut max_y) = (x, x, y, y);
+                let mut pixels = 0usize;
 
-                let neighbors = [
-                    (cx.wrapping_sub(1), cy),
-                    (cx + 1, cy),
-                    (cx, cy.wrapping_sub(1)),
-                    (cx, cy + 1),
-                ];
-                for (nx, ny) in neighbors {
-                    if nx < vw && ny < vh {
-                        let nidx = ny * w + nx;
-                        if !visited[nidx] && prob_map[nidx] >= threshold {
-                            visited[nidx] = true;
+                while let Some((cx, cy)) = queue.pop_front() {
+                    pixels += 1;
+                    min_x = min_x.min(cx);
+                    max_x = max_x.max(cx);
+                    min_y = min_y.min(cy);
+                    max_y = max_y.max(cy);
+
+                    let neighbors = [
+                        (cx.wrapping_sub(1), cy),
+                        (cx + 1, cy),
+                        (cx, cy.wrapping_sub(1)),
+                        (cx, cy + 1),
+                    ];
+                    for (nx, ny) in neighbors {
+                        if nx < vw && ny < vh && mem::take(&mut marked[ny * vw + nx]) {
                             queue.push_back((nx, ny));
                         }
                     }
                 }
-            }
 
-            if pixels >= 9 {
-                let bw = (max_x - min_x + 1) as f32;
-                let bh = (max_y - min_y + 1) as f32;
-                // Standard DBNet unclip expansion (unclip_ratio = 1.6): d = area * 1.6 / perimeter
-                let unclip_d = (bw * bh * 1.6) / (2.0 * (bw + bh));
-                let pad_x = unclip_d.max(bh * 0.65).max(3.0);
-                let pad_y = unclip_d.max(bh * 0.50).max(3.0);
-                let x1 = ((min_x as f32) - pad_x) / (vw as f32);
-                let y1 = ((min_y as f32) - pad_y) / (vh as f32);
-                let x2 = ((min_x as f32) + bw + pad_x) / (vw as f32);
-                let y2 = ((min_y as f32) + bh + pad_y) / (vh as f32);
-                boxes.push(BoundingBox::new(x1, y1, x2, y2));
+                if pixels >= 9 {
+                    let bw = (max_x - min_x + 1) as f32;
+                    let bh = (max_y - min_y + 1) as f32;
+                    // Standard DBNet unclip expansion (unclip_ratio = 1.6): d = area * 1.6 / perimeter
+                    let unclip_d = (bw * bh * 1.6) / (2.0 * (bw + bh));
+                    let pad_x = unclip_d.max(bh * 0.65).max(3.0);
+                    let pad_y = unclip_d.max(bh * 0.50).max(3.0);
+                    let x1 = ((min_x as f32) - pad_x) / (vw as f32);
+                    let y1 = ((min_y as f32) - pad_y) / (vh as f32);
+                    let x2 = ((min_x as f32) + bw + pad_x) / (vw as f32);
+                    let y2 = ((min_y as f32) + bh + pad_y) / (vh as f32);
+                    boxes.push(BoundingBox::new(x1, y1, x2, y2));
+                }
             }
         }
+        boxes
     }
-    boxes
 }
 
 /// Tier-1 Zero-Code ONNX CLIP open-vocabulary runner (`onnx-clip`).
@@ -1159,9 +1472,9 @@ impl OnnxClipRunner {
     }
 
     /// Encodes a natural-language prompt into an L2-normalized CLIP text embedding using the real
-    /// `text_model` ONNX graph + BPE tokenizer (cached per prompt), falling back cleanly only when
-    /// no text model/vocab is present (e.g. lightweight synthetic unit tests).
-    fn encode_text_prompt(&self, prompt: &str, dim_hint: usize) -> Result<Vec<f32>, RunnerError> {
+    /// `text_model` ONNX graph + BPE tokenizer (cached per prompt). A missing file is an error,
+    /// because scores against anything else would look like real answers.
+    fn encode_text_prompt(&self, prompt: &str) -> Result<Vec<f32>, RunnerError> {
         {
             let cache = self
                 .text_embed_cache
@@ -1172,11 +1485,14 @@ impl OnnxClipRunner {
             }
         }
 
-        let Some(text_path) = self.weight_paths.get(1) else {
-            return Ok(deterministic_prompt_embedding(prompt, dim_hint));
-        };
+        let text_path = self.weight_paths.get(1).ok_or_else(|| {
+            RunnerError::Onnx(format!(
+                "package `{}` declares no CLIP text model (the second weight), so it cannot score a prompt",
+                self.manifest.id
+            ))
+        })?;
         if !text_path.is_file() {
-            return Ok(deterministic_prompt_embedding(prompt, dim_hint));
+            return Err(RunnerError::MissingWeight(text_path.clone()));
         }
 
         // Load CLIP BPE tokenizer from package directory (`vocab.json` + `merges.txt`)
@@ -1186,18 +1502,23 @@ impl OnnxClipRunner {
                 .lock()
                 .map_err(|_| RunnerError::Onnx("mutex poisoned".into()))?;
             if tok_guard.is_none() {
-                if let Some(paths) = &self.picgrep_paths {
-                    let pkg_dir = paths.package_dir(&self.manifest.id);
-                    let vocab = pkg_dir.join("vocab.json");
-                    let merges = pkg_dir.join("merges.txt");
-                    if vocab.is_file() && merges.is_file() {
-                        *tok_guard = Some(ClipBpeTokenizer::from_files(&vocab, &merges)?);
-                    }
+                let pkg_dir = self
+                    .picgrep_paths
+                    .as_ref()
+                    .map(|paths| paths.package_dir(&self.manifest.id))
+                    .unwrap_or_default();
+                let vocab = pkg_dir.join("vocab.json");
+                let merges = pkg_dir.join("merges.txt");
+                if !vocab.is_file() || !merges.is_file() {
+                    return Err(RunnerError::Onnx(format!(
+                        "package `{}` needs `vocab.json` and `merges.txt` in `{}` to read a prompt; reinstall it",
+                        self.manifest.id,
+                        pkg_dir.display()
+                    )));
                 }
+                *tok_guard = Some(ClipBpeTokenizer::from_files(&vocab, &merges)?);
             }
-            let Some(tok) = tok_guard.as_ref() else {
-                return Ok(deterministic_prompt_embedding(prompt, dim_hint));
-            };
+            let tok = tok_guard.as_ref().unwrap();
             tok.encode(prompt)
         };
 
@@ -1257,16 +1578,10 @@ impl OnnxClipRunner {
         prompts: &[String],
     ) -> Result<Vec<SceneTag>, RunnerError> {
         let mut scene_tags = Vec::new();
-        let has_real_text = self.weight_paths.get(1).is_some_and(|p| p.is_file());
         for prompt in prompts {
-            let prompt_vec = self.encode_text_prompt(prompt, norm_img_emb.len())?;
-            let raw_cos = cosine_similarity(norm_img_emb, &prompt_vec);
+            let prompt_vec = self.encode_text_prompt(prompt)?;
             // Real CLIP cosine similarity lies in ~[0.12, 0.38] for matches; clamp negative to 0.
-            let score = if has_real_text {
-                raw_cos.clamp(0.0, 1.0)
-            } else {
-                (raw_cos + 1.0) * 0.5
-            };
+            let score = cosine_similarity(norm_img_emb, &prompt_vec).clamp(0.0, 1.0);
             if score >= conf_floor {
                 scene_tags.push(SceneTag {
                     tag: prompt.clone(),
@@ -1475,6 +1790,104 @@ pub fn fill_nchw_configured(
     }
 }
 
+/// How a YOLO head lays out its `[B, _, _]` output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum YoloLayout {
+    /// YOLOv8/v11: `[B, 4 + C, N]`.
+    ChannelsFirst,
+    /// Transposed YOLOv8: `[B, N, 4 + C]`.
+    Rows,
+    /// YOLOX/YOLOv5: `[B, N, 5 + C]` where index 4 is objectness.
+    Objectness,
+    /// NMS-free models (YOLOv10/DocLayout-YOLO/YOLO26): `[B, N, 6]` with
+    /// `[x1, y1, x2, y2, score, class_id]` rows.
+    EndToEnd,
+}
+
+/// The layout of one image's `slice` of the output, or `None` if it fits no known head.
+fn yolo_layout(
+    dims: &[usize],
+    slice: &[f32],
+    num_classes: usize,
+    conf_floor: f32,
+    decode_grid: bool,
+) -> Option<YoloLayout> {
+    let (attrs_v8, attrs_v5_yolox) = (4 + num_classes, 5 + num_classes);
+    if dims[1] == attrs_v8 {
+        Some(YoloLayout::ChannelsFirst)
+    } else if dims[2] == 6 && !decode_grid && rows_are_end_to_end(slice, num_classes, conf_floor) {
+        // With one or two classes the row length alone also fits the two heads below.
+        Some(YoloLayout::EndToEnd)
+    } else if dims[2] == attrs_v8 {
+        Some(YoloLayout::Rows)
+    } else if dims[2] == attrs_v5_yolox || (decode_grid && dims[2] > 5) {
+        Some(YoloLayout::Objectness)
+    } else if dims[2] == 6 {
+        Some(YoloLayout::EndToEnd)
+    } else {
+        None
+    }
+}
+
+/// Whether six-value rows hold corners, a score and a class number. Other heads have thousands of
+/// rows and fractional scores in the last column.
+fn rows_are_end_to_end(slice: &[f32], num_classes: usize, conf_floor: f32) -> bool {
+    const MAX_ROWS: usize = 1000;
+    slice.len() <= MAX_ROWS * 6
+        && slice.chunks_exact(6).all(|row| {
+            let (score, class_id) = (row[4], row[5]);
+            (0.0..=1.0).contains(&score)
+                && class_id.fract() == 0.0
+                && (0.0..num_classes as f32).contains(&class_id)
+                && (score < conf_floor || (row[2] > row[0] && row[3] > row[1]))
+        })
+}
+
+/// Refuses an output that [`decode_yolo_output_with_options`] could only turn into nothing, so a
+/// wrong number of classes does not look like an image without objects.
+fn check_yolo_output(
+    dims: &[usize],
+    data: &[f32],
+    batch_idx: usize,
+    classes: &[String],
+    lb: &LetterboxInfo,
+    conf_floor: f32,
+    preprocess: &PreprocessSpec,
+) -> Result<(), RunnerError> {
+    let c = classes.len();
+    let misfit = || {
+        RunnerError::Onnx(format!(
+            "output shape {dims:?} does not fit {c} classes (expected {} or {} attributes, or 6 for end-to-end models); check `classes` in the manifest",
+            4 + c,
+            5 + c
+        ))
+    };
+    if dims.len() != 3 || c == 0 {
+        return Err(misfit());
+    }
+    let size = dims[1] * dims[2];
+    let slice = data
+        .get(batch_idx * size..(batch_idx + 1) * size)
+        .ok_or_else(|| {
+            RunnerError::Onnx(format!(
+                "output shape {dims:?} has no row for image {} of the batch",
+                batch_idx + 1
+            ))
+        })?;
+    let layout =
+        yolo_layout(dims, slice, c, conf_floor, preprocess.decode_grid).ok_or_else(misfit)?;
+    if layout == YoloLayout::Objectness
+        && preprocess.decode_grid
+        && maybe_yolox_grid(dims[1], lb.target_w, lb.target_h).is_none()
+    {
+        return Err(RunnerError::Onnx(format!(
+            "`decode_grid` is set, but {} anchors do not fit a {}x{} input; check `input_size` in the manifest",
+            dims[1], lb.target_w, lb.target_h
+        )));
+    }
+    Ok(())
+}
+
 /// Decodes YOLO output (`decode_grid = false` by default).
 pub fn decode_yolo_output(
     dims: &[usize],
@@ -1515,7 +1928,6 @@ pub fn decode_yolo_output_with_options(
         return Vec::new();
     }
     let attrs_v8 = 4 + classes.len();
-    let attrs_v5_yolox = 5 + classes.len();
     let stride_batch = dims[1] * dims[2];
     let base = batch_idx * stride_batch;
     if base + stride_batch > data.len() {
@@ -1523,8 +1935,9 @@ pub fn decode_yolo_output_with_options(
     }
     let slice = &data[base..base + stride_batch];
     let mut raw = Vec::new();
+    let layout = yolo_layout(dims, slice, classes.len(), conf_floor, decode_grid);
 
-    if dims[1] == attrs_v8 {
+    if layout == Some(YoloLayout::ChannelsFirst) {
         // YOLOv8/v11 layout: [B, 4 + C, N]
         let n = dims[2];
         for i in 0..n {
@@ -1553,7 +1966,7 @@ pub fn decode_yolo_output_with_options(
                 });
             }
         }
-    } else if dims[2] == attrs_v8 {
+    } else if layout == Some(YoloLayout::Rows) {
         // Transposed YOLOv8 layout: [B, N, 4 + C]
         let n = dims[1];
         for i in 0..n {
@@ -1583,7 +1996,7 @@ pub fn decode_yolo_output_with_options(
                 });
             }
         }
-    } else if dims[2] == attrs_v5_yolox || (decode_grid && dims[2] > 5) {
+    } else if layout == Some(YoloLayout::Objectness) {
         // YOLOX / YOLOv5 layout: [B, N, 5 + C] where index 4 is objectness
         let row_len = dims[2];
         let num_model_classes = row_len - 5;
@@ -1633,7 +2046,7 @@ pub fn decode_yolo_output_with_options(
                 }
             }
         }
-    } else if dims[2] == 6 {
+    } else if layout == Some(YoloLayout::EndToEnd) {
         // End-to-end NMS-free YOLO layout (YOLOv10 / DocLayout-YOLO / YOLO26):
         // `[B, N, 6]` where each row is `[x1, y1, x2, y2, score, class_id]`.
         let n = dims[1];
@@ -1739,15 +2152,28 @@ pub fn sigmoid(x: f32) -> f32 {
     }
 }
 
-/// Fills an NCHW tensor using `PreprocessSpec` (custom mean/std if set, otherwise honoring `spec.scale` directly).
+/// [`fill_nchw_spec`] with an argument that never had any effect, for the callers that still pass it.
 pub fn fill_nchw_preprocess(
     tensor: &mut Array4<f32>,
     batch_idx: usize,
     rgb: &[u8],
     w: usize,
     h: usize,
-    spec: &picgrep_core::PreprocessSpec,
-    _default_scale: InputScale,
+    spec: &PreprocessSpec,
+    _unused_scale: InputScale,
+) {
+    fill_nchw_spec(tensor, batch_idx, rgb, w, h, spec);
+}
+
+/// Fills an NCHW tensor as `spec` says: custom mean/std if set, otherwise `spec.scale`, whose default
+/// is plain `0..1`. No runner has a default of its own.
+pub fn fill_nchw_spec(
+    tensor: &mut Array4<f32>,
+    batch_idx: usize,
+    rgb: &[u8],
+    w: usize,
+    h: usize,
+    spec: &PreprocessSpec,
 ) {
     if let (Some(mean), Some(std)) = (spec.mean, spec.std) {
         let bgr = spec.color_order == ColorOrder::Bgr;
@@ -1801,17 +2227,440 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }
 
-fn deterministic_prompt_embedding(prompt: &str, dim: usize) -> Vec<f32> {
-    let mut v = vec![0.0_f32; dim];
-    let mut state: u64 = 0xcbf29ce484222325;
-    for b in prompt.as_bytes() {
-        state ^= u64::from(*b);
-        state = state.wrapping_mul(0x100000001b3);
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use picgrep_core::{CostTier, Role, WeightSource};
+
+    use super::*;
+
+    fn detection(label: &str, x1: f32, conf: f32) -> Detection {
+        Detection {
+            label: label.into(),
+            bbox: BoundingBox::new(x1, 0.0, x1 + 0.3, 0.3),
+            conf,
+            attrs: Vec::new(),
+        }
     }
-    for slot in &mut v {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-        let unit = ((state >> 33) as f32) / (u32::MAX as f32) * 2.0 - 1.0;
-        *slot = unit;
+
+    #[test]
+    fn nms_drops_the_weaker_of_two_overlapping_boxes_with_one_label() {
+        // Shifted by a third of their width, two boxes have an IoU of 0.5.
+        let pair = vec![detection("cat", 0.0, 0.7), detection("cat", 0.1, 0.9)];
+        let kept = greedy_nms(pair.clone(), 0.45);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].conf, 0.9);
+        assert_eq!(greedy_nms(pair, 0.6).len(), 2);
+
+        let labels = vec![detection("cat", 0.0, 0.7), detection("dog", 0.0, 0.9)];
+        assert_eq!(greedy_nms(labels, 0.45).len(), 2);
+        assert!(greedy_nms(Vec::new(), 0.45).is_empty());
     }
-    l2_normalize(&v)
+
+    #[test]
+    fn vectors_are_normalized_without_dividing_by_zero() {
+        let unit = l2_normalize(&[3.0, 4.0]);
+        assert!((unit[0] - 0.6).abs() < 1e-6 && (unit[1] - 0.8).abs() < 1e-6);
+        assert_eq!(l2_normalize(&[0.0, 0.0]), [0.0, 0.0]);
+        assert!((cosine_similarity(&unit, &unit) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cpu_is_always_the_last_execution_provider() {
+        for pref in [
+            ExecutionProviderPref::Auto,
+            ExecutionProviderPref::Cpu,
+            ExecutionProviderPref::Cuda,
+            ExecutionProviderPref::CoreMl,
+            ExecutionProviderPref::DirectMl,
+        ] {
+            let order = execution_provider_order(pref);
+            assert_eq!(order.last(), Some(&ExecutionProvider::Cpu));
+        }
+    }
+
+    #[test]
+    fn the_runtime_version_is_read_from_the_build_info() {
+        let info = "ORT Build Info: git-branch=rel-1.20.1, git-commit-id=5c1b7cc";
+        assert_eq!(extract_ort_version(info, None).as_deref(), Some("1.20.1"));
+        assert_eq!(extract_ort_version("git-branch=main, x", None), None);
+    }
+
+    #[test]
+    fn the_runtime_library_is_searched_in_order_and_never_in_the_current_folder() {
+        let lib = onnxruntime_lib_name();
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, exe_dir) = (tmp.path().join("home"), tmp.path().join("bin"));
+        let on_path = tmp.path().join("on-path");
+        let search_path =
+            std::env::join_paths([Path::new(""), Path::new("relative"), &on_path]).unwrap();
+        let candidates = runtime_candidates(
+            Some("/from/env/lib"),
+            Some(&home),
+            Some(&exe_dir),
+            Some(&search_path),
+        );
+        assert_eq!(
+            candidates[..3],
+            [
+                PathBuf::from("/from/env/lib"),
+                home.join("runtime").join(lib),
+                exe_dir.join(lib)
+            ]
+        );
+        assert!(candidates[1..]
+            .iter()
+            .all(|p| p.is_absolute() || p.has_root()));
+        if cfg!(target_os = "windows") {
+            assert_eq!(candidates.last(), Some(&on_path.join(lib)));
+        }
+        let unset = runtime_candidates(Some(" "), Some(&home), None, None);
+        assert_eq!(unset[0], home.join("runtime").join(lib));
+
+        assert_eq!(library_to_load(Some(&on_path)), Ok(on_path));
+        let bare_name = library_to_load(None);
+        if cfg!(target_os = "windows") {
+            assert!(bare_name.unwrap_err().contains("ORT_DYLIB_PATH"));
+        } else {
+            assert_eq!(bare_name, Ok(PathBuf::from(lib)));
+        }
+    }
+
+    #[test]
+    fn a_failed_runtime_start_is_tried_again_once_the_library_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bad, good) = (tmp.path().join("bad"), tmp.path().join("good"));
+        fs::write(&bad, "garbage").unwrap();
+        fs::write(&good, "library").unwrap();
+        let mut failed = None;
+        let mut starts = 0;
+        let mut start = |library: Option<&Path>, works: bool| {
+            let before = starts;
+            let result = start_unless_failed_before(&mut failed, library, || {
+                starts += 1;
+                works.then_some(()).ok_or_else(|| "bad image".to_string())
+            });
+            (result.is_ok(), starts - before)
+        };
+        assert_eq!(start(Some(&bad), false), (false, 1));
+        assert_eq!(start(Some(&bad), true), (false, 0), "same file, same error");
+        assert_eq!(start(Some(&good), true), (true, 1));
+        // Without a file there is nothing to compare, so each call tries.
+        assert_eq!(start(None, false), (false, 1));
+        assert_eq!(start(None, true), (true, 1));
+
+        assert_eq!(start(Some(&bad), false), (false, 1));
+        let later =
+            fs::metadata(&bad).unwrap().modified().unwrap() + std::time::Duration::from_secs(60);
+        let file = fs::File::options().write(true).open(&bad).unwrap();
+        file.set_modified(later).unwrap();
+        drop(file);
+        assert_eq!(start(Some(&bad), true), (true, 1), "the file was replaced");
+    }
+
+    fn names(count: usize) -> Vec<String> {
+        (0..count).map(|i| format!("class{i}")).collect()
+    }
+
+    /// An image that fills the model input without any scaling.
+    const FULL: LetterboxInfo = LetterboxInfo {
+        target_w: 640,
+        target_h: 640,
+        scale: 1.0,
+        pad_x: 0.0,
+        pad_y: 0.0,
+        orig_w: 640,
+        orig_h: 640,
+    };
+
+    /// The decoded boxes as `(label, confidence, corners in pixels)`.
+    fn decode(dims: [usize; 3], data: &[f32], classes: usize) -> Vec<(String, f32, [i32; 4])> {
+        check(dims, data, classes, false).unwrap();
+        decode_yolo_output(&dims, data, 0, &names(classes), &FULL, 0.3, 0.45)
+            .into_iter()
+            .map(|d| {
+                let b = d.bbox;
+                let corners = [b.x1, b.y1, b.x2, b.y2].map(|v| (v * 640.0).round() as i32);
+                (d.label, d.conf, corners)
+            })
+            .collect()
+    }
+
+    fn check(
+        dims: [usize; 3],
+        data: &[f32],
+        classes: usize,
+        decode_grid: bool,
+    ) -> Result<(), String> {
+        let preprocess = PreprocessSpec {
+            decode_grid,
+            ..Default::default()
+        };
+        check_yolo_output(&dims, data, 0, &names(classes), &FULL, 0.3, &preprocess)
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn end_to_end_rows_are_recognized_for_any_number_of_classes() {
+        let mut data = vec![0.0; 300 * 6];
+        data[..6].copy_from_slice(&[64.0, 64.0, 320.0, 320.0, 0.9, 0.0]);
+        for classes in [1, 2, 3] {
+            let second = if classes == 1 { 0.0 } else { 1.0 };
+            data[6..12].copy_from_slice(&[320.0, 320.0, 576.0, 576.0, 0.8, second]);
+            assert_eq!(
+                decode([1, 300, 6], &data, classes),
+                [
+                    ("class0".to_string(), 0.9, [64, 64, 320, 320]),
+                    (format!("class{second}"), 0.8, [320, 320, 576, 576]),
+                ],
+                "{classes} classes"
+            );
+        }
+    }
+
+    #[test]
+    fn six_values_per_anchor_still_mean_yolov8_or_yolov5_in_real_heads() {
+        let anchors = 8400;
+        let (cx, cy, w, h) = (320.0, 320.0, 64.0, 128.0);
+        let corners = [288, 256, 352, 384];
+
+        let mut rows = vec![0.0; anchors * 6];
+        rows[..6].copy_from_slice(&[cx, cy, w, h, 0.1, 0.9]);
+        assert_eq!(
+            decode([1, anchors, 6], &rows, 2),
+            [("class1".to_string(), 0.9, corners)]
+        );
+
+        let mut columns = vec![0.0; anchors * 6];
+        for (i, value) in [cx, cy, w, h, 0.1, 0.9].into_iter().enumerate() {
+            columns[i * anchors] = value;
+        }
+        assert_eq!(
+            decode([1, 6, anchors], &columns, 2),
+            [("class1".to_string(), 0.9, corners)]
+        );
+
+        rows[..6].copy_from_slice(&[cx, cy, w, h, 0.5, 0.8]);
+        assert_eq!(
+            decode([1, anchors, 6], &rows, 1),
+            [("class0".to_string(), 0.4, corners)]
+        );
+    }
+
+    #[test]
+    fn a_yolo_output_that_fits_no_layout_is_an_error() {
+        let error = check([1, 84, 100], &[0.0; 8400], 3, false).unwrap_err();
+        assert!(error.contains("[1, 84, 100]"), "{error}");
+        assert!(error.contains("3 classes"), "{error}");
+
+        assert!(check([1, 84, 100], &[0.0; 8400], 80, false).is_ok());
+        assert!(check([1, 100, 84], &[0.0; 8400], 80, false).is_ok());
+        assert!(check([1, 100, 85], &[0.0; 8500], 80, false).is_ok());
+        assert!(check([1, 100, 6], &[0.0; 600], 80, false).is_ok());
+        assert!(check([1, 84, 100], &[0.0; 100], 80, false).is_err());
+
+        // The raw YOLOX grid has to match the input size: 640 px give 8400 anchors.
+        assert!(check([1, 8400, 6], &[0.0; 50_400], 1, true).is_ok());
+        let error = check([1, 100, 6], &[0.0; 600], 1, true).unwrap_err();
+        assert!(error.contains("decode_grid"), "{error}");
+    }
+
+    #[test]
+    fn classifier_outputs_may_keep_their_spatial_dimensions() {
+        let count = |shape: &[i64], len, batch| class_count(shape, len, batch).ok();
+        assert_eq!(count(&[1, 3], 3, 1), Some(3));
+        assert_eq!(count(&[1, 3, 1, 1], 3, 1), Some(3));
+        assert_eq!(count(&[2, 3], 6, 2), Some(3));
+        assert_eq!(count(&[1, 1], 1, 1), Some(1));
+        assert_eq!(count(&[1, 1, 1, 1], 1, 1), Some(1));
+        assert_eq!(count(&[2, 3], 5, 2), None);
+        assert_eq!(count(&[1, 3], 3, 2), None);
+        assert_eq!(count(&[1, 3, 7, 7], 147, 1), None);
+        assert_eq!(count(&[3], 3, 1), None);
+        assert_eq!(count(&[], 1, 1), None);
+    }
+
+    #[test]
+    fn a_dbnet_map_gives_one_box_per_block() {
+        let (w, h) = (64usize, 32usize);
+        let mut map = vec![0.0; w * h];
+        assert!(extract_dbnet_boxes(&map, w, h, 0.3).is_empty());
+
+        let blocks = [(4usize, 3usize), (36, 20)];
+        for (left, top) in blocks {
+            for y in top..top + 6 {
+                map[y * w + left..y * w + left + 20].fill(0.9);
+            }
+        }
+        let boxes = extract_dbnet_boxes(&map, w, h, 0.3);
+        assert_eq!(boxes.len(), 2);
+        for (b, (left, top)) in boxes.iter().zip(blocks) {
+            assert!(b.x1 * 64.0 <= left as f32 && b.x2 * 64.0 >= (left + 20) as f32);
+            assert!(b.y1 * 32.0 <= top as f32 && b.y2 * 32.0 >= (top + 6) as f32);
+        }
+        // A map that is too short for its size is ignored.
+        assert!(extract_dbnet_boxes(&map[1..], w, h, 0.3).is_empty());
+    }
+
+    /// Cuts a whole mask into the tiles of a `w`x`h` image and stitches them. Each tile misses the
+    /// marks next to its cut edges, like a detector that sees only half a letter.
+    fn stitch(w: u32, h: u32, whole: &TextMask) -> TextMask {
+        const BLIND: usize = 24;
+        let mut stitched = StitchedMask::new(w, h);
+        assert_eq!(stitched.mask.width, whole.width);
+        assert_eq!(stitched.mask.height, whole.height);
+        let scaled = |v: u32| (f64::from(v) * stitched.scale).round() as usize;
+        let tiles = long_image_tiles(w, h, OCR_DET_SIDE).unwrap();
+        let masks: Vec<_> = tiles
+            .iter()
+            .map(|&[x1, y1, x2, y2]| {
+                let (left, top) = (scaled(x1), scaled(y1));
+                let mut mask = TextMask::empty(scaled(x2 - x1), scaled(y2 - y1));
+                for y in 0..mask.height {
+                    for x in 0..mask.width {
+                        let blind = (y1 > 0 && y < BLIND)
+                            || (y2 < h && y + BLIND >= mask.height)
+                            || (x1 > 0 && x < BLIND)
+                            || (x2 < w && x + BLIND >= mask.width);
+                        let (wx, wy) = (left + x, top + y);
+                        mask.marked[y * mask.width + x] = !blind
+                            && wx < whole.width
+                            && wy < whole.height
+                            && whole.marked[wy * whole.width + wx];
+                    }
+                }
+                mask
+            })
+            .collect();
+        for (mask, tile) in masks.iter().zip(&tiles) {
+            stitched.add(mask, tile[0], tile[1]);
+        }
+        stitched.mask
+    }
+
+    #[test]
+    fn tiles_of_a_long_page_give_the_boxes_of_the_whole_page() {
+        // A 1280x7390 page is seen at 3/4 of its size, with a text line every 30 pixels.
+        let mut page = TextMask::empty(960, 5543);
+        let lines = (10..5520).step_by(30);
+        for top in lines.clone() {
+            for y in top..top + 10 {
+                page.marked[y * 960 + 40..y * 960 + 700].fill(true);
+            }
+        }
+        let boxes = stitch(1280, 7390, &page).into_boxes();
+        assert_eq!(boxes.len(), lines.count());
+        assert_eq!(boxes, page.into_boxes());
+
+        // One line along the whole width of a strip crosses every tile edge.
+        let mut strip = TextMask::empty(6000, 60);
+        for y in 20..36 {
+            strip.marked[y * 6000 + 10..y * 6000 + 5990].fill(true);
+        }
+        let boxes = stitch(6000, 60, &strip).into_boxes();
+        assert_eq!(boxes.len(), 1);
+        assert_eq!(boxes, strip.into_boxes());
+    }
+
+    #[test]
+    fn a_very_long_line_is_cut_between_words() {
+        // Letters of 4 columns with gaps of 2, and a gap of 12 after every tenth letter.
+        const WORD: u32 = 70;
+        let (width, height) = (WORD * 30, 20u32);
+        let is_letter = |x: u32| x % WORD < 58 && x % WORD % 6 < 4;
+        let rgb = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| [if is_letter(x) && y % 2 == 0 { 0u8 } else { 255 }; 3])
+            .collect();
+        let line = DecodedImage {
+            path: PathBuf::new(),
+            width,
+            height,
+            rgb,
+        };
+        let pieces = split_long_line(&line, 500);
+        assert_eq!(pieces[0].start, 0);
+        assert_eq!(pieces.last().unwrap().end, width);
+        assert!(pieces.iter().all(|p| p.end - p.start <= 500));
+        for pair in pieces.windows(2) {
+            assert_eq!(pair[0].end, pair[1].start);
+            assert!(pair[1].start % WORD >= 58, "cut at {}", pair[1].start);
+            assert!(pair[1].after_space);
+        }
+        // Even a line without any gap is cut and ends.
+        let solid = DecodedImage {
+            rgb: vec![0; line.rgb.len()],
+            ..line
+        };
+        let pieces = split_long_line(&solid, 1);
+        assert!(pieces.iter().all(|p| p.end > p.start));
+        assert_eq!(pieces.last().unwrap().end, width);
+    }
+
+    #[test]
+    fn a_long_text_line_keeps_its_proportions() {
+        let line = DecodedImage {
+            path: PathBuf::new(),
+            width: 1900,
+            height: 40,
+            rgb: vec![255; 1900 * 40 * 3],
+        };
+        let (_, width, height) =
+            resize_ocr_rec_crop(&line, OCR_REC_HEIGHT, 320, OCR_REC_MAX_WIDTH).unwrap();
+        assert_eq!((width, height), (2280, 48));
+    }
+
+    fn clip_manifest() -> Manifest {
+        let weight = |name: &str| WeightSource {
+            name: name.into(),
+            url: String::new(),
+            sha256: String::new(),
+            size_bytes: None,
+        };
+        Manifest {
+            id: "clip/test".into(),
+            version: "1.0.0".into(),
+            license: "MIT".into(),
+            commercial_use: Some(true),
+            description: String::new(),
+            role: Role::OpenVocab,
+            cost: CostTier::High,
+            runner: "onnx-clip".into(),
+            default_conf: 0.2,
+            cache_conf_floor: None,
+            est_ms: None,
+            input_size: None,
+            classes: vec![],
+            tags: vec![],
+            aliases: BTreeMap::new(),
+            weights: vec![weight("vision.onnx"), weight("text.onnx")],
+            assets: vec![],
+            plugin: None,
+            preprocess: Default::default(),
+        }
+    }
+
+    #[test]
+    fn clip_does_not_score_a_prompt_without_its_text_model_and_vocabulary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (vision, text) = (tmp.path().join("v.onnx"), tmp.path().join("t.onnx"));
+        let score = |weights: &[&PathBuf]| {
+            let weights = weights.iter().map(|&p| p.clone()).collect();
+            OnnxClipRunner::new(clip_manifest(), weights, ExecutionProviderPref::Cpu)
+                .with_paths(PicgrepPaths::from_root(tmp.path().join("home")))
+                .score_cached_embedding(&[1.0, 0.0], 0.0, &["two cats".into()])
+                .unwrap_err()
+        };
+        assert!(matches!(score(&[&vision, &text]), RunnerError::MissingWeight(p) if p == text));
+        let error = score(&[&vision]).to_string();
+        assert!(error.contains("no CLIP text model"), "{error}");
+
+        fs::write(&text, "").unwrap();
+        let error = score(&[&vision, &text]).to_string();
+        assert!(
+            error.contains("vocab.json") && error.contains("merges.txt"),
+            "{error}"
+        );
+    }
 }

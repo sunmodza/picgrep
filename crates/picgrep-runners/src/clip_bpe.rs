@@ -3,6 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::error::RunnerError;
 
@@ -167,59 +170,14 @@ fn clean_whitespace(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Splits lowercased text using OpenAI CLIP's word rules:
-/// English contractions (`'s|'t|'re|'ve|'m|'ll|'d`), alphabetic runs, single digits, or punctuation runs.
-fn split_clip_words(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let chars: Vec<char> = text.chars().collect();
-    let n = chars.len();
-    let mut i = 0;
-
-    while i < n {
-        if chars[i].is_whitespace() {
-            i += 1;
-            continue;
-        }
-        // Contractions starting with `'`
-        if chars[i] == '\'' && i + 1 < n {
-            let rest: String = chars[i..n.min(i + 3)].iter().collect();
-            if rest.starts_with("'re") || rest.starts_with("'ve") || rest.starts_with("'ll") {
-                out.push(rest[..3].to_string());
-                i += 3;
-                continue;
-            }
-            if rest.starts_with("'s")
-                || rest.starts_with("'t")
-                || rest.starts_with("'m")
-                || rest.starts_with("'d")
-            {
-                out.push(rest[..2].to_string());
-                i += 2;
-                continue;
-            }
-        }
-        if chars[i].is_alphabetic() {
-            let start = i;
-            while i < n && chars[i].is_alphabetic() {
-                i += 1;
-            }
-            out.push(chars[start..i].iter().collect());
-        } else if chars[i].is_numeric() {
-            out.push(chars[i].to_string());
-            i += 1;
-        } else {
-            let start = i;
-            while i < n
-                && !chars[i].is_whitespace()
-                && !chars[i].is_alphabetic()
-                && !chars[i].is_numeric()
-            {
-                i += 1;
-            }
-            out.push(chars[start..i].iter().collect());
-        }
-    }
-    out
+/// Splits lowercased text with OpenAI CLIP's own pattern: English contractions, letter runs, single
+/// digits, or punctuation runs. `\p{L}` leaves out combining vowel signs (Thai, Hindi), which
+/// `char::is_alphabetic` would count as letters.
+fn split_clip_words(text: &str) -> Vec<&str> {
+    static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"'s|'t|'re|'ve|'m|'ll|'d|\p{L}+|\p{N}|[^\s\p{L}\p{N}]+").expect("valid pattern")
+    });
+    PATTERN.find_iter(text).map(|word| word.as_str()).collect()
 }
 
 /// Exact OpenAI GPT-2 / CLIP byte-to-unicode mapping table.
@@ -253,6 +211,38 @@ fn build_byte_encoder() -> [char; 256] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_are_split_like_the_original_pattern_does() {
+        // U+0E31 is a combining vowel, not a letter.
+        assert_eq!(
+            split_clip_words("\u{e15}\u{e31}\u{e27}"),
+            ["\u{e15}", "\u{e31}", "\u{e27}"]
+        );
+        assert_eq!(
+            split_clip_words("the dog's 12 t-shirts, we'll see... don't! caf\u{e9}"),
+            [
+                "the",
+                "dog",
+                "'s",
+                "1",
+                "2",
+                "t",
+                "-",
+                "shirts",
+                ",",
+                "we",
+                "'ll",
+                "see",
+                "...",
+                "don",
+                "'t",
+                "!",
+                "caf\u{e9}"
+            ]
+        );
+        assert!(split_clip_words(" ").is_empty());
+    }
 
     #[test]
     fn clip_bpe_encodes_sot_eot_merges_and_padding() {
