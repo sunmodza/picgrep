@@ -84,7 +84,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            docs/releases
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -95,6 +97,17 @@ jobs:
           set -euo pipefail
           python3 scripts/package_release.py sums artifacts
           cat artifacts/SHA256SUMS.txt
+      - name: Write the release notes
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # docs/releases/<tag>.md is optional: what users must know before they update.
+          if [ -f "docs/releases/${TAG}.md" ]; then
+            cat "docs/releases/${TAG}.md" docs/releases/install.md > "${RUNNER_TEMP}/notes.md"
+          else
+            cp docs/releases/install.md "${RUNNER_TEMP}/notes.md"
+          fi
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
@@ -108,30 +121,7 @@ jobs:
           files: |
             artifacts/picgrep-*
             artifacts/SHA256SUMS.txt
-          body: |
-            ### One-Line Install or Update (Bundled ONNX Runtime v1.20.1 + `@bundle/starter` included)
-
-            **Update existing install:**
-            ```bash
-            picgrep update
-            ```
-
-            **Fresh install — macOS / Linux:**
-            ```bash
-            curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh
-            ```
-
-            **Fresh install — Windows (PowerShell):**
-            ```powershell
-            irm https://sunmodza.github.io/picgrep/install.ps1 | iex
-            ```
-
-            **AI Coding Agents (Claude Code / Gemini CLI / Codex / Pi / 20+ Harnesses):**
-            ```bash
-            npx skills add sunmodza/picgrep
-            ```
-
-            > Every archive bundles **ONNX Runtime v1.20.1** and `THIRD_PARTY_NOTICES.txt`. Linux needs x86_64 and glibc 2.28 or newer. Set `PICGREP_NO_STARTER=1` for binary-only install, or `--no-auto-install` / `PICGREP_OFFLINE=1` in air-gapped CI.
+          body_path: ${{ runner.temp }}/notes.md
 
   # The jobs below move "latest" pointers, so a rebuilt old tag must not run them.
   update-packaging:

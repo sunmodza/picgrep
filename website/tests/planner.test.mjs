@@ -170,7 +170,7 @@ test("packs and install commands follow the CLI order", () => {
     ['text:"Error 500"', ["ocr/rapid"], ["picgrep install ocr/rapid"]],
     ["-blur doc_table text:/Total/", ["doc/layout", "ocr/rapid"], ["picgrep install @bundle/docs", "picgrep install ocr/rapid && picgrep install doc/layout"]],
     ["angry face", ["face/emotion", "face/yolo"], ["picgrep install face/yolo && picgrep install face/emotion"]],
-    ["hands_up", ["pose/yolo"], ["picgrep install pose/yolo"]]
+    ["hands_up", ["pose/movenet"], ["picgrep install pose/movenet"]]
   ];
   for (const [query, missing, commands] of cases) {
     const report = plan(query);

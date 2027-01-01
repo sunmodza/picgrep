@@ -43,6 +43,8 @@ picgrep pack info clip/siglip2       # Runner, classes/tags, weight URLs, SHA-25
 | `core/quality` | `builtin/quality` | 0 MB | MIT | Yes | `blur`, `sharp`, `dark`, `bright`, `overexposed`, `underexposed`, `portrait`, `landscape`, `square`, `lowres`, `hd` |
 | `core/color` | `builtin/color` | 0 MB | MIT | Yes | Whole-image & crop-level colors (`red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `purple`, `pink`, `brown`, `black`, `white`, `gray`) |
 
+Their words work in every home and offline, also when the two packs are not installed. A word that an installed pack knows keeps that meaning: with only `yolo/coco` installed, `orange` is the fruit and `core:orange` the color. `picgrep` installs the two packs itself only into an empty home.
+
 ### Object Detection (YOLO & Transformer DETR)
 
 | Pack ID | Runner | Size | License | Commercial-Safe | Capabilities / Notes |

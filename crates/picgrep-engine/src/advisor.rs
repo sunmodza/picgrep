@@ -571,7 +571,7 @@ pub fn pack_for_term<'m>(term: &str, available: &'m [Manifest]) -> Option<&'m Ma
 }
 
 /// The best pack among those that know `term`: the default detector, else the one that knows most of the words
-/// `together`, else the cheapest.
+/// `together`, else the cheapest. Of two packs with one namespace and role, one that allows commercial use wins.
 fn best_pack<'m>(
     packs: &'m [Manifest],
     term: &str,
@@ -582,6 +582,17 @@ fn best_pack<'m>(
     let candidates: Vec<&Manifest> = packs
         .iter()
         .filter(|m| accepts(m) && m.supports_term(&name))
+        .collect();
+    let has_free_variant = |m: &Manifest| {
+        candidates.iter().any(|other| {
+            other.is_commercial_friendly()
+                && (other.namespace(), other.role) == (m.namespace(), m.role)
+        })
+    };
+    let candidates: Vec<&Manifest> = candidates
+        .iter()
+        .copied()
+        .filter(|m| m.is_commercial_friendly() || !has_free_variant(m))
         .collect();
     narrow_candidates(&candidates).into_iter().min_by_key(|m| {
         let known = together.iter().filter(|word| m.supports_term(word));

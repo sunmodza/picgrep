@@ -1066,7 +1066,7 @@ fn a_guessed_word_is_reported_with_the_pack_that_knows_it() {
     }
     s.run(&["install", "clip/open", "--manifest-only"])
         .expect(0);
-    for (word, pack) in [("hands_up", "pose/yolo"), ("laptop", "yolo/coco")] {
+    for (word, pack) in [("hands_up", "pose/movenet"), ("laptop", "yolo/coco")] {
         // The model itself is missing, so the search cannot finish.
         let run = s.run(&[word, "."]).expect(2);
         let warnings = run.stderr.matches("falling back to `clip/open`").count();

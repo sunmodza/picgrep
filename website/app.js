@@ -902,11 +902,14 @@
   }
 
   // The best pack among those that know `term`: the default detector, else the one that knows most of the words
-  // `together`, else the cheapest.
+  // `together`, else the cheapest. Of two packs with one namespace and role, one that allows commercial use wins.
   function bestPack(packs, term, together, accepts) {
     const name = knownSpelling(packs, term, accepts);
     if (name === null) return null;
-    return minBy(narrowCandidates(packs.filter((p) => accepts(p) && knows(p, name))), (p) => [
+    const candidates = packs.filter((p) => accepts(p) && knows(p, name));
+    const isVariant = (a, b) => a.namespace === b.namespace && a.role === b.role;
+    const allowed = candidates.filter((p) => p.commercial || !candidates.some((c) => c.commercial && isVariant(c, p)));
+    return minBy(narrowCandidates(allowed), (p) => [
       p.id !== YOLO_DEFAULT, -together.filter((word) => knows(p, word)).length, COST_ORDER[p.cost], tenthsOfMs(p), p.id.length, p.id
     ]);
   }

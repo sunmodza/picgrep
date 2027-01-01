@@ -21,7 +21,7 @@
 - **Anchors on groups:** `(cat | dog) @right` applies to every object in the group. An anchored group may not contain whole-image tags: write `cat @top -blur`, not `(cat -blur) @top`.
 - **Counts in relations:** `cat{2} on sofa` needs 2 cats on sofas. `cat on sofa{2}` counts the sofas that have a cat on them (all sofas if no cat is on one). `(cat on sofa){2}` counts the cats.
 - **Separate clauses are independent:** `(person near car) (person near dog)` can be satisfied by two different people.
-- **Colors that are also classes:** write `orange:sofa` or `orange:cat`. Bare `orange` is the fruit or the color, so it gives `E104`.
+- **Colors that are also classes:** write `orange:sofa` or `orange:cat`. Bare `orange` is the fruit or the color, so it gives `E104`. Write `core:orange` for the color or `yolo:orange` for the fruit.
 - **Shared words:** with `plate/anpr` installed, bare `plate` is a license plate; `seg:plate` is the dish from `seg/segformer`.
 - **Default model:** the cheapest installed OCR or open-vocabulary pack is used (`ocr/english` before `ocr/rapid` before `ocr/server`, `clip/open` before `clip/siglip2`). Set `preferred_ocr` or `preferred_open_vocab` in `config.toml` to choose another.
 
