@@ -72,6 +72,12 @@ impl<'a> SourceImage<'a> {
         &self.blake3
     }
 
+    /// The size of the image, once it has been decoded.
+    pub(crate) fn megapixels(&self) -> Option<f64> {
+        let image = self.decoded.as_ref()?;
+        Some(f64::from(image.width) * f64::from(image.height) / 1_000_000.0)
+    }
+
     /// The stamp and hash to record when this file had to be read to identify it.
     pub(crate) fn new_stamp(&self) -> Option<(FileStamp, String)> {
         self.new_stamp.map(|stamp| (stamp, self.blake3.clone()))

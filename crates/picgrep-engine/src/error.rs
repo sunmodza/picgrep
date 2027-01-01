@@ -19,6 +19,11 @@ pub enum EngineError {
     Runner(#[from] RunnerError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("invalid exclude pattern `{pattern}`: {reason}")]
+    InvalidExclude { pattern: String, reason: String },
+    /// An installed package is broken. Only queries that need it fail.
+    #[error("package `{package_id}` cannot be used: {reason}; a newer picgrep may support it, or remove it with `picgrep remove {package_id}`")]
+    UnusablePackage { package_id: String, reason: String },
     #[error("contact sheet error: {0}")]
     ContactSheet(String),
 }

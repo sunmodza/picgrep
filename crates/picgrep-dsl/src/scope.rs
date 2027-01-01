@@ -48,6 +48,9 @@ pub struct ScopeNote {
 pub struct PackageRequirement {
     pub package_id: String,
     pub package_version: String,
+    /// [`Manifest::cache_version`]: cached results and measured timings belong to exactly this model revision.
+    #[serde(default, skip_serializing)]
+    pub cache_version: String,
     pub role: Role,
     pub cost: CostTier,
     /// Estimated latency per image in milliseconds from manifest (overridable by adaptive cache timings).
@@ -68,6 +71,9 @@ pub struct ResolvedTerm {
     pub package_id: String,
     pub role: Role,
     pub conf_threshold: f32,
+    /// The query sets the threshold (`clip:"a dog"~0.3`), so ranking must not lower it.
+    #[serde(default)]
+    pub explicit_confidence: bool,
     pub quantifier: Quantifier,
     pub anchors: Vec<FrameAnchor>,
     /// Attribute requirements (e.g., `red` from `core/color` attached to `cup`).
@@ -271,6 +277,7 @@ impl<'a> ScopeChecker<'a> {
             .or_insert_with(|| PackageRequirement {
                 package_id: manifest.id.clone(),
                 package_version: manifest.version.clone(),
+                cache_version: manifest.cache_version(),
                 role: manifest.role,
                 cost: manifest.cost,
                 est_ms: manifest.default_est_ms(),
@@ -821,6 +828,7 @@ impl<'a> ScopeChecker<'a> {
             package_id: chosen_manifest.id.clone(),
             role: chosen_manifest.role,
             conf_threshold: conf,
+            explicit_confidence: term.confidence.is_some(),
             quantifier: term.quantifier.unwrap_or_default(),
             anchors: term.anchors.clone(),
             attrs: resolved_attrs,

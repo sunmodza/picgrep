@@ -4,23 +4,23 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use picgrep_cache::{CacheError, CacheKey, CacheStore, Payload};
-use picgrep_core::{InferenceOutput, PicgrepPaths};
+use picgrep_cache::{CacheKey, CacheStore, Payload};
+use picgrep_core::{InferenceOutput, PicgrepPaths, PIPELINE_REV};
 use picgrep_runners::{compute_visual_embedding, cosine_similarity, RunnerError};
 use rayon::prelude::*;
 
 use crate::discover::{self, Chunks};
+use crate::rank::rank_records;
+use crate::result_cache::{FileToSearch, NewStamp, ResultCache};
 use crate::source::{PixelPool, SourceImage};
-use crate::{
-    EngineError, FileToSearch, MatchRecord, NewStamp, SearchEngine, SearchInput, SearchOptions,
-};
+use crate::{warn_skipped, EngineError, MatchRecord, SearchEngine, SearchInput, SearchOptions};
 
-/// Raise the version whenever `compute_visual_embedding` changes its result. The key includes the
+/// Raise the `1` whenever `compute_visual_embedding` changes its result. The key includes the
 /// megapixel limit, because a saved fingerprint skips the decoding that would enforce it.
 pub(crate) fn cache_key(blake3_hash: &str, max_megapixels: Option<f64>) -> CacheKey {
     let version = match max_megapixels {
-        Some(limit) if limit > 0.0 => format!("1-max{limit}mp"),
-        _ => "1".to_string(),
+        Some(limit) if limit > 0.0 => format!("r{PIPELINE_REV}-1-max{limit}mp"),
+        _ => format!("r{PIPELINE_REV}-1"),
     };
     CacheKey::new(blake3_hash, "builtin/similarity", version, 0.0)
 }
@@ -29,7 +29,7 @@ impl SearchEngine {
     /// Creates an engine for [`SearchEngine::execute_similarity_only`], which needs no models.
     /// It works without the cache file if that cannot be opened.
     pub fn for_similarity(paths: &PicgrepPaths, no_cache: bool) -> Result<Self, EngineError> {
-        let saved = (!no_cache).then(|| CacheStore::open(&paths.cache_db()).ok());
+        let saved = (!no_cache).then(|| CacheStore::open_or_recreate(&paths.cache_db()).ok());
         let cache = match saved.flatten() {
             Some(cache) => cache,
             None => CacheStore::open_in_memory()?,
@@ -50,21 +50,23 @@ impl SearchEngine {
         input: SearchInput,
         opts: &SearchOptions,
     ) -> Result<(Vec<MatchRecord>, u64, u64), EngineError> {
-        let (rx, walker_handle) = discover::spawn(input, opts);
+        let (rx, walker_handle) = discover::spawn(input, opts)?;
+        let cache = ResultCache::new(&self.cache, opts);
         let pool = PixelPool::default();
         let mut total_scanned = 0u64;
         let corrupt_skipped = AtomicU64::new(0);
         let mut records: Vec<MatchRecord> = Vec::new();
 
-        for batch_paths in Chunks::new(rx, opts) {
+        let chunks = (opts.limit != Some(0)).then(|| Chunks::new(rx, opts));
+        for batch_paths in chunks.into_iter().flatten() {
             total_scanned += batch_paths.len() as u64;
-            let files = self.look_up(batch_paths, opts.no_cache, |hash| {
+            let files = cache.look_up(batch_paths, |hash| {
                 vec![cache_key(hash, opts.max_megapixels)]
-            })?;
+            });
             let scored: Vec<_> = files
                 .into_par_iter()
                 .map(|file| {
-                    let scored = self.score_file(file, &pool, ref_embedding, opts);
+                    let scored = score_file(file, &cache, &pool, ref_embedding, opts);
                     if scored.is_none() {
                         corrupt_skipped.fetch_add(1, Ordering::Relaxed);
                     }
@@ -73,19 +75,12 @@ impl SearchEngine {
                 .collect();
             let (found, stamps): (Vec<_>, Vec<_>) = scored.into_iter().flatten().unzip();
             records.extend(found);
-            // Best effort: without it the next search only has to compute these again.
-            let _ = self
-                .cache
-                .flush(&stamps.into_iter().flatten().collect::<Vec<_>>());
+            cache.flush(&stamps.into_iter().flatten().collect::<Vec<_>>());
         }
 
         let _ = walker_handle.join();
 
-        records.sort_by(|a, b| {
-            let sb = b.similarity_score.unwrap_or(f32::NEG_INFINITY);
-            let sa = a.similarity_score.unwrap_or(f32::NEG_INFINITY);
-            sb.total_cmp(&sa).then_with(|| a.path.cmp(&b.path))
-        });
+        rank_records(&mut records, usize::MAX);
 
         Ok((
             records,
@@ -93,73 +88,54 @@ impl SearchEngine {
             corrupt_skipped.load(Ordering::Relaxed),
         ))
     }
+}
 
-    /// Returns `None`, after a warning, for a file that cannot be read or decoded.
-    fn score_file(
-        &self,
-        file: FileToSearch,
-        pool: &PixelPool,
-        ref_embedding: &[f32],
-        opts: &SearchOptions,
-    ) -> Option<(MatchRecord, Option<NewStamp>)> {
-        let path = file.path.as_path();
-        let (known_hash, fetched) = match file.known {
-            Some(known) => (Some(known.blake3_hash), known.payloads),
-            None => (None, Vec::new()),
-        };
-        let opened = SourceImage::open(pool, path, known_hash, file.stamp, opts.max_megapixels);
-        let mut source = opened
-            .map_err(|err| {
-                eprintln!(
-                    "warning: skipping unreadable file `{}`: {err}",
-                    path.display()
-                );
-            })
-            .ok()?;
-        let fetched = fetched.first().and_then(Option::as_ref);
-        let embedding = self
-            .visual_embedding(&mut source, fetched, opts)
-            .map_err(|err| eprintln!("warning: skipping image `{}`: {err}", path.display()))
-            .ok()?;
-        let record = MatchRecord {
-            path: path.to_path_buf(),
-            blake3: source.blake3().to_string(),
-            similarity_score: Some(cosine_similarity(ref_embedding, &embedding)),
-            matched_boxes: Vec::new(),
-            outputs: BTreeMap::new(),
-        };
-        Some((record, source.new_stamp()))
-    }
+/// Returns `None`, after a warning, for a file that cannot be read or decoded.
+fn score_file(
+    file: FileToSearch,
+    cache: &ResultCache,
+    pool: &PixelPool,
+    ref_embedding: &[f32],
+    opts: &SearchOptions,
+) -> Option<(MatchRecord, Option<NewStamp>)> {
+    let path = file.path.as_path();
+    let (known_hash, fetched) = match file.known {
+        Some(known) => (Some(known.blake3_hash), known.payloads),
+        None => (None, Vec::new()),
+    };
+    let max_megapixels = opts.max_megapixels;
+    let mut source = SourceImage::open(pool, path, known_hash, file.stamp, max_megapixels)
+        .map_err(|err| warn_skipped(&opts.warnings, path, &err))
+        .ok()?;
+    let embedding = visual_embedding(cache, &mut source, &fetched, max_megapixels)
+        .map_err(|err| warn_skipped(&opts.warnings, path, &err))
+        .ok()?;
+    let record = MatchRecord {
+        path: path.to_path_buf(),
+        blake3: source.blake3().to_string(),
+        similarity_score: Some(cosine_similarity(ref_embedding, &embedding)),
+        matched_boxes: Vec::new(),
+        outputs: BTreeMap::new(),
+    };
+    Some((record, source.new_stamp()))
+}
 
-    /// Uses the cached fingerprint of an image if there is one. A cache failure never loses a result.
-    pub(crate) fn visual_embedding(
-        &self,
-        source: &mut SourceImage,
-        fetched: Option<&Payload>,
-        opts: &SearchOptions,
-    ) -> Result<Vec<f32>, RunnerError> {
-        let key = cache_key(source.blake3(), opts.max_megapixels);
-        let cached: Result<Option<InferenceOutput>, CacheError> = match fetched {
-            Some(payload) => self.cache.open_payload(payload).map(Some),
-            None if opts.no_cache => Ok(None),
-            None => self.cache.get(&key),
-        };
-        if let Ok(Some(InferenceOutput {
-            embedding: Some(embedding),
-            ..
-        })) = cached
-        {
-            return Ok(embedding);
-        }
-        let embedding = compute_visual_embedding(source.decoded()?);
-        if opts.no_cache {
-            return Ok(embedding);
-        }
-        let output = InferenceOutput {
-            embedding: Some(embedding),
-            ..Default::default()
-        };
-        let _ = self.cache.put_if_free(key, &output);
-        Ok(output.embedding.unwrap_or_default())
+/// Uses the cached fingerprint of an image if there is one.
+pub(crate) fn visual_embedding(
+    cache: &ResultCache,
+    source: &mut SourceImage,
+    fetched: &[Option<Payload>],
+    max_megapixels: Option<f64>,
+) -> Result<Vec<f32>, RunnerError> {
+    let key = cache_key(source.blake3(), max_megapixels);
+    let cached = cache.get(std::slice::from_ref(&key), fetched);
+    if let Some(embedding) = cached.and_then(|output| output.embedding) {
+        return Ok(embedding);
     }
+    let output = InferenceOutput {
+        embedding: Some(compute_visual_embedding(source.decoded()?)),
+        ..Default::default()
+    };
+    cache.save_if_free(key, &output);
+    Ok(output.embedding.unwrap_or_default())
 }

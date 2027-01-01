@@ -2225,19 +2225,6 @@ pub fn sigmoid(x: f32) -> f32 {
     }
 }
 
-/// [`fill_nchw_spec`] with an argument that never had any effect, for the callers that still pass it.
-pub fn fill_nchw_preprocess(
-    tensor: &mut Array4<f32>,
-    batch_idx: usize,
-    rgb: &[u8],
-    w: usize,
-    h: usize,
-    spec: &PreprocessSpec,
-    _unused_scale: InputScale,
-) {
-    fill_nchw_spec(tensor, batch_idx, rgb, w, h, spec);
-}
-
 /// Fills an NCHW tensor as `spec` says: custom mean/std if set, otherwise `spec.scale`, whose default
 /// is plain `0..1`. No runner has a default of its own.
 pub fn fill_nchw_spec(
