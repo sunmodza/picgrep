@@ -6,7 +6,10 @@ pub mod autocomplete;
 mod test_support;
 
 use std::io::{self, IsTerminal};
+use std::panic;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub use app::{DiagnosticState, InteractiveOptions, TuiApp};
@@ -60,25 +63,69 @@ pub fn run_interactive_with(
         app.run_live_search();
     }
 
-    let _restore = RestoreTerminal;
-    enable_raw_mode().map_err(|e| format!("failed to enable raw mode: {e}"))?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen).map_err(|e| e.to_string())?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(stdout)).map_err(|e| e.to_string())?;
-    event_loop(&mut terminal, &mut app)
+    let screen = AppScreen::new();
+    screen.enter()?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
+    event_loop(&screen, &mut terminal, &mut app)
 }
 
-/// Gives the terminal back in a usable state, also after an error or a panic.
-struct RestoreTerminal;
+/// The alternate screen in raw mode. The terminal is given back in a usable state when this is dropped, also after
+/// an error, and before a panic prints its message, which would vanish with the alternate screen otherwise.
+struct AppScreen {
+    active: Arc<AtomicBool>,
+    /// Puts the panic hook back that was set before.
+    restore_hook: Box<dyn Fn()>,
+}
 
-impl Drop for RestoreTerminal {
+impl AppScreen {
+    fn new() -> Self {
+        let active = Arc::new(AtomicBool::new(false));
+        let previous = Arc::new(panic::take_hook());
+        let (flag, print) = (active.clone(), previous.clone());
+        panic::set_hook(Box::new(move |info| {
+            leave_screen(&flag);
+            print(info);
+        }));
+        Self {
+            active,
+            restore_hook: Box::new(move || {
+                let previous = previous.clone();
+                panic::set_hook(Box::new(move |info| previous(info)));
+            }),
+        }
+    }
+
+    /// Does nothing if the screen is already active.
+    fn enter(&self) -> Result<(), String> {
+        if !self.active.swap(true, Ordering::SeqCst) {
+            enable_raw_mode().map_err(|e| format!("failed to enable raw mode: {e}"))?;
+            execute!(io::stdout(), EnterAlternateScreen).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AppScreen {
     fn drop(&mut self) {
+        leave_screen(&self.active);
+        // A hook cannot be set while panicking. Ours does no harm then, as the screen is no longer active.
+        if !std::thread::panicking() {
+            (self.restore_hook)();
+        }
+    }
+}
+
+/// Acts once: leaving the alternate screen again could move the cursor back over a printed panic message.
+fn leave_screen(active: &AtomicBool) {
+    if active.swap(false, Ordering::SeqCst) {
         let _ = disable_raw_mode();
         let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
     }
 }
 
 fn event_loop(
+    screen: &AppScreen,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut TuiApp,
 ) -> Result<Option<String>, String> {
@@ -93,6 +140,8 @@ fn event_loop(
                     KeyAction::None => {}
                     KeyAction::Search => {
                         app.run_live_search();
+                        // The engine survives a panic in its file walker, but the panic hook has left the screen.
+                        screen.enter()?;
                         // Warnings that the search wrote to stderr are on the screen now.
                         terminal.clear().map_err(|e| e.to_string())?;
                     }
@@ -145,7 +194,6 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
     use std::process::{Command, Stdio};
-    use std::sync::Arc;
 
     use picgrep_cache::CacheStore;
     use picgrep_core::{InferenceOutput, Manifest, PicgrepConfig};
@@ -366,6 +414,30 @@ mod tests {
     }
 
     #[test]
+    fn titles_and_keys_fit_into_80_columns() {
+        let mut app = app("cat");
+        app.matched_paths = vec!["a.jpg".into(); 118];
+        (app.total_scanned, app.skipped, app.elapsed_ms) = (779, 12, 10_790);
+        app.results_query = Some("cat".into());
+        let screen = draw(&app, 80, 24).0;
+        assert!(
+            screen.contains(" 118 of 779 match, 12 skipped (10.8 s)"),
+            "{screen}"
+        );
+        assert!(screen.contains("| Ctrl+U: clear "), "{screen}");
+
+        app.elapsed_ms = 999;
+        app.skipped = 0;
+        let screen = draw(&app, 80, 24).0;
+        assert!(screen.contains(" 118 of 779 match (999 ms) "), "{screen}");
+
+        app.results_query = Some("landscape".into());
+        let screen = draw(&app, 80, 24).0;
+        let title = " Old matches (Enter): \"landscape\" ";
+        assert!(screen.contains(title), "{screen}");
+    }
+
+    #[test]
     fn tiny_terminals_do_not_panic() {
         let mut app = app("cat on sofa");
         app.matched_paths = vec!["a.jpg".into(); 9];
@@ -428,15 +500,12 @@ mod tests {
 
         let home = dir.path().join("home");
         let mut app = app_from(&home, &images, "blur", Default::default());
-        assert!(draw(&app, 120, 24).0.contains(" Matches ─"));
+        assert!(draw(&app, 80, 24).0.contains(" Matches ─"));
         app.run_live_search();
         assert_eq!(app.matched_paths, [images.join("flat.pgm")]);
         assert_eq!((app.total_scanned, app.skipped), (3, 1));
         let screen = draw(&app, 120, 24).0;
-        assert!(
-            screen.contains("Matches: 1 / 3 scanned, 1 skipped"),
-            "{screen}"
-        );
+        assert!(screen.contains(" 1 of 3 match, 1 skipped ("), "{screen}");
 
         // Old results stay, but under the query that found them, also while the new query is invalid.
         type_text(&mut app, "x");
@@ -444,11 +513,11 @@ mod tests {
         assert_eq!(app.matched_paths.len(), 1);
         let screen = draw(&app, 120, 24).0;
         assert!(
-            screen.contains("Matches for \"blur\" (Enter to update)"),
+            screen.contains(" Old matches (Enter): \"blur\" "),
             "{screen}"
         );
         tap(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
-        assert!(draw(&app, 120, 24).0.contains("Matches: 1 / 3"));
+        assert!(draw(&app, 80, 24).0.contains(" 1 of 3 match"));
 
         app.clear_query();
         assert!(app.matched_paths.is_empty() && app.results_query.is_none());
@@ -590,10 +659,79 @@ mod tests {
         assert!(plan().contains("Plan: ocr/two"));
     }
 
+    const CHILD_ROOT: &str = "PICGREP_TUI_TEST_ROOT";
+
+    /// Runs one test of this file in its own process and returns what it wrote to stdout.
+    fn run_child(test: &str, root: &Path) -> String {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD_ROOT, root)
+            // Makes crossterm write escape codes on Windows even without a console.
+            .env("TERM", "xterm")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{stdout}");
+        stdout
+    }
+
+    /// Runs inside the process that the next test starts, because the panic hook is shared by all tests.
+    #[test]
+    fn panic_child() {
+        if std::env::var_os(CHILD_ROOT).is_none() {
+            return;
+        }
+        panic::set_hook(Box::new(|info| {
+            let message = info.payload().downcast_ref::<&str>().unwrap();
+            println!("<{message}>");
+        }));
+        let fail = |message: &'static str| {
+            let result = panic::catch_unwind(|| panic::panic_any(message));
+            assert!(result.is_err());
+        };
+        let active_screen = || {
+            let screen = AppScreen::new();
+            screen.active.store(true, Ordering::SeqCst);
+            screen
+        };
+
+        drop(active_screen());
+        fail("after a normal exit");
+
+        let unwound = panic::catch_unwind(|| {
+            let _screen = active_screen();
+            panic::panic_any("on the screen");
+        });
+        assert!(unwound.is_err());
+        fail("after a panic");
+    }
+
+    #[test]
+    fn a_panic_message_is_printed_after_leaving_the_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let stdout = run_child("tests::panic_child", dir.path());
+        // Each leave code and each printed message is one event.
+        let marked = stdout.replace("\u{1b}[?1049l", "<left>");
+        let events: Vec<&str> = marked
+            .split('<')
+            .skip(1)
+            .filter_map(|part| part.split('>').next())
+            .collect();
+        let expected = [
+            "left",
+            "after a normal exit",
+            "left",
+            "on the screen",
+            "after a panic",
+        ];
+        assert_eq!(events, expected, "{stdout}");
+    }
+
     /// Runs inside the process that the next test starts.
     #[test]
     fn interactive_mode_child() {
-        let Some(root) = std::env::var_os("PICGREP_TUI_TEST_ROOT") else {
+        let Some(root) = std::env::var_os(CHILD_ROOT) else {
             return;
         };
         let paths = PicgrepPaths::from_root(root);
@@ -605,15 +743,7 @@ mod tests {
     fn without_a_terminal_interactive_mode_fails_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("home");
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::interactive_mode_child", "--nocapture"])
-            .env("PICGREP_TUI_TEST_ROOT", &root)
-            .current_dir(dir.path())
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success(), "{stdout}");
+        let stdout = run_child("tests::interactive_mode_child", &root);
         assert!(stdout.contains("refused: interactive mode (`-i`) needs a terminal"));
         assert!(!stdout.contains('\u{1b}'), "{stdout}");
         // It fails before it loads packs or searches.

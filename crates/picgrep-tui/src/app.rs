@@ -284,22 +284,26 @@ impl TuiApp {
         }
     }
 
+    /// Title of the match list, with the important part first: an 80 column terminal shows 38 characters of it.
     fn matches_title(&self) -> String {
         match &self.results_query {
             None => " Matches ".to_string(),
             Some(old) if *old != self.query => {
-                format!(" Matches for \"{old}\" (Enter to update) ")
+                format!(" Old matches (Enter): \"{old}\" ")
             }
             Some(_) => {
                 let skipped = match self.skipped {
                     0 => String::new(),
                     n => format!(", {n} skipped"),
                 };
+                let time = match self.elapsed_ms {
+                    ms @ 0..=999 => format!("{ms} ms"),
+                    ms => format!("{:.1} s", ms as f64 / 1000.0),
+                };
                 format!(
-                    " Matches: {} / {} scanned{skipped} ({} ms) ",
+                    " {} of {} match{skipped} ({time}) ",
                     self.matched_paths.len(),
                     self.total_scanned,
-                    self.elapsed_ms
                 )
             }
         }
@@ -428,9 +432,9 @@ impl TuiApp {
         }
         f.render_widget(List::new(match_items).block(match_block), mid[1]);
 
-        // 4. Footer
+        // 4. Footer. It fits into 80 columns; the keys that scroll are named below a list that needs them.
         let footer = Paragraph::new(
-            " Esc: quit | Enter: search | Tab: accept | Up/Down: select | PgUp/PgDn: scroll | Ctrl+U: clear ",
+            " Esc: quit | Enter: search | Tab: accept | Up/Down: select | Ctrl+U: clear ",
         )
         .style(Style::default().fg(Color::DarkGray));
         f.render_widget(footer, chunks[3]);

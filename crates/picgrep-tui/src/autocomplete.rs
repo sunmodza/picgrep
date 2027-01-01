@@ -68,7 +68,7 @@ pub fn suggest_with(
         if manifests.iter().any(in_namespace) {
             let mut out = Vec::new();
             for (term, packs) in packs_by_term(manifests.iter().filter(|m| in_namespace(m))) {
-                if !term.starts_with(partial_name) {
+                if !matches!(match_rank(term, partial_name), Some(0 | 1)) {
                     continue;
                 }
                 for m in narrow_candidates(&packs) {
@@ -121,12 +121,10 @@ pub fn suggest_with(
     let mut vocab_matches = Vec::new();
     for (term, packs) in packs_by_term(manifests) {
         let is_term = packs.iter().any(|m| m.resolve_alias(term) == term);
-        let wanted = if is_term {
-            term.contains(current)
-        } else {
-            !current.is_empty() && term.starts_with(current)
+        let Some(rank) = match_rank(term, current) else {
+            continue;
         };
-        if !wanted {
+        if !is_term && (current.is_empty() || rank > 1) {
             continue;
         }
         let chosen = packs_to_offer(&packs, manifests, prefs);
@@ -147,7 +145,7 @@ pub fn suggest_with(
                 format!("{term} -> {canonical}")
             };
             vocab_matches.push((
-                !term.starts_with(current),
+                rank,
                 m.cost,
                 Suggestion {
                     insert_text,
@@ -182,24 +180,30 @@ pub fn suggest_with(
     suggestions
 }
 
-/// Applies a selected suggestion by replacing the word around `cursor`, but not its suffix (`{2}`, `~0.7`, `@top`).
-/// Returns `(new_query, new_cursor)`.
+/// Applies a selected suggestion by replacing the word around `cursor`, but not its suffix (`{2}`, `~0.7`, `@top`)
+/// and not a quoted text or regex after it. Returns `(new_query, new_cursor)`.
 pub fn apply_suggestion(query: &str, cursor: usize, suggestion: &Suggestion) -> (String, usize) {
     let (before, after) = query.split_at(cursor.min(query.len()));
     let token_start = Context::new(before).token_start;
     let rest = word_len(after);
-
-    let mut out = String::with_capacity(query.len() + suggestion.insert_text.len() + 1);
-    out.push_str(&before[..token_start]);
-    out.push_str(&suggestion.insert_text);
-    let new_cursor = out.len();
-    if token_start == before.len() && rest > 0 {
+    let literal_follows = after[rest..].starts_with(['"', '/']);
+    let mut insert_text = suggestion.insert_text.as_str();
+    let kept = if token_start == before.len() && (rest > 0 || literal_follows) {
         // The cursor is in front of a word, not in it: keep that word.
-        out.push(' ');
-        out.push_str(after);
+        format!(" {after}")
+    } else if !literal_follows {
+        after[rest..].to_string()
+    } else if let Some(prefix) = insert_text.strip_suffix("\"\"") {
+        // `text:""` takes over the text or regex that is already typed.
+        insert_text = prefix;
+        after[rest..].to_string()
     } else {
-        out.push_str(&after[rest..]);
-    }
+        format!(" {}", &after[rest..])
+    };
+
+    let mut out = format!("{}{insert_text}", &before[..token_start]);
+    let new_cursor = out.len();
+    out.push_str(&kept);
     (out, new_cursor)
 }
 
@@ -218,8 +222,14 @@ impl<'q> Context<'q> {
     fn new(prefix: &'q str) -> Self {
         let mut context = Self::default();
         let mut literals = LiteralTracker::default();
+        let mut in_braces = false;
         for (i, c) in prefix.char_indices() {
             if literals.covers(c) {
+                continue;
+            }
+            // The comma in `cat{1,3}` does not start a new word.
+            in_braces = c == '{' || (in_braces && c != '}');
+            if in_braces {
                 continue;
             }
             if c.is_ascii_whitespace() {
@@ -260,16 +270,24 @@ impl LiteralTracker {
     }
 }
 
-/// Length of the word at the start of `text`, without the suffix that quantifiers, confidences and anchors add.
+/// Length of the word at the start of `text`, without a quoted text or regex and without the suffix that quantifiers,
+/// confidences and anchors add.
 fn word_len(text: &str) -> usize {
-    let mut literals = LiteralTracker::default();
-    text.char_indices()
-        .find(|&(_, c)| {
-            !literals.covers(c)
-                && (c.is_ascii_whitespace()
-                    || matches!(c, '(' | ')' | '|' | ',' | '{' | '~' | '?' | '+' | '*' | '@'))
-        })
-        .map_or(text.len(), |(i, _)| i)
+    let ends_word = |c: char| c.is_ascii_whitespace() || "()|,{~?+*@\"/".contains(c);
+    text.find(ends_word).unwrap_or(text.len())
+}
+
+/// How well `name` completes the typed text, best first: it starts with it (0), starts with it in lower case (1)
+/// or contains it (2). The query compiler tries the lower case too, so `Cat` means `cat` if no pack declares `Cat`.
+fn match_rank(name: &str, typed: &str) -> Option<u8> {
+    let lower = typed.to_ascii_lowercase();
+    if name.starts_with(typed) {
+        Some(0)
+    } else if name.starts_with(&lower) {
+        Some(1)
+    } else {
+        (name.contains(typed) || name.contains(&lower)).then_some(2)
+    }
 }
 
 /// Returns `true` for text that the query language reads as one name.
@@ -418,11 +436,73 @@ mod tests {
             assert_eq!(suggest(query, query.len(), &m), [], "{query:?}");
         }
         // These are not words for the open-vocabulary model.
-        for query in ["cat{2", "cat~0.5", "text:\"a\""] {
+        for query in [
+            "cat{2",
+            "cat{1,",
+            "cat{1, ",
+            "cat{1,3",
+            "cat~0.5",
+            "text:\"a\"",
+        ] {
             assert_eq!(suggest(query, query.len(), &m), [], "{query:?}");
         }
         // A quoted text with spaces is one word, and a relation can follow it.
         assert!(has_relation(&suggest("text:\"a b\" ", 11, &m)));
+    }
+
+    #[test]
+    fn accepting_keeps_a_literal_that_is_already_typed() {
+        let m = test_manifests();
+        for literal in ["\"Error 500\"", "/INV-[0-9]+/", "\"a \\\" b\"{2} cat"] {
+            for (typed, rest) in [("te", "xt:"), ("text", ":"), ("text:", "")] {
+                let query = format!("red {typed}{rest}{literal}");
+                let cursor = 4 + typed.len();
+                let suggestions = suggest(&query, cursor, &m);
+                assert_eq!(inserts(&suggestions), ["text:\"\""], "{query}");
+                let accepted = apply_suggestion(&query, cursor, &suggestions[0]);
+                assert_eq!(accepted, (format!("red text:{literal}"), 9));
+            }
+        }
+        let (query, cursor) = apply("-te:\"a b\"", 3, "-text:\"\"");
+        assert_eq!((query.as_str(), cursor), ("-text:\"a b\"", 6));
+        // Another suggestion does not take the literal over, and a literal after the cursor is a word of its own.
+        assert_eq!(apply("ca\"a b\"", 2, "cat"), ("cat \"a b\"".into(), 3));
+        assert_eq!(apply("\"a b\"", 0, "cat"), ("cat \"a b\"".into(), 3));
+        assert_eq!(
+            apply("text:\"a b\"", 0, "cat"),
+            ("cat text:\"a b\"".into(), 3)
+        );
+    }
+
+    #[test]
+    fn a_range_quantifier_is_part_of_the_word() {
+        let m = test_manifests();
+        assert_eq!(suggest("cat{1,3}", 6, &m), []);
+        for query in ["cat{1,3} ", "cat{2,} ", "cat{1, 3} "] {
+            assert!(has_relation(&suggest(query, query.len(), &m)), "{query:?}");
+        }
+        assert_eq!(inserts(&suggest("cat{1,3},sof", 12, &m)), ["sofa"]);
+    }
+
+    #[test]
+    fn capital_letters_find_the_lower_case_name() {
+        let mut m = test_manifests();
+        for query in ["Cat", "Ca", "CAT"] {
+            let suggestions = suggest(query, query.len(), &m);
+            assert_eq!(inserts(&suggestions), ["cat"], "{query}");
+            assert!(suggestions[0].badge.starts_with("[yolo/coco · "));
+        }
+        assert_eq!(inserts(&suggest("-Cou", 4, &m)), ["-couch"]);
+        assert_eq!(inserts(&suggest("yolo:Ca", 7, &m)), ["yolo:cat"]);
+        let unknown = suggest("Cyberpunk", 9, &m);
+        assert_eq!(inserts(&unknown), ["Cyberpunk"]);
+        assert_eq!(unknown[0].badge, "[open-vocab · slower]");
+
+        // The exact spelling comes first, like in the compiler.
+        m.push(pack("brand/logos", "onnx-yolo", &["Cat"]));
+        m[5].cost = picgrep_core::CostTier::High;
+        assert_eq!(inserts(&suggest("Cat", 3, &m)), ["Cat", "cat"]);
+        assert_eq!(inserts(&suggest("cat", 3, &m)), ["cat"]);
     }
 
     #[test]
