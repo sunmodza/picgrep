@@ -1,0 +1,107 @@
+name: Packaging
+
+# Proves the release archives, the installers and the container image before a merge.
+# Not on main: release.yml runs the same build there before it publishes.
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'scripts/**'
+      - 'website/install.sh'
+      - 'website/install.ps1'
+      - 'Dockerfile'
+      - 'server.json'
+      - 'LICENSE'
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaging-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Archives
+    uses: ./.github/workflows/build.yml
+
+  sums:
+    name: Release files
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums and package managers
+        run: |
+          set -euo pipefail
+          python3 scripts/package_release.py sums artifacts
+          python3 scripts/update_packaging.py 99.0.0 artifacts/SHA256SUMS.txt
+          git diff Formula packaging
+
+  install:
+    name: Install (${{ matrix.os }})
+    needs: build
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            archive: picgrep-x86_64-unknown-linux-gnu.tar.gz
+          - os: macos-15
+            archive: picgrep-aarch64-apple-darwin.tar.gz
+          - os: macos-15-intel
+            archive: picgrep-x86_64-apple-darwin.tar.gz
+          - os: windows-latest
+            archive: picgrep-x86_64-pc-windows-msvc.zip
+    runs-on: ${{ matrix.os }}
+    env:
+      PICGREP_TEST_ARCHIVE: ${{ github.workspace }}/artifacts/${{ matrix.archive }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Install the real archive with install.sh
+        if: runner.os != 'Windows'
+        run: bash scripts/tests/install_sh_test.sh
+      - name: Install the real archive with install.ps1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/tests/install_ps1_test.ps1
+
+  container:
+    name: Container image
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: picgrep-x86_64-unknown-linux-gnu
+          path: artifacts
+      - name: Build the image from the new archive
+        run: |
+          set -euo pipefail
+          (cd artifacts && sha256sum picgrep-* > SHA256SUMS.txt)
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory artifacts &
+          docker build --network host --build-arg RELEASE_URL=http://127.0.0.1:8765 -t picgrep:test .
+      - name: Search a mounted folder with the arguments from server.json
+        run: python3 scripts/smoke_mcp_container.py picgrep:test
