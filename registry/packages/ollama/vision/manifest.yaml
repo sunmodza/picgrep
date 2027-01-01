@@ -2,7 +2,7 @@ id: ollama/vision
 version: 0.1.0
 license: MIT
 commercial_use: true
-description: Tier-2 HTTP bridge for local Ollama vision models (qwen2.5vl / llama3.2-vision) on port 11434.
+description: Protocol template for local Ollama vision models (qwen2.5vl, llama3.2-vision). It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because Ollama itself has no such endpoint. Put the address of the adapter into `endpoint` in a copy of this manifest.
 role: open_vocab
 cost: high
 runner: plugin/http

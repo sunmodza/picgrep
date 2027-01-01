@@ -6,7 +6,7 @@ Adding a **Tier-1 Zero-Code ONNX Pack** or **Tier-2 Plugin** takes less than 2 m
 
 ---
 
-## Manual 3-Step PR Guide
+## Manual PR Guide
 
 ### 1. Compute SHA-256 of your `.onnx` weight
 ```bash
@@ -26,7 +26,10 @@ commercial_use: true
 description: Hard-hat, safety-vest, and forklift detector via zero-code ONNX Runtime.
 role: detector            # detector | classifier | enricher | ocr | open_vocab
 cost: medium              # very_low | low | medium | high
-runner: onnx-yolo         # onnx-yolo | onnx-classifier | onnx-ocr | onnx-clip | plugin/stdio | plugin/http
+# ONNX runners: onnx-yolo | onnx-detr | onnx-classifier | onnx-enricher | onnx-seg | onnx-pose | onnx-score
+#               onnx-embed | onnx-ocr | onnx-clip | onnx-siglip
+# Plugins:      plugin/stdio | plugin/http
+runner: onnx-yolo
 default_conf: 0.40
 cache_conf_floor: 0.15
 est_ms: 14.0
@@ -51,13 +54,28 @@ weights:
     size_bytes: 24000000
 ```
 
-### 3. Validate Locally (or open a PR — CI validates automatically)
+### 3. Embed the pack in the binary
+`picgrep install <id>` only knows packs that are compiled in, so a manifest file alone is not enough:
+
+1. Add the manifest to `EMBEDDED_MANIFESTS` in `crates/picgrep-registry/src/starter.rs` (a new bundle goes into `EMBEDDED_BUNDLES`).
+2. Update the pack or bundle count in the test `starter_pack_contains_five_packages_and_validates` in `crates/picgrep-registry/src/lib.rs`.
+3. Regenerate the website copy with `node scripts/sync_catalog.mjs`. Then you can add example queries under `examples` in `website/data/catalog.js`; later runs keep them.
+
+The pack becomes available to users with the next `picgrep` release. To use it before that, install the file directly: `picgrep install ./registry/packages/<namespace>/<name>/manifest.yaml`.
+
+### 4. Validate locally (CI runs the same checks)
 ```bash
-cargo test -p picgrep-registry all_repo_registry_manifests_and_bundles_validate
+cargo test -p picgrep-registry
+node --test registry/tests/registry.test.mjs
+node scripts/sync_catalog.mjs --check
+node scripts/sync_catalog.mjs --verify-sources   # optional: compares sizes and hashes with the servers
 ```
 
 ## Pack Guidelines
 - **Pointer-only:** Never commit `.onnx` binaries into git — point `url` to Hugging Face, GitHub Releases, or Zenodo with an exact 64-char `sha256`.
 - **Clear license:** Declare an SPDX license (`MIT`, `Apache-2.0`, `BSD-3-Clause`, etc.) and accurate `commercial_use` flag.
-- **Exact class alignment:** Ensure `classes` indices (`0..N-1`) match your model's output tensor order.
-- **Tier-2 plugins:** Must include a `plugin:` block (`transport`, `command`/`endpoint`) so `picgrep trust` protects users before execution.
+- **Check the weight file itself:** A license notice inside the file counts, even when the model card says something else. Ultralytics exports carry AGPL-3.0.
+- **Exact class alignment:** Ensure `classes` indices (`0..N-1`) match your model's output tensor order. Use real names, not placeholders.
+- **Aliases:** An alias must point to a class or tag of the same pack and must not repeat the name of one. A term that starts with a digit cannot be typed in a query, so give it an alias (`one_girl: 1girl`).
+- **Versions:** Raise `version` whenever classes, tags, weights, preprocessing or a plugin command change. Cached results and trust decisions are tied to it.
+- **Tier-2 plugins:** Must include a `plugin:` block (`transport`, `command`/`endpoint`) so `picgrep trust` protects users before execution. Say in the description where the adapter comes from. The command runs in the folder that the user searches, so it must not load code from there: start Python with `-I`, and use `uv tool run --no-config`, because `uv run` takes packages from a `.venv` in that folder or above it.
