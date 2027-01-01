@@ -85,7 +85,7 @@ pub enum FirstArgument {
     Path,
 }
 
-/// `is_known_query` tells whether installed or available packs can answer the text. It is asked only for a word
+/// `is_known_query` tells whether a search for the text would have packs that know it. It is asked only for a word
 /// that is also the name of an existing file or folder.
 pub fn classify_first_argument(
     text: &str,

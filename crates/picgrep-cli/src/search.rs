@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
 
@@ -26,6 +26,9 @@ use crate::Cli;
 /// How many results `--similar` lists without `--top` and `--limit`.
 const DEFAULT_TOP: usize = 10;
 
+/// What a search installs in a new home, even offline.
+const BUILT_IN_PACKS: [&str; 2] = ["core/quality", "core/color"];
+
 fn failed(e: impl std::fmt::Display) -> String {
     format!("picgrep: {e}")
 }
@@ -36,6 +39,15 @@ pub fn run(cli: &Cli, paths: &PicgrepPaths) -> Result<ExitCode, String> {
     if let Some(sheet) = &cli.contact_sheet {
         check_contact_sheet(sheet, &ContactSheetOptions::default()).map_err(failed)?;
         opts.output_path = Some(sheet.clone());
+    }
+    if let (Some(sheet), Some(reference)) = (&cli.contact_sheet, &cli.similar) {
+        // The engine protects only the searched photos, and this one can lie outside of them.
+        if is_same_file(sheet, reference) {
+            return Err(failed(format!(
+                "`{}` is the --similar reference image; choose another output file for --contact-sheet",
+                sheet.display()
+            )));
+        }
     }
     let Some(reference) = &cli.similar else {
         let query = cli.query.as_deref().ok_or(
@@ -55,7 +67,7 @@ pub fn run(cli: &Cli, paths: &PicgrepPaths) -> Result<ExitCode, String> {
     let Some(first) = &cli.query else {
         return run_similar(Vec::new(), cli, opts, paths);
     };
-    let is_known_query = || is_known_query(first, paths);
+    let is_known_query = || is_known_query(first, cli, paths);
     match input::classify_first_argument(first, !cli.paths.is_empty(), is_known_query) {
         FirstArgument::Path => {
             let mut all = vec![PathBuf::from(first)];
@@ -69,6 +81,11 @@ pub fn run(cli: &Cli, paths: &PicgrepPaths) -> Result<ExitCode, String> {
             run_query(first, cli, opts, paths)
         }
     }
+}
+
+/// Whether both paths lead to one existing file, however they are written.
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// `picgrep -i`. The TUI covers stderr, so a missing path has to be reported before it starts.
@@ -344,17 +361,42 @@ fn installed_manifests(pm: &PackageManager, cli: &Cli) -> Result<Vec<Manifest>, 
     Ok(manifests)
 }
 
-/// Whether the installed or available packs give `text` a meaning as a query.
-fn is_known_query(text: &str, paths: &PicgrepPaths) -> bool {
-    let Ok(pm) = PackageManager::new(paths.clone()) else {
-        return false;
-    };
-    let installed = pm.list_installed().unwrap_or_default();
-    let available = pm.available_manifests().unwrap_or_default();
+/// Whether a search for `text` would find packs that know it.
+fn is_known_query(text: &str, cli: &Cli, paths: &PicgrepPaths) -> bool {
+    let installed = PackageManager::new(paths.clone()).and_then(|pm| pm.list_installed());
+    knows_every_word(
+        text,
+        installed.unwrap_or_default(),
+        !auto_install_disabled(cli),
+        cli.commercial_only,
+    )
+}
+
+/// Takes the packs into account that the search itself would install. A word that an open-vocabulary model would
+/// only guess is not known, because such a model accepts any word.
+fn knows_every_word(
+    text: &str,
+    mut packs: Vec<Manifest>,
+    may_install: bool,
+    commercial_only: bool,
+) -> bool {
     let preferences = PackPreferences::default();
-    compile_query_with(text, &installed, &preferences).is_ok()
-        || advise_query_with(text, &installed, &available, &[], &preferences)
-            .is_ok_and(|report| report.vlm_requirements.is_empty())
+    let is_new_home = packs.is_empty();
+    let needed = if may_install {
+        missing_starter_packs(text, &packs, &preferences)
+    } else {
+        Vec::new()
+    };
+    let mut added = load_embedded_manifests();
+    added.retain(|pack| {
+        needed.contains(&pack.id) || (is_new_home && BUILT_IN_PACKS.contains(&pack.id.as_str()))
+    });
+    packs.extend(added);
+    if commercial_only {
+        packs.retain(Manifest::is_commercial_friendly);
+    }
+    compile_query_with(text, &packs, &preferences)
+        .is_ok_and(|resolved| guessed_words(&resolved.notes).next().is_none())
 }
 
 fn auto_install_disabled(cli: &Cli) -> bool {
@@ -507,5 +549,36 @@ mod tests {
         assert_eq!(needed("-blur", &["clip/open"]), ["core/quality"]);
         assert_eq!(needed("unicorn", &with_clip), [""; 0]);
         assert_eq!(needed(r#"clip:"a laptop""#, &with_clip), [""; 0]);
+    }
+
+    #[test]
+    fn a_word_is_known_only_if_the_search_would_have_a_pack_for_it() {
+        let knows = |text: &str, installed: &[&str], may_install| {
+            knows_every_word(text, official(installed), may_install, false)
+        };
+        let core = ["core/quality", "core/color"];
+        let with_clip = ["core/quality", "core/color", "clip/open"];
+        let with_detector = ["core/quality", "core/color", "yolo/coco"];
+        for may_install in [true, false] {
+            assert!(knows("red", &[], may_install));
+            assert!(knows("red", &with_clip, may_install));
+            assert!(knows("cat", &with_detector, may_install));
+            assert!(!knows("exc", &core, may_install));
+            assert!(!knows("exc", &with_clip, may_install));
+            // Only a pack that is not installed on its own knows it.
+            assert!(!knows("sky", &core, may_install));
+            assert!(!knows("sky", &with_clip, may_install));
+            assert!(!knows("cat exc", &core, may_install));
+            // The detector is a starter pack.
+            assert_eq!(knows("cat", &core, may_install), may_install);
+            assert_eq!(knows("cat", &with_clip, may_install), may_install);
+        }
+        assert!(knows("sky", &["seg/segformer"], false));
+        assert!(!knows_every_word(
+            "sky",
+            official(&["seg/segformer"]),
+            false,
+            true
+        ));
     }
 }

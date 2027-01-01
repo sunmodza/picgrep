@@ -491,6 +491,24 @@ fn print_cache_stats(stats: &CacheStats, json: bool) {
     }
 }
 
+/// The address of a model file without user name, password or token.
+fn public_url(url: &str) -> String {
+    if url.starts_with("file://") {
+        // An `@` in a Windows path would be taken for the end of a password.
+        return url.to_string();
+    }
+    redact_url(url)
+}
+
+/// Removes the user name, password or token of `url` from an error message that quotes it.
+fn without_credentials(message: &str, url: &str) -> String {
+    let hidden = url.len() - public_url(url).len();
+    match url.find("://") {
+        Some(at) if hidden > 0 => message.replace(&url[at + 3..][..hidden], ""),
+        _ => message.to_string(),
+    }
+}
+
 /// A row of `search --json`: the fields of the manifest, and where it comes from.
 #[derive(serde::Serialize)]
 struct FoundPackage<'a> {
@@ -961,10 +979,13 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     .into_iter()
                     .find(|m| m.id == id)
                     .or_else(|| all_manifests.into_iter().find(|m| m.id == id));
-                let Some(m) = found else {
+                let Some(mut m) = found else {
                     errln!("picgrep: pack `{id}` not found");
                     return ExitCode::Error;
                 };
+                for file in m.weights.iter_mut().chain(&mut m.assets) {
+                    file.url = public_url(&file.url);
+                }
                 if json {
                     output::print_json(&serde_json::json!({
                         "manifest": m,
@@ -1009,7 +1030,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                             megabytes(file.size_bytes.unwrap_or(0)),
                             file.sha256
                         );
-                        outln!("               {}", one_line(&redact_url(&file.url)));
+                        outln!("               {}", one_line(&file.url));
                     }
                 }
                 ExitCode::Match
@@ -1110,7 +1131,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                         }
                     })
                 };
-                let (rep, validation) = match added {
+                let (mut rep, validation) = match added {
                     Ok(PackAddition::Added { report, check }) => (report, check),
                     Ok(PackAddition::Rejected(refused)) => {
                         if json {
@@ -1137,10 +1158,12 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                         return ExitCode::Error;
                     }
                     Err(e) => {
-                        errln!("picgrep pack add: {e}");
+                        let message = without_credentials(&e.to_string(), &spec.from);
+                        errln!("picgrep pack add: {message}");
                         return ExitCode::Error;
                     }
                 };
+                rep.resolved_url = public_url(&rep.resolved_url);
                 if json {
                     output::print_json(&serde_json::json!({
                         "added": rep,

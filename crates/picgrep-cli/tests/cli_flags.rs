@@ -1,7 +1,8 @@
 //! Flags and subcommands of the real binary, without network access and without model files.
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -271,6 +272,14 @@ fn similar_tells_paths_from_queries() {
         b"b_red.png\nc_blue.png\n",
     );
     assert_eq!(run.expect(0).stdout, "2\n");
+
+    // An open-vocabulary model accepts any word, which does not make a folder name a query.
+    s.run(&["install", "clip/open", "--manifest-only"])
+        .expect(0);
+    assert_eq!(count(&["exc", "sky"]), 2);
+    // Only a pack that is not installed knows `sky`.
+    assert_eq!(count(&["sky", "exc"]), 2);
+    assert_eq!(count(&["red", "sky"]), 1);
 }
 
 #[test]
@@ -296,6 +305,18 @@ fn a_contact_sheet_is_not_searched_and_never_replaces_a_photo() {
     for query in [&["red"][..], &["--similar", "b_red.png"]] {
         s.run(&[query, &[".", "--contact-sheet", "a_red.png"]].concat())
             .expect(2);
+        assert_eq!(fs::read(s.photo("a_red.png")).unwrap(), photo);
+    }
+    // The reference can lie outside of the searched folder.
+    fs::create_dir(s.photo("album")).unwrap();
+    write_photo(&s.photo("album").join("r.png"), [225, 20, 20]);
+    for query in [&["album"][..], &["red", "album"]] {
+        let sheet = ["--contact-sheet", "album/../a_red.png"];
+        let run = s
+            .run(&[&["--similar", "a_red.png"], query, &sheet].concat())
+            .expect(2);
+        assert_eq!(run.stdout, "");
+        assert!(run.stderr.contains("reference image"), "{}", run.stderr);
         assert_eq!(fs::read(s.photo("a_red.png")).unwrap(), photo);
     }
     // Found out before the search, not after it.
@@ -758,6 +779,62 @@ fn a_refused_pack_add_changes_nothing() {
     s.run(&["install", "core/quality"]).expect(0);
     s.run(&["pack", "validate", "core/quality"]).expect(0);
     s.run(&["pack", "validate", "my/other"]).expect(2);
+}
+
+#[test]
+fn credentials_in_a_model_url_are_not_printed() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = BufReader::new(stream.try_clone().unwrap()).lines();
+            let first = request.next().unwrap().unwrap();
+            // The client may not see the answer if its request is still unread.
+            while !request.next().unwrap().unwrap().is_empty() {}
+            let status = if first.contains("/model.onnx") {
+                "200 OK"
+            } else {
+                "403 Forbidden"
+            };
+            let answer =
+                format!("HTTP/1.1 {status}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nonnx");
+            stream.write_all(answer.as_bytes()).unwrap();
+        }
+    });
+    let s = Setup::new();
+    let add = |file: &str, more: &[&str]| -> Run {
+        let url = format!("http://user:s3cret@{address}/{file}");
+        let args = ["pack", "add", "my/new", "--classes", "x", "--from", &url];
+        s.command(&[&args, more].concat())
+            .env_remove("PICGREP_OFFLINE")
+            .output()
+            .unwrap()
+            .into()
+    };
+    let shown = format!("http://{address}/");
+    for run in [
+        add("model.onnx", &["--skip-validate"]).expect(0),
+        add("model.onnx", &["--skip-validate", "--json"]).expect(0),
+        add("refused.onnx", &["--skip-validate"]).expect(2),
+        s.run(&["pack", "info", "my/new"]).expect(0),
+        s.run(&["pack", "info", "my/new", "--json"]).expect(0),
+    ] {
+        let all = run.stdout + &run.stderr;
+        assert!(all.contains(&shown) && !all.contains("s3cret"), "{all}");
+    }
+
+    // An `@` in a folder name is not the end of a password.
+    let model = s.home.path().join("me@home").join("model.onnx");
+    fs::create_dir(model.parent().unwrap()).unwrap();
+    fs::write(&model, b"onnx").unwrap();
+    let model = model.to_str().unwrap();
+    let args = ["pack", "add", "my/local", "--classes", "x", "--from", model];
+    let run = s.run(&[&args[..], &["--skip-validate"]].concat()).expect(0);
+    assert!(run.stdout.contains(model), "{}", run.stdout);
+    let run = s.run(&["pack", "info", "my/local", "--json"]).expect(0);
+    let url = run.json()["manifest"]["weights"][0]["url"].clone();
+    assert_eq!(url, format!("file://{model}"));
 }
 
 #[test]
