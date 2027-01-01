@@ -203,6 +203,12 @@ test("a word is listed under the pack that answers it after the installation", (
   assert.equal(report.readiness, "install");
 });
 
+test("a plan describes the query as the packs to install read it", () => {
+  const report = plan("orange road");
+  const terms = [...report.usedInstalled, ...report.missingPacks].map((p) => [p.id, p.matchedTerms]);
+  assert.deepEqual(plain(terms), [["core/color", ["orange (attr on road)"]], ["seg/segformer", ["road"]]]);
+});
+
 test("the pre-filter keeps every image that the full query could match", () => {
   const cases = {
     "(unicorn | cat) -dark": "-dark",

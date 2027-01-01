@@ -66,8 +66,8 @@
     const str = String(text);
     if (shell === "powershell") {
       // Windows PowerShell 5.1 does not escape embedded quotes for native programs, so each one needs a backslash,
-      // and backslashes directly before it must be doubled.
-      return "'" + str.replace(/(\\*)"/g, '$1$1\\"').replace(/'/g, "''") + "'";
+      // and backslashes directly before it must be doubled. Every PowerShell also takes typographic apostrophes for quotes.
+      return "'" + str.replace(/(\\*)"/g, '$1$1\\"').replace(/['\u2018-\u201B]/g, "$&$&") + "'";
     }
     return "'" + str.replace(/'/g, "'\\''") + "'";
   }
@@ -1154,7 +1154,8 @@
     }
     // A pack to install can take over a word that an installed one answers now: `orange{1}` is a fruit for yolo/coco.
     if (isCovered() && result.used.length > installed.length && !compileQuery(parsed, result.used).problems.length) {
-      result = analyzeQuery(ast, result.used, catalog, [], isInstalled);
+      // `orange road` also means something else when none of these packs knows the fruit.
+      result = analyzeQuery(normalizeQuery(parsed, result.used), result.used, catalog, [], isInstalled);
     }
     const { clauses, warnings, notes } = result;
     let prefilter = null;

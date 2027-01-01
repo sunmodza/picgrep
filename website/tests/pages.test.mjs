@@ -27,15 +27,16 @@ test("PowerShell commands escape embedded quotes for Windows PowerShell 5.1", ()
   assert.equal(app.shellQuote("-blur cat", "powershell"), "'-blur cat'");
   assert.equal(app.shellQuote('text:"Error 500"', "powershell"), "'text:\\\"Error 500\\\"'");
   assert.equal(app.shellQuote("it's", "powershell"), "'it''s'");
+  assert.equal(app.shellQuote("it\u2019s \u2018a\u201A \u201B", "powershell"), "'it\u2019\u2019s \u2018\u2018a\u201A\u201A \u201B\u201B'");
   assert.equal(app.shellQuote('text:"a\\"b"', "powershell"), "'text:\\\"a\\\\\\\"b\\\"'");
   assert.equal(app.shellChain("picgrep install a/b && picgrep install c/d", "powershell"), "picgrep install a/b; picgrep install c/d");
 });
 
 test("Windows PowerShell 5.1 hands the query over unchanged", { skip: process.platform !== "win32" && "Windows only" }, () => {
-  for (const query of ['text:"Error 500" wearing_helmet', "text:/TOTAL\\s+\\$?\\d+/", 'text:"a\\"b"', "text:\"it's\"", "cat{2} on sofa"]) {
-    const command = `& '${process.execPath.replace(/'/g, "''")}' -e 'process.stdout.write(process.argv[1])' -- ${app.shellQuote(query, "powershell")}`;
-    const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "-"], { input: command + "\n", encoding: "utf8" });
-    assert.equal(out.trim(), query);
+  for (const query of ['text:"Error 500" wearing_helmet', "text:/TOTAL\\s+\\$?\\d+/", 'text:"a\\"b"', "text:\"it's\"", 'text:"it\u2019s" clip:"\u2018a\u2019 \u201Ab\u201B"', "cat{2} on sofa"]) {
+    const command = `& '${process.execPath.replace(/'/g, "''")}' -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' -- ${app.shellQuote(query, "powershell")}`;
+    const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")], { encoding: "utf8", stdio: "pipe" });
+    assert.equal(decodeURIComponent(out.trim()), query);
   }
 });
 
@@ -46,6 +47,7 @@ test("a query for PowerShell has no double quotes around a printed text", () => 
     '-text:"a.b"~0.5{2} @top | text: "50%"': "'-text:/a\\.b/~0.5{2} @top | text: /50%/'",
     'text:"INV-1/2"': "'text:/INV\\-1\\/2/'",
     'text:"it\'s"': "'text:/it''s/'",
+    'text:"it\u2019s"': "'text:/it\u2019\u2019s/'",
     'text:"say \\"hi\\""': "'text:/say \\x22hi\\x22/'",
     'clip:"a dog"': "'clip:\\\"a dog\\\"'"
   };
