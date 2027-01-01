@@ -37,7 +37,7 @@ pub const STARTER_PACKAGES: &[&str] = &[
 ];
 
 /// Starts the first line of an installed manifest that did not come from the official registry. A
-/// comment, because released versions refuse unknown fields and rewrite the whole file on install.
+/// comment, because the manifest format must stay the one that released versions know.
 const SOURCE_COMMENT: &str = "# picgrep source: ";
 
 /// Runners without a model file.
