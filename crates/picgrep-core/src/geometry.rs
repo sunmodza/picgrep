@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 const EPS: f32 = 1e-6;
 
+/// A box whose bottom edge is at or below this line is treated as cut off by the bottom of the photo.
+/// Detectors often stop a few pixels short of the real edge, so this is slightly less than `1.0`.
+const CUT_OFF_BOTTOM: f32 = 0.98;
+
 /// Normalized bounding box in `[0.0, 1.0]` image coordinates (`[x1, y1, x2, y2]`).
 /// Origin `(0.0, 0.0)` is at the top-left corner of the image.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -254,9 +258,13 @@ impl BoundingBox {
                     && self.y2 <= other.y2 + EPS;
                 // Real 2D photos of sofas/beds/chairs have backrests extending above the seat cushion,
                 // so a smaller object resting on the cushion lies inside the larger box above its floor edge.
+                // That floor edge is out of view when the photo cuts the furniture off at the bottom (close-ups),
+                // so there is nothing to measure the 5% margin from.
+                let above_floor_edge =
+                    other.y2 >= CUT_OFF_BOTTOM - EPS || self.y2 <= other.y2 - 0.05 * h_b + EPS;
                 let seated_on_furniture = self.area() < other.area() * 0.75
                     && self.containment_ratio(other) >= 0.70
-                    && self.y2 <= other.y2 - 0.05 * h_b + EPS;
+                    && above_floor_edge;
                 top_surface_contact || seated_on_furniture
             }
             SpatialRelation::Above => {
@@ -347,6 +355,29 @@ mod tests {
         assert!(!bird.matches_relation(SpatialRelation::On, &sofa));
         assert!(bird.matches_relation(SpatialRelation::Above, &sofa));
         assert!(sofa.matches_relation(SpatialRelation::Below, &bird));
+    }
+
+    #[test]
+    fn spatial_on_furniture_cut_off_by_the_photo() {
+        // Real boxes from COCO val2017 000000039769: two cats on a sofa that runs past the bottom of the photo.
+        let sofa = BoundingBox::new(0.0, 0.004, 0.994, 0.996);
+        let left_cat = BoundingBox::new(0.007, 0.114, 0.497, 0.981);
+        let right_cat = BoundingBox::new(0.533, 0.053, 0.994, 0.777);
+        assert!(left_cat.matches_relation(SpatialRelation::On, &sofa));
+        assert!(right_cat.matches_relation(SpatialRelation::On, &sofa));
+        assert!(!sofa.matches_relation(SpatialRelation::On, &left_cat));
+
+        // The same cat reaching the floor edge of a sofa that is fully in view is in front of it, not on it.
+        let whole_sofa = BoundingBox::new(0.0, 0.004, 0.994, 0.97);
+        let floor_cat = BoundingBox::new(0.007, 0.114, 0.497, 0.96);
+        assert!(!floor_cat.matches_relation(SpatialRelation::On, &whole_sofa));
+
+        // A cut-off sofa still needs the cat to be mostly inside its box and clearly smaller than it.
+        let beside = BoundingBox::new(0.5, 0.5, 0.9, 0.99);
+        let narrow_sofa = BoundingBox::new(0.0, 0.3, 0.7, 1.0);
+        assert!(!beside.matches_relation(SpatialRelation::On, &narrow_sofa));
+        let huge_cat = BoundingBox::new(0.05, 0.1, 0.95, 1.0);
+        assert!(!huge_cat.matches_relation(SpatialRelation::On, &sofa));
     }
 
     #[test]

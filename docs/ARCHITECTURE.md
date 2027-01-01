@@ -67,6 +67,7 @@ Let box $A$ have center $(cx_A, cy_A)$, width $w_A$, height $h_A$, area $S_A$, a
 |----------|--------------------|
 | `A in B` / `A inside B` | $\text{intersection}(A, B) / \max(S_A, \epsilon) \ge 0.75$ |
 | `A on B` | Horizontal overlap ratio $\frac{\min(x2_A, x2_B) - \max(x1_A, x1_B)}{\max(w_A, \epsilon)} \ge 0.25$ AND $cy_A < cy_B$ AND vertical gap/contact $y2_A \in [y1_B - 0.15 h_B, y2_B]$ |
+| `A on B` (seated; also enough on its own) | $S_A < 0.75 S_B$ AND $\text{intersection}(A, B) / \max(S_A, \epsilon) \ge 0.70$ AND $y2_A \le y2_B - 0.05 h_B$. The last check is skipped when $y2_B \ge 0.98$, because the photo cuts $B$ off and its floor edge is out of view. Something on the floor in front of a cut-off $B$ can therefore match too. |
 | `A above B` | $cy_A < cy_B$ AND horizontal overlap $> 0$ (or $\|cx_A - cx_B\| \le 0.5(w_A + w_B)$) AND $y2_A \le cy_B$ |
 | `A below B` | Symmetric to `above` (`B above A`) |
 | `A left-of B` | $cx_A < cx_B$ AND vertical overlap $> 0$ (or $\|cy_A - cy_B\| \le 0.5(h_A + h_B)$) AND $x2_A \le cx_B + 0.15 w_B$ |

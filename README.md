@@ -89,6 +89,7 @@ picgrep -r --limit 16 --contact-sheet review.jpg '-blur person text:"1042"' ./ra
 - **Counts are per image.** Burst shots are not grouped first, so 5 shots of the same 2 cats are 5 matches for `cat{2}`. `--similar` finds lookalikes but does not merge them.
 - **Detectors make mistakes.** Add `--explain` to see the count and confidence threshold behind each result, or `--contact-sheet review.jpg` to see the boxes drawn on the matches.
 - **Too many false positives?** Raise the threshold: `cat~0.7{2}` counts only cats detected with at least 70% confidence.
+- **Missing a photo?** Lower the threshold of the object that is hard to recognize: `cat{2} on sofa~0.2 -dog`. In close-ups the sofa is often just a patch of fabric, which scores below the default of 0.35.
 
 ---
 
