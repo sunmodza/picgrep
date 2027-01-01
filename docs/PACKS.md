@@ -5,7 +5,7 @@
 Every Tier-1 ONNX weight is pinned by **SHA-256 checksum** and verified when it is downloaded or installed; `picgrep doctor` checks the stored files again. Inspect packs, licenses, and bundle safety anytime from the CLI:
 
 ```bash
-picgrep pack list                    # All 35 packs + 11 bundles with [COMMERCIAL-SAFE] / [NON-COMMERCIAL/RESTRICTED] badges
+picgrep pack list                    # All 35 packs and 11 bundles; restricted ones are marked with a badge or a warning
 picgrep pack info @bundle/vision-pro # Members, total size, and commercial-safety audit
 picgrep pack info clip/siglip2       # Runner, classes/tags, weight URLs, SHA-256, and license
 ```
@@ -123,7 +123,7 @@ The setting also decides which model scores a word that no detector knows, such 
 
 ## Bring Your Own Model & Permanent Compatibility Validation (Zero Python)
 
-`picgrep pack add` automatically runs a **live ONNX Runtime compatibility & synthetic dry-run check** before accepting any model — immediately rejecting unsupported ONNX operators (such as `ConvInteger(10)`), unsupported input dtypes (`float16`), or broken output dimensions instead of failing silently later:
+`picgrep pack add` automatically runs a **live ONNX Runtime compatibility & synthetic dry-run check** before accepting any model (unless you pass `--skip-validate`), and immediately rejects unsupported ONNX operators (such as `ConvInteger(10)`), unsupported input dtypes (`float16`), or broken output dimensions instead of failing silently later:
 
 ```bash
 # Add any ONNX model directly from Hugging Face (auto SHA-256 + config.json id2label + live ONNX validation)
@@ -138,11 +138,11 @@ picgrep pack validate my/helmet
 picgrep pack validate --all --json
 ```
 
-- A model that fails the check is not installed, and nothing is changed.
+- A model that fails the check is not installed, and nothing is changed. `--skip-validate` installs it unchecked and is meant for debugging only.
 - `--role` takes `detector`, `classifier`, `enricher`, or `ocr`. `--input-size` takes 1 to 8192.
 - Class names are stored in lower case with underscores, so `Hard Hat` becomes `hard_hat`.
 - With `PICGREP_OFFLINE=1` only local files can be added.
 
 ### Packs From Another Registry
 
-`picgrep registry add <name> <folder or git URL>` copies a registry once into the picgrep folder. If it offers a different pack under the id of an official one, `picgrep install` stops and asks for `--registry <name>` (`official` is the built-in registry). A pack installed from a file or another registry keeps its own manifest until you install the official one with `picgrep install <id> --registry official`.
+`picgrep registry add <name> <folder or git URL>` copies a registry once into the picgrep folder. Manifests from a Git URL may name only web addresses and files inside that registry, no other local paths. If it offers a different pack under the id of an official one, `picgrep install` stops and asks for `--registry <name>` (`official` is the built-in registry). A pack installed from a file or another registry keeps its own manifest until you install the official one with `picgrep install <id> --registry official`.

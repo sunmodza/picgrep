@@ -208,7 +208,7 @@ Tested on CPU-only **Intel Core Ultra 7 270K Plus**: head-to-head comparison vs 
 | **Open-vocab CLIP / SigLIP 2** | `clip:"wild animals in nature"` · `clip:"แมวสองตัวนอนบนโซฟา"` (other languages need `clip/siglip2`) |
 | **Model & confidence** | `yolo:orange` · `factory:box` · `person~0.75` |
 
-`-` excludes only the next word: write `-(red car)` to exclude red cars. If both `clip/open` (English only) and `clip/siglip2` are installed, `clip:` uses `clip/open`; set `preferred_open_vocab = "clip/siglip2"` in `~/.picgrep/config.toml` to change that (`preferred_ocr` does the same for OCR packs).
+`-` excludes the next word, or the relation that starts with it (`-cat on sofa`). With adjectives use parentheses: `-(red car)` excludes red cars, `-(cat on red sofa)` cats on a red sofa. If both `clip/open` (English only) and `clip/siglip2` are installed, `clip:` uses `clip/open`; set `preferred_open_vocab = "clip/siglip2"` in `~/.picgrep/config.toml` to change that (`preferred_ocr` does the same for OCR packs).
 
 **Everyday CLI flags:** `-r` (recursive) · `-l` (paths only) · `-0` (`xargs -0`) · `-c` (count) · `-v` (invert) · `--json` / `--jsonl` · `--limit N` · `--top N` · `--similar <img.jpg>` · `--contact-sheet out.jpg` · `--explain` (plan, cache hits and per-image reasons while searching; `picgrep plan "<query>"` only plans) · `-p` (terminal image preview) · `-i` (interactive TUI in a terminal: `Tab` completes, `Enter` searches, `PgUp`/`PgDn` scroll, `Esc` quits) · Exit codes: `0` found, `1` none, `2` error.
 
@@ -232,7 +232,7 @@ Tested on CPU-only **Intel Core Ultra 7 270K Plus**: head-to-head comparison vs 
 | **Open-Vocab & VLM Templates** | `clip/open` (CLIP ViT-B/32, MIT), `clip/siglip2` (Multilingual SigLIP 2: Thai/EN/ZH/JA/KO, Apache-2.0); `grounding/dino`, `ollama/vision`, `vllm/*` are protocol templates that need your own adapter |
 | **11 One-Command Bundles** | Commercial-safe (MIT/Apache-2.0): `@bundle/starter`, `@bundle/lite`, `@bundle/qa`, `@bundle/ecommerce`, `@bundle/multilingual` · With AGPL/Non-Commercial packs: `@bundle/docs`, `@bundle/cctv`, `@bundle/moderation`, `@bundle/portraits`, `@bundle/pro`, `@bundle/vision-pro` |
 
-> **License & Commercial Safety:** `picgrep pack list` and `picgrep pack info <id>` display explicit `[COMMERCIAL-SAFE]` / `[NON-COMMERCIAL/RESTRICTED]` badges for every pack and bundle. Pass `--commercial-only` to enforce MIT/Apache-2.0 models only. See **[docs/PACKS.md](docs/PACKS.md)** for full details (including `face/arcface` alignment notes).
+> **License & Commercial Safety:** `picgrep pack list` and `picgrep pack info <id>` show the license safety of every pack and bundle: `[COMMERCIAL-SAFE]` or `[NON-COMMERCIAL/RESTRICTED]` for packs, and a warning that names the restricted packs for bundles. Pass `--commercial-only` to enforce MIT/Apache-2.0 models only. See **[docs/PACKS.md](docs/PACKS.md)** for full details (including `face/arcface` alignment notes).
 
 **Bring your own model (Hugging Face or local `.onnx` — auto-validated, zero Python):**
 ```bash

@@ -5,7 +5,7 @@
 | Feature | Syntax & Examples | Notes |
 |---------|-------------------|-------|
 | **Quantifiers** | `cat?` (0-1), `cat+` (1+), `cat*` (0+), `cat{2}`, `cat{1,3}`, `cat{2,}` | Instance count over detected/OCR boxes. Not for whole-image tags. |
-| **Logic & Negation** | `a \| b` (OR), `a b` / `a, b` (AND), `-dog` (exclude `dog`), `-(a \| b)` | `-` binds to the next term only, see the matching rules. |
+| **Logic & Negation** | `a \| b` (OR), `a b` / `a, b` (AND), `-dog` (exclude `dog`), `-(a \| b)` | `-` covers the next term or relation, see the matching rules. |
 | **Spatial Relations** | `on`, `in`, `inside`, `near`, `left-of`, `right-of`, `above`, `below` | Only on detector/OCR boxes (NOT whole-image tags). The right side must be a single object: write `(person near car \| person near truck)`, not `person near (car \| truck)`. |
 | **Frame Anchors** | `@top`, `@bottom`, `@left`, `@right`, `@center`, `@top-left`, `@top-right`, `@bottom-left`, `@bottom-right` | Relative to the whole image. In `A rel B @anchor` the anchor binds to `B`; in `(A rel B) @anchor` it binds to `A`. |
 | **Attributes & Zero-ML Tags** | `red mug`, `red:mug`, `smiling:person`, `smiling yolo:person`, `-blur`, `-dark`, `overexposed`, `landscape`, `portrait`, `hd` | Quality & color work 100% offline; `face/emotion` checks object crops |
@@ -17,7 +17,7 @@
 ## Matching Rules
 
 - **Words next to each other:** adjectives join the object that follows, on both sides of a relation: `gray pink cat` is one cat that is gray and pink, `cat on red sofa` is a cat on a red sofa. A comma keeps clauses apart: `gray, pink, cat` tests the whole image for gray and for pink.
-- **Negation:** `-` applies to one term. `-red person` means "not a red image, and a person". To exclude red people write `-(red person)` or `-red:person`, and with a namespace `-(smiling yolo:person)`.
+- **Negation:** `-` applies to the next term, or to the whole relation that starts there: `-cat on sofa` means `-(cat on sofa)`. It does not reach past an adjective: `-red person` means "not a red image, and a person". To exclude red people write `-(red person)` or `-red:person`, and with a namespace `-(smiling yolo:person)`. A negated relation with an adjective on its right side needs parentheses too: `-(cat on red sofa)`, because `-cat on red sofa` gives `E101`.
 - **Anchors on groups:** `(cat | dog) @right` applies to every object in the group. An anchored group may not contain whole-image tags: write `cat @top -blur`, not `(cat -blur) @top`.
 - **Counts in relations:** `cat{2} on sofa` needs 2 cats on sofas. `cat on sofa{2}` counts the sofas that have a cat on them (all sofas if no cat is on one). `(cat on sofa){2}` counts the cats.
 - **Separate clauses are independent:** `(person near car) (person near dog)` can be satisfied by two different people.
@@ -32,7 +32,7 @@
 | `E001`, `E002`, `E004`, `E006`, `E007` | Syntax: unclosed quote or bracket, more than 32 nested parentheses, unknown `@anchor`, bad `~confidence` or `{count}` | Read the caret and the `= help:` line |
 | `E003` | Invalid spatial operand (e.g. `a near (b \| c)`) | Expand to `(a near b \| a near c)` |
 | `E005` | Missing quotes or `/regex/` after `text:` (often the shell stripped the quotes) | Rewrite using slash regex: `text:/Error 500/` |
-| `E101` | Whole-image tag used in a spatial relation (e.g. `blur on sofa`) | Use AND: `blur sofa` (write `-blur sofa` only to exclude blurry photos) |
+| `E101` | Whole-image tag used in a spatial relation (e.g. `blur on sofa`) | Use AND: `blur sofa` (write `-blur sofa` only to exclude blurry photos). For `-cat on red sofa` write `-(cat on red sofa)` |
 | `E102` | `text:` used with no OCR pack installed | Run `picgrep setup` or `picgrep install ocr/rapid` (or `ocr/english`) |
 | `E103` | Unknown namespace or attribute (e.g. `factory:box`), or a quoted prompt after a prefix that is not open-vocabulary (e.g. `yolo:"cat"`) | Run `picgrep vocab`, install the pack, or use `clip:"..."` |
 | `E104` | Name known to several installed packs | Use the prefix from the error hint, e.g. `yolo:bottle`; with an attribute `smiling yolo:person` |

@@ -55,19 +55,19 @@ The picture is simplified. The exact dependencies between the crates:
     - `onnx-pose`: 17-keypoint human pose and tags derived from it (`hands_up`, `standing`).
     - `onnx-score`: Depth and image-quality scores turned into tags.
     - `onnx-embed`: Image embeddings, cached and returned by `--json`.
-    - `onnx-ocr`: Text detection + CTC/recognition pipeline returning `OcrSpan`. Images longer than 1.8:1 are searched for text in 960 px tiles, unless a look at the whole image already finds large, readable text.
+    - `onnx-ocr`: Text detection + CTC/recognition pipeline returning `OcrSpan`. Images longer than 1.8:1 and than 1200 px are searched for text in overlapping tiles, which are as long as the short side of the image but at least 960 px. Up to 2.5:1 and 3200 px, picgrep first looks at the whole image and makes no tiles if that finds large, readable text.
     - `onnx-clip`: Image & text encoder cosine similarity for open-vocabulary matching.
     - `onnx-siglip`: The same for SigLIP 2 with its multilingual tokenizer.
   - **Tier 2 Isolated Plugin Runner**:
     - JSON-RPC 2.0 over stdio / Unix socket / local HTTP.
     - Explicit trust confirmation recorded in `config.toml` (`[trusted_plugins]`) before first execution. The approval covers the version and a hash of transport, command and endpoint, so a changed command asks again.
 - **`picgrep-engine`**:
-  - **Cost-Based Query Planner**: Converts resolved AST into a staged execution plan ordered by `CostTier` (`VeryLow` -> `Low` -> `Medium` -> `High`).
+  - **Cost-Based Query Planner**: Converts resolved AST into a staged execution plan ordered by `CostTier` (`VeryLow` -> `Low` -> `Medium` -> `High`). A search that needs an installed pack which this picgrep cannot use is refused, and `picgrep plan` and the error name the pack; other queries still run.
   - **Short-Circuiting Evaluator**: Evaluates partial known packages after each stage using three-valued logic (`True`, `False`, `Unknown`). If the AST resolves to `False` (or `True` when no further boxes are needed for `--json`/`--contact-sheet`), skips remaining expensive models for that image!
   - **Bounded Parallel Pipeline**:
     1. Discovery (`ignore::WalkBuilder` or `stdin` lines) feeds one bounded channel (`cap = 512`). If the walk fails part way, the search is an error, not a partial result.
     2. Paths are taken in chunks of 64. The hashes (`blake3`) and cached results of a chunk are looked up together.
-    3. The images of a chunk run in parallel (rayon). Each image is decoded only when a model needs it (`zune-jpeg` / `image`) and goes through the plan from cheap to expensive. Models get one image per call; combining several images into one ONNX batch is not implemented.
+    3. The images of a chunk run in parallel (rayon). Each image is decoded only when a model needs it (`zune-jpeg` / `image`; transparent pixels become white, or black if the content is nearly white) and goes through the plan from cheap to expensive. Models get one image per call; combining several images into one ONNX batch is not implemented.
     4. Matches are written in path order after each chunk, so memory stays constant for large folders.
   - **Contact Sheet Generator**: Renders matched images into a configurable grid (`--contact-sheet out.jpg`) with bounding-box overlays and filename captions.
 - **`picgrep-tui`**: `ratatui` + `crossterm` interactive query workbench (`picgrep -i`) with context-aware autocomplete, live scope diagnostics, and a scrollable match list. `Enter` runs the search.
@@ -109,7 +109,7 @@ Evaluated on box center $(cx, cy)$:
 ### Query Evaluation & Planner Semantics
 1. **`@region` Binding Precedence**: A trailing `@region` binds strictly to the immediately preceding term (e.g., in `red mug~0.8 left-of laptop @center`, `@center` constrains `laptop`, NOT `red mug`; to constrain `red mug`, write `red mug~0.8 @center left-of laptop` or `@center red mug~0.8 left-of laptop`). On a group the anchor applies to every object in it, and in `(A rel B) @region` to `A`. Image-level tags cannot have an anchor (`E106`).
 2. **Independent Clause Evaluation (No Cross-Clause Co-Reference)**: Distinct conjunction clauses evaluate independently (existential per clause). For example, `(warehouse:bottle{2} near person) (text:"FRAGILE" above warehouse:bottle)` passes if at least 2 bottles are near a person AND at least 1 bottle has `"FRAGILE"` above it, even if those are different bottle instances in the same image.
-3. **Adjectives and Negation**: Adjectives join the object after them on both sides of a relation (`gray pink cat`, `cat on red sofa`); a comma keeps clauses apart. `-` binds to the next term only, so write `-(red car)` or `-red:car` to exclude red cars.
+3. **Adjectives and Negation**: Adjectives join the object after them on both sides of a relation (`gray pink cat`, `cat on red sofa`); a comma keeps clauses apart. `-` covers the next term, or the whole relation that starts there (`-cat on sofa` is `-(cat on sofa)`). Write `-(red car)` or `-red:car` to exclude red cars, and `-(cat on red sofa)` or `-cat on red:sofa` for a relation, since `-cat on red sofa` is an `E101` error.
 4. **Counts in Relations**: `cat{2} on sofa` counts the related cats. `cat on sofa{2}` counts the related sofas, or all sofas when no cat is on one. `(cat on sofa){2}` counts the cats.
 5. **Default Model**: Of several installed OCR or open-vocabulary packs the cheapest is used (`clip/open` before `clip/siglip2`). `preferred_ocr` and `preferred_open_vocab` in `config.toml` choose another.
 6. **Low Cache Floor (`cache_conf_floor`) & Superset Lookup**: Packages cache detections at a low floor (`min(manifest.cache_conf_floor.unwrap_or(0.15), requested_conf)`) and filter per-term thresholds (`~0.8`, `~0.6`, `~0.35`) during evaluation. Lookups query `WHERE conf_floor_bp <= requested ORDER BY conf_floor_bp DESC LIMIT 1`, and writes at a lower floor atomically prune superseded higher-floor rows — so tuning `~0.8 → ~0.6 → ~0.05 → ~0.8` incurs zero duplicate cache bloat and 0 misses when moving back up!
