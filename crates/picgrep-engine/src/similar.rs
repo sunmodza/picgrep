@@ -18,11 +18,12 @@ use crate::{warn_skipped, EngineError, MatchRecord, SearchEngine, SearchInput, S
 /// Raise the `1` whenever `compute_visual_embedding` changes its result. The key includes the
 /// megapixel limit, because a saved fingerprint skips the decoding that would enforce it.
 pub(crate) fn cache_key(blake3_hash: &str, max_megapixels: Option<f64>) -> CacheKey {
-    let version = match max_megapixels {
-        Some(limit) if limit > 0.0 => format!("r{PIPELINE_REV}-1-max{limit}mp"),
-        _ => format!("r{PIPELINE_REV}-1"),
+    let image = match max_megapixels {
+        Some(limit) if limit > 0.0 => format!("{blake3_hash}:max{limit}mp"),
+        _ => format!("{blake3_hash}:nomax"),
     };
-    CacheKey::new(blake3_hash, "builtin/similarity", version, 0.0)
+    let version = format!("r{PIPELINE_REV}-1");
+    CacheKey::new(image, "builtin/similarity", version, 0.0)
 }
 
 impl SearchEngine {
@@ -78,7 +79,7 @@ impl SearchEngine {
             cache.flush(&stamps.into_iter().flatten().collect::<Vec<_>>());
         }
 
-        let _ = walker_handle.join();
+        discover::finish(walker_handle)?;
 
         rank_records(&mut records, usize::MAX);
 

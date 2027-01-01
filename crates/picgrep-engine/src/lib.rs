@@ -398,7 +398,7 @@ impl SearchEngine {
         }
 
         drop(chunks);
-        let _ = walker_handle.join();
+        discover::finish(walker_handle)?;
 
         let counts = run.counts;
         Ok(RunSummary {
@@ -912,6 +912,31 @@ mod tests {
             )
             .unwrap();
         assert_eq!(lim, vec![p1]);
+    }
+
+    #[test]
+    fn a_panic_of_the_file_walker_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let photo = tmp.path().join("a.png");
+        write_blurry_png(&photo);
+        let quality: Arc<dyn Runner> = Arc::new(QualityRunner::new("core/quality"));
+        let engine = SearchEngine::with_runners(
+            test_manifests(),
+            BTreeMap::from([("core/quality".to_string(), quality)]),
+            Arc::new(CacheStore::open_in_memory().unwrap()),
+        );
+        let opts = SearchOptions::default();
+        let paths = vec![photo.clone(), tmp.path().join(discover::PANICS)];
+        let input = || SearchInput::StdinPaths(paths.clone());
+
+        let mut found = Vec::new();
+        let searched = engine.execute("blur", input(), &opts, |m| found.push(m.path.clone()));
+        let compared = engine.execute_similarity_only(&[1.0], input(), &opts);
+        for err in [searched.unwrap_err(), compared.unwrap_err()] {
+            assert!(matches!(err, EngineError::WalkFailed(_)), "{err}");
+            assert!(err.to_string().contains("no more files"), "{err}");
+        }
+        assert_eq!(found, [photo]);
     }
 
     #[test]

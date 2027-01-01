@@ -3,8 +3,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use picgrep_cache::CacheStore;
-use picgrep_core::{InferenceOutput, PicgrepConfig, PicgrepPaths, SceneTag};
-use picgrep_engine::{EngineError, SearchEngine, SearchInput, SearchOptions, WarningKind};
+use picgrep_core::{
+    InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths, SceneTag, WeightSource,
+};
+use picgrep_engine::{
+    advise_query_with, pack_preferences, EngineError, ExecutionPlan, SearchEngine, SearchInput,
+    SearchOptions, WarningKind,
+};
 use picgrep_runners::RunnerError;
 
 use super::{manifest, names, quiet, search, write_photo, Packs};
@@ -235,5 +240,55 @@ fn a_broken_package_only_fails_the_queries_that_need_it() {
             err.to_string().contains("picgrep remove new/model"),
             "{err}"
         );
+    }
+}
+
+#[test]
+fn plans_and_searches_use_the_packs_that_the_config_prefers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pack = |id: &str, role: &str, runner: &str| -> Manifest {
+        let mut pack = manifest(id, role, runner, &[]);
+        pack.weights = vec![WeightSource {
+            name: "model.onnx".into(),
+            url: "https://example.com/model.onnx".into(),
+            sha256: "0".repeat(64),
+            size_bytes: Some(1),
+        }];
+        pack
+    };
+    let manifests = [
+        pack("ocr/one", "ocr", "onnx-ocr"),
+        pack("ocr/two", "ocr", "onnx-ocr"),
+        pack("clip/one", "open_vocab", "onnx-clip"),
+        pack("clip/two", "open_vocab", "onnx-clip"),
+    ];
+    let paths = PicgrepPaths::from_root(tmp.path());
+    let configured = PicgrepConfig {
+        preferred_ocr: Some("ocr/two".into()),
+        preferred_open_vocab: Some("clip/two".into()),
+        ..Default::default()
+    };
+    for (config, number) in [(PicgrepConfig::default(), "one"), (configured, "two")] {
+        let cache = Arc::new(CacheStore::open_in_memory().unwrap());
+        let engine =
+            SearchEngine::from_installed(manifests.to_vec(), &paths, &config, cache).unwrap();
+        for (query, kind) in [
+            ("text:\"a\"", "ocr"),
+            ("clip:\"a\"", "clip"),
+            ("unicorn", "clip"),
+        ] {
+            let used = |plan: &ExecutionPlan| plan.stages[0].package_id.clone();
+            let expected = format!("{kind}/{number}");
+            assert_eq!(used(&engine.plan_query(query).unwrap().1), expected);
+            let nothing = SearchInput::StdinPaths(Vec::new());
+            let (_, run) = search(&engine, query, nothing, &quiet()).unwrap();
+            assert_eq!(used(&run.plan), expected);
+            // `picgrep plan` does not count a guess at a bare word as an answer.
+            if query != "unicorn" {
+                let prefs = pack_preferences(&config);
+                let advice = advise_query_with(query, &manifests, &[], &[], &prefs).unwrap();
+                assert_eq!(advice.installed_packs_used[0].id, expected);
+            }
+        }
     }
 }

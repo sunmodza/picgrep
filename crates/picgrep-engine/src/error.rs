@@ -24,6 +24,9 @@ pub enum EngineError {
     /// An installed package is broken. Only queries that need it fail.
     #[error("package `{package_id}` cannot be used: {reason}; a newer picgrep may support it, or remove it with `picgrep remove {package_id}`")]
     UnusablePackage { package_id: String, reason: String },
+    /// A bug in picgrep or in a library. Matches may have been reported before it.
+    #[error("the search for image files stopped early, so results are missing: {0}")]
+    WalkFailed(String),
     #[error("contact sheet error: {0}")]
     ContactSheet(String),
 }
