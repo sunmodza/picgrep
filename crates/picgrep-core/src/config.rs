@@ -96,7 +96,7 @@ impl PicgrepPaths {
     }
 
     /// Directory of a package to remove. Also accepts ids that only releases up to v0.3.6 allowed
-    /// (`my/Hard Hat`, `my/a/b`), as long as the directory lies inside `packages/`.
+    /// (`my/Hard Hat`, `my/a/b`), as long as the directory lies inside `packages/` on this platform.
     pub fn removable_package_dir(&self, package_id: &str) -> Result<PathBuf, CoreError> {
         if !stays_inside_packages_dir(package_id) {
             validate_package_id(package_id)?;
@@ -429,9 +429,7 @@ url = "https://github.com/picgrep/registry"
             "a/..",
             "a/../../x",
             "x/.",
-            "a/...",
             "a\\..\\..\\b",
-            "C:/x/y",
             "/a/b",
             "a//b",
             "",
@@ -451,6 +449,13 @@ url = "https://github.com/picgrep/registry"
             let dir = paths.removable_package_dir(id).unwrap();
             assert!(dir.starts_with(&packages));
             assert_eq!(paths.package_dir(id), dir);
+        }
+        // Special on Windows, ordinary folders elsewhere.
+        for id in ["my/aux", "my/v1:2", "C:/x/y", "a/..."] {
+            assert!(paths.checked_package_dir(id).is_err(), "{id:?}");
+            let removable = paths.removable_package_dir(id);
+            assert_eq!(removable.is_ok(), cfg!(unix), "{id:?}");
+            assert!(paths.package_dir(id).starts_with(&packages), "{id:?}");
         }
         let dir = paths.checked_package_dir("yolo/coco").unwrap();
         assert_eq!(dir, packages.join("yolo").join("coco"));

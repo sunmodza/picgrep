@@ -8,8 +8,10 @@ const MAX_SEGMENT_LEN: usize = 64;
 /// each pass [`validate_name_segment`]. Call it before an id is used to read, write or delete files.
 pub fn validate_package_id(id: &str) -> Result<(), CoreError> {
     let reason = match id.split_once('/') {
-        None => Some("expected `<namespace>/<name>`"),
-        Some((namespace, name)) => segment_problem(namespace).or_else(|| segment_problem(name)),
+        Some((namespace, name)) if !name.contains('/') => {
+            segment_problem(namespace).or_else(|| segment_problem(name))
+        }
+        _ => Some("expected exactly two parts, `<namespace>/<name>`"),
     };
     match reason {
         Some(reason) => Err(CoreError::InvalidName(format!(
@@ -49,7 +51,21 @@ pub fn validate_file_name(name: &str) -> Result<(), CoreError> {
 /// Releases up to v0.3.6 accepted ids with spaces, other scripts or more segments. They are not
 /// valid any more, but their folders are safe to name and must stay removable.
 pub(crate) fn stays_inside_packages_dir(id: &str) -> bool {
-    id.contains('/') && id.split('/').all(|s| component_problem(s).is_none())
+    names_nested_folder(id, cfg!(windows))
+}
+
+/// Names such as `aux` or `v1:2` are special on Windows only. Elsewhere they are ordinary folders
+/// that an old release may have created.
+fn names_nested_folder(id: &str, windows: bool) -> bool {
+    let is_safe = |part: &str| {
+        if windows {
+            component_problem(part).is_none()
+        } else {
+            !matches!(part, "" | "." | "..")
+                && !part.contains(|c: char| c == '\\' || c.is_control())
+        }
+    };
+    id.contains('/') && id.split('/').all(is_safe)
 }
 
 fn segment_problem(segment: &str) -> Option<&'static str> {
@@ -154,6 +170,35 @@ mod tests {
         ] {
             let err = validate_package_id(id).expect_err(id);
             assert!(matches!(err, CoreError::InvalidName(_)), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn an_id_with_the_wrong_number_of_parts_says_so() {
+        for id in ["a", "my/a/b", "/a/b"] {
+            let message = validate_package_id(id).unwrap_err().to_string();
+            assert!(
+                message.contains("exactly two parts, `<namespace>/<name>`"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn old_folders_stay_removable_where_their_name_is_harmless() {
+        for id in ["my/Hard Hat", "my/a/b", "yolo/coco"] {
+            assert!(names_nested_folder(id, true), "{id:?}");
+            assert!(names_nested_folder(id, false), "{id:?}");
+        }
+        for id in ["my/aux", "my/con", "my/v1:2", "C:/x", "a/...", "a/b "] {
+            assert!(!names_nested_folder(id, true), "{id:?}");
+            assert!(names_nested_folder(id, false), "{id:?}");
+        }
+        for id in [
+            "", "a", "/a", "a/", "a//b", "a/.", "a/..", "../a", "a/../b", "a/b\\c", "a/b\0",
+        ] {
+            assert!(!names_nested_folder(id, true), "{id:?}");
+            assert!(!names_nested_folder(id, false), "{id:?}");
         }
     }
 
