@@ -1097,7 +1097,9 @@
     }
 
     const isInstalled = (p) => installedSet.has(p.id);
-    const installed = DATA.packs.filter(isInstalled).sort(byCost);
+    // The order of the CLI: the first of several open-vocabulary packs answers a prompt.
+    const listKey = (p) => [COST_ORDER[p.cost], p.id];
+    const installed = DATA.packs.filter(isInstalled).sort((a, b) => compareKeys(listKey(a), listKey(b)));
     const catalog = [...installed, ...DATA.packs.filter((p) => !isInstalled(p)).sort((a, b) => compareKeys([a.id], [b.id]))];
 
     // Packs that are not installed can turn a word into an adjective (`smiling person`). A query that already runs

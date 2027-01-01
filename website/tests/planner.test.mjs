@@ -382,7 +382,9 @@ test("plans agree with the picgrep binary", { skip: !process.env.PICGREP_BIN && 
     starter: STARTER,
     portraits: [...CORE, "yolo/coco", "face/yolo", "face/emotion", "pose/yolo", "clip/open"],
     variants: [...CORE, "yolo/coco-nano", "seg/segformer", "ocr/english", "clip/siglip2"],
-    colliding: [...STARTER, "detr/rfdetr", "tags/wd14", "clip/open", "clip/siglip2"]
+    colliding: [...STARTER, "detr/rfdetr", "tags/wd14", "clip/open", "clip/siglip2"],
+    // The slower of the two comes first in the list of installed packs.
+    plugins: [...STARTER, "ollama/vision", "vllm/gemma3-vision"]
   };
   for (const [name, packs] of Object.entries(homes)) {
     for (const id of packs) {
@@ -397,7 +399,7 @@ test("plans agree with the picgrep binary", { skip: !process.env.PICGREP_BIN && 
   const known = [...presets, ...catalog.useCases.map((u) => u.query), ...catalog.packs.flatMap((p) => p.examples)];
   const jobs = [...new Set(known.filter((q) => !/(^|\s)--/.test(q)))].map((query) => ({ home: "core", query }));
   const count = Number(process.env.PICGREP_TEST_QUERIES || 600);
-  for (let i = 0; i < count; i++) jobs.push({ home: Object.keys(homes)[i % 5], query: randomQuery(random) });
+  for (let i = 0; i < count; i++) jobs.push({ home: Object.keys(homes)[i % Object.keys(homes).length], query: randomQuery(random) });
 
   const readiness = { ready: "ready", install_required: "install", vlm_assisted: "vlm", needs_query_fix: "fix" };
   const coverage = { installed: "installed", available_in_registry: "registry", needs_vlm: "vlm", needs_query_fix: "fix" };
