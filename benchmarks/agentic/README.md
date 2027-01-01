@@ -2,6 +2,11 @@
 
 **AgenticBench-V1** measures how much giving an AI coding agent the **`picgrep` Skill** (`skills/picgrep/SKILL.md`) improves **accuracy (F1)**, **vision token burn**, **API dollar cost**, **wall-clock latency**, and **error self-recovery** over local image directories — using real multimodal tool-calling models on **OpenRouter**.
 
+This folder has two harnesses that share the tasks in `tasks.py`:
+
+- **`run_pi_bench.py`** drives the unmodified Pi Coding Agent with the arms `pi_baseline`, `pi_rclip` and `pi_picgrep`. It runs `A1,A2,A4,A5,A7` by default. The published results in [docs/AGENTIC_BENCHMARK.md](../../docs/AGENTIC_BENCHMARK.md) and the main README come from it; that page also explains the setup and the dataset folders (`PICGREP_BENCH_DATA` or `--data-root`).
+- **`run_agentic_bench.py`** uses its own small agent loop with the three arms below. It runs `A1` to `A6` by default. Sections 1, 3 and 4 describe this one.
+
 ---
 
 ## 1. Three Fair Experimental Arms (No Strawman)
@@ -16,16 +21,17 @@ Every arm receives the **exact same plain-English user prompt** with zero `picgr
 
 ---
 
-## 2. Six Agentic Tasks (`A1–A6`)
+## 2. Seven Agentic Tasks (`A1–A7`)
 
 | ID | Task | Dataset & Ground Truth | Core Capability Tested |
 |----|------|------------------------|------------------------|
 | **A1** | **Strict Visual UI QA** | 120 Playwright 720p PNGs (`GT = 24` light-mode `@top` `Error 500`, `12` `@bottom` decoys) | Spatial anchor (`@top`) + OCR + `-dark` |
 | **A2** | **Presence + Strict Multi-Class Negation** | 128 official COCO128 (`GT = 54` `person`, 0 `car/bus/truck`) | F1 + forbidden vehicle leak rate |
 | **A3** | **Multi-Turn Follow-Up Retuning** | 128 COCO128 (Turn 1: `person` → Turn 2: sharp, `>=2 people`, 0 `car`) | SQLite WAL cache reuse across agent refinement turns |
-| **A4** | **Hybrid Pre-Filter + VLM Reasoning** | 120 Invoice QA photos (`GT = 12` sharp `person` + `INV-XXXXXX`, `18` `QUOTE-` decoys) | Filtering 120→12 then reading codes + describing scenes via `--contact-sheet` (7.8× fewer images opened across AgenticBench-V1) |
+| **A4** | **Hybrid Pre-Filter + VLM Reasoning** | 120 Invoice QA photos (`GT = 12` sharp `person` + `INV-XXXXXX`, `18` `QUOTE-` decoys) | Filtering 120→12 then reading codes + describing scenes via `--contact-sheet` (7.8× fewer images opened than the baseline over all tasks of the published Pi run) |
 | **A5** | **Open Concept + Strict Negation (Top-10)** | 128 COCO128 (`GT` = wildlife with **0 people**) | Combining `clip:"..."` with strict `-blur -person` |
 | **A6** | **Autonomous Error Recovery (`E104`)** | 128 COCO128 + injected colliding `warehouse/audit` manifest (`bottle`) | Reading `E104` diagnostic and self-correcting to `yolo:bottle` |
+| **A7** | **Pure Open Concept (Top-11)** | 128 COCO128 (`GT = 11` wildlife) | Ranking with `clip:"..."` alone |
 
 ---
 

@@ -88,9 +88,26 @@ Every trial received the exact same wrapper:
 
 ## 5. Reproduce AgenticBench-V1
 
+The datasets, the `rclip` binary and the `rclip` Skill are not part of this repository. Put the datasets into one folder and name it with `PICGREP_BENCH_DATA` or `--data-root` (default `benchmarks/data`):
+
+```text
+<data root>/
+├── coco128_raw/coco128/images/train2017/   # COCO128 photos
+├── coco128_raw/coco128/labels/train2017/   # COCO128 YOLO labels
+├── bench_suite/playwright_120/             # 120 screenshots, matches named 03_top_err500_*
+├── coco_bench_suite/qa_invoice_120/        # 120 photos, matches named 04_person_inv_*
+└── competitors/rclip/                      # the rclip binary, or pass it with --rclip
+```
+
 ```bash
+export PICGREP_BENCH_DATA=/path/to/data
+
 # Install Pi Coding Agent runtime once inside benchmarks/agentic/pi-runtime
-cd benchmarks/agentic/pi-runtime && npm install @mariozechner/pi-coding-agent && cd ../../..
+mkdir -p benchmarks/agentic/pi-runtime && cd benchmarks/agentic/pi-runtime && npm install @mariozechner/pi-coding-agent && cd ../../..
+
+# Fetch the upstream rclip Skill (not copied into this repository)
+mkdir -p benchmarks/agentic/third_party_skills/rclip
+curl -fsSL https://raw.githubusercontent.com/yurijmikhalevich/rclip/main/skills/rclip/SKILL.md -o benchmarks/agentic/third_party_skills/rclip/SKILL.md
 
 # Zero-cost dry run (verifies blind datasets, Pi binary, rclip/picgrep skills & OpenRouter pricing)
 uv run benchmarks/agentic/run_pi_bench.py --preset ultra-cheap --dry-run

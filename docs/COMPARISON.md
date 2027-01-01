@@ -1,6 +1,6 @@
 # VisionGrep-Bench v1.0 — Head-to-Head Evaluation & Tool Comparison
 
-**VisionGrep-Bench v1.0** is an open, reproducible evaluation suite comparing **`picgrep v0.2.1`** head-to-head against real compiled competitor binaries (**`rclip v5.1.6`**, **`czkawka 12.0.2`**) on the **exact same hardware and ground-truth datasets** — plus a full capability & trade-off matrix covering all **12 tools** in the Vision Grep ecosystem.
+**VisionGrep-Bench v1.0** is an open evaluation suite comparing **`picgrep v0.2.1`** head-to-head against real compiled competitor binaries (**`rclip v5.1.6`**, **`czkawka 12.0.2`**) on the **exact same hardware and ground-truth datasets** — plus a full capability & trade-off matrix covering all **12 tools** in the Vision Grep ecosystem. All `picgrep` numbers are from `v0.2.1`; later versions changed some matching rules and read long screenshots differently, so a new run can give other numbers. [Section 4](#4-reproduce-visiongrep-bench-v10) says what you need to repeat it.
 
 <p align="center">
   <img src="assets/head_to_head.svg" alt="VisionGrep-Bench v1.0 Head-to-Head Accuracy, Latency, and RAM Comparison" width="100%" />
@@ -124,7 +124,11 @@ To avoid apples-to-oranges comparisons between zero-ML heuristics and full neura
 
 ## 4. Reproduce `VisionGrep-Bench v1.0`
 
+The script runs on Windows. It downloads no datasets and no competitor tools: COCO128, the 120-image test folders, `rclip` and `czkawka_cli` must be supplied. The top of the script lists the expected folders, and it names everything that is missing before it starts.
+
 ```powershell
-# Run the full head-to-head harness on Windows (downloads COCO128 + rclip + czkawka automatically)
-powershell -ExecutionPolicy Bypass -File benchmarks/run_visiongrep_bench.ps1
+powershell -ExecutionPolicy Bypass -File benchmarks/run_visiongrep_bench.ps1 -DataRoot D:\vgbench -Picgrep target\release\picgrep.exe -Rclip D:\tools\rclip.exe -Czkawka D:\tools\czkawka_cli.exe
 ```
+
+- It uses its own picgrep folder under `-DataRoot` and installs the packs there. It deletes the index of `rclip`, which then indexes your own photos again.
+- It covers T1 to T7+ and the `rclip`, `core/quality` and `czkawka` rows of the 1,000-image table. The 1,000-image rows for `picgrep` with `clip/open` and `yolo/coco-nano` are not in the script; use the commands above for them.
