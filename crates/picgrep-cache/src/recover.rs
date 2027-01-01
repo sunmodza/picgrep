@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, ErrorCode};
@@ -21,6 +21,14 @@ impl CacheError {
             ),
             _ => false,
         }
+    }
+
+    /// Returns `true` if another process is using the file right now.
+    pub(crate) fn is_busy(&self) -> bool {
+        matches!(self, Self::Sqlite(err) if matches!(
+            err.sqlite_error_code(),
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+        ))
     }
 }
 
@@ -42,20 +50,20 @@ impl CacheStore {
                 .and_then(|kept| Ok((Self::open_file(path)?, kept)));
             match replaced {
                 Ok((store, kept)) => {
-                    eprintln!(
-                        "warning: the cache `{}` was damaged ({err}); it was moved to `{}` and a new one was started",
+                    warn(&format!(
+                        "the cache `{}` was damaged ({err}); it was moved to `{}` and a new one was started",
                         path.display(),
                         kept.display()
-                    );
+                    ));
                     return Ok(store);
                 }
                 Err(e) => err = e,
             }
         }
-        eprintln!(
-            "warning: cannot use the cache `{}` ({err}); results of this run are not saved",
+        warn(&format!(
+            "cannot use the cache `{}` ({err}); results of this run are not saved",
             path.display()
-        );
+        ));
         Self::open_in_memory()
     }
 
@@ -72,6 +80,11 @@ impl CacheStore {
             Err(err) => Err(err),
         }
     }
+}
+
+/// Unlike `eprintln!` this does not panic when nobody reads stderr any more.
+fn warn(message: &str) {
+    let _ = writeln!(io::stderr(), "warning: {message}");
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {

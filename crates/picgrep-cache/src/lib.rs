@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 pub use batch::{KnownFile, Payload};
 pub use picgrep_core::InferenceOutput;
@@ -340,7 +341,21 @@ fn delete_all_rows(conn: &Connection) -> Result<(), CacheError> {
     }
 }
 
+/// Waits while another process creates the file. SQLite refuses the switch to WAL at once then, without
+/// waiting for the busy timeout.
 fn open_connection(path: &Path) -> Result<Connection, CacheError> {
+    let start = Instant::now();
+    loop {
+        match try_open_connection(path) {
+            Err(err) if err.is_busy() && start.elapsed() < BUSY_TIMEOUT => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn try_open_connection(path: &Path) -> Result<Connection, CacheError> {
     let conn = Connection::open(path)?;
     configure_connection(&conn, true)?;
     init_schema(&conn)?;
@@ -400,8 +415,7 @@ fn init_schema(conn: &Connection) -> Result<(), CacheError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::thread;
+    use std::sync::{Arc, Barrier};
 
     use picgrep_core::{BoundingBox, Detection, OcrSpan, SceneTag};
 
@@ -433,6 +447,25 @@ mod tests {
         assert_eq!(CacheKey::conf_to_bp(0.35), 3500);
         assert_eq!(CacheKey::conf_to_bp(1.2), 10_000);
         assert_eq!(CacheKey::conf_to_bp(-0.5), 0);
+    }
+
+    #[test]
+    fn many_processes_can_start_one_new_cache_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        for round in 0..20 {
+            let db = tmp.path().join(format!("{round}.sqlite"));
+            let start = Barrier::new(12);
+            let open = || {
+                start.wait();
+                CacheStore::open(&db).map(|_| ()).map_err(|e| e.to_string())
+            };
+            thread::scope(|scope| {
+                let opened: Vec<_> = (0..12).map(|_| scope.spawn(open)).collect();
+                for result in opened {
+                    assert_eq!(result.join().unwrap(), Ok(()), "round {round}");
+                }
+            });
+        }
     }
 
     #[test]
