@@ -112,14 +112,14 @@ The four templates contain no model and do not talk to a stock Ollama or vLLM se
 
 ### Which OCR or Open-Vocabulary Pack Is Used
 
-When several are installed, `picgrep` uses the cheapest one: `ocr/english` before `ocr/rapid` before `ocr/server`, and `clip/open` before `clip/siglip2`. `clip/open` understands English only, and SigLIP 2 is not chosen automatically for other languages. Choose another installed pack in `config.toml` in the picgrep folder (`~/.picgrep`, or `PICGREP_HOME`):
+When several are installed, `picgrep` uses the cheapest one: `ocr/english` before `ocr/rapid` before `ocr/server`, and `clip/open` before `clip/siglip2`. `clip/open` understands English only, and SigLIP 2 is not chosen automatically for other languages. Choose another installed pack in `config.toml` in the picgrep folder (`~/.picgrep`, or `PICGREP_HOME`). The lines must stand at the top of the file, above the first `[...]` line:
 
 ```toml
 preferred_ocr = "ocr/server"
 preferred_open_vocab = "clip/siglip2"
 ```
 
-The setting also decides which model scores a word that no detector knows, such as `night`. An explicit prefix of another namespace, such as `vllm:"..."`, still wins.
+The setting also decides which model scores a word that no detector knows, such as `night`. An explicit prefix of another namespace, such as `vllm:"..."`, still wins. `picgrep doctor`, and a search that would use the setting, warn when it has no effect.
 
 ---
 
@@ -147,4 +147,4 @@ picgrep pack validate --all --json
 
 ### Packs From Another Registry
 
-`picgrep registry add <name> <folder or git URL>` copies a registry once into the picgrep folder. Manifests from a Git URL may name only web addresses and files inside that registry, no other local paths. If it offers a different pack under the id of an official one, `picgrep install` stops and asks for `--registry <name>` (`official` is the built-in registry). A pack installed from a file or another registry keeps its own manifest until you install the official one with `picgrep install <id> --registry official`.
+`picgrep registry add <name> <folder or git URL>` copies a registry once into the picgrep folder. Manifests from a Git URL may name only web addresses and files inside that registry, no other local paths. If it offers a different pack under the id of an official one, `picgrep install` stops and asks for `--registry <name>` (`official` is the built-in registry). A pack installed from a file or another registry keeps its own manifest until you install that id again: `picgrep install <id>`, a bundle that contains it, or `picgrep setup` replaces it. Use your own id to keep both. `picgrep` prints a note before it replaces a pack that came from a file or `picgrep pack add`; the MCP tool `picgrep_install` refuses to do so. Versions up to v0.3.6 did not record where a pack came from. Of those packs, only the ones with a model file on your computer or the license `custom` are recognised; add the others again.

@@ -10,12 +10,13 @@ use picgrep_core::{offline_mode, Manifest, PicgrepPaths};
 use picgrep_dsl::{compile_query_with, PackPreferences, ScopeNote};
 use picgrep_engine::{
     check_contact_sheet, generate_contact_sheet, guessed_words, missing_paths, needed_built_in,
-    needed_packs, pack_for_term, pack_preferences, rank_records, ContactSheetOptions, EngineError,
-    ExitCode, MatchRecord, SearchEngine, SearchOptions, STARTER_PACKS,
+    needed_packs, pack_for_term, pack_preferences, rank_records, reference_embedding,
+    ContactSheetOptions, EngineError, ExitCode, MatchRecord, SearchEngine, SearchOptions,
+    STARTER_PACKS,
 };
+use picgrep_mcp::advice::{describe_query_error, ignored_preferences};
 use picgrep_registry::starter::{built_in_packs, load_embedded_manifests, BUILT_IN_PACKS};
-use picgrep_registry::{InstallOptions, PackageManager, PackageSource};
-use picgrep_runners::{compute_visual_embedding, decode_image_file_with_limit};
+use picgrep_registry::{InstallOptions, PackageManager, PackageSource, RegistryError};
 use picgrep_tui::InteractiveOptions;
 
 use crate::input::{self, FirstArgument};
@@ -52,13 +53,13 @@ pub fn run(cli: &Cli, paths: &PicgrepPaths) -> Result<ExitCode, String> {
         return run_query(query, cli, opts, paths);
     };
 
-    let image = decode_image_file_with_limit(reference, opts.max_megapixels).map_err(|e| {
+    let embedding = reference_embedding(reference, opts.max_megapixels, &opts.warnings);
+    opts.similarity_ref = Some(embedding.map_err(|e| {
         failed(format!(
             "cannot decode --similar reference image `{}`: {e}",
             reference.display()
         ))
-    })?;
-    opts.similarity_ref = Some(compute_visual_embedding(&image));
+    })?);
 
     let Some(first) = &cli.query else {
         return run_similar(Vec::new(), cli, opts, paths);
@@ -101,8 +102,22 @@ pub fn run_interactive(cli: &Cli, paths: PicgrepPaths) -> Result<ExitCode, Strin
             ..search_options(cli)?
         },
     };
+    warn_about_preferences(&paths, cli.commercial_only);
     picgrep_tui::run_interactive_with(paths, options).map_err(failed)?;
     Ok(ExitCode::Match)
+}
+
+/// The screen of the interactive mode has no place for these, so they stay in the terminal behind it.
+fn warn_about_preferences(paths: &PicgrepPaths, commercial_only: bool) {
+    // The interactive mode reports what fails here.
+    let Ok(pm) = PackageManager::new(paths.clone()) else {
+        return;
+    };
+    if let (Ok(config), Ok(installed)) = (pm.load_config(), pm.list_installed()) {
+        for ignored in ignored_preferences(paths, &config, &installed, commercial_only) {
+            errln!("warning: {}", ignored.message);
+        }
+    }
 }
 
 /// The options that apply to every kind of search.
@@ -180,7 +195,7 @@ fn run_query(
     paths: &PicgrepPaths,
 ) -> Result<ExitCode, String> {
     let pm = PackageManager::new(paths.clone()).map_err(failed)?;
-    let config = pm.load_config().map_err(failed)?;
+    let mut config = pm.load_config().map_err(failed)?;
     let preferences = pack_preferences(&config);
 
     // In a home that cannot be written, searches still work.
@@ -199,12 +214,30 @@ fn run_query(
         CacheStore::open_or_recreate(&paths.cache_db())
     };
     let cache = Arc::new(cache.map_err(failed)?);
+    // All of them: a pack that `--commercial-only` leaves out is not missing.
+    let installed = pm.list_installed().map_err(failed)?;
+    let ignored_preferences = ignored_preferences(paths, &config, &installed, cli.commercial_only);
+    if cli.commercial_only {
+        // The engine does not see this pack and would call it missing.
+        let is_left_out = |id: &mut String| {
+            let mut packs = installed.iter();
+            packs.any(|m| m.id == id.trim() && !m.is_commercial_friendly())
+        };
+        config.preferred_ocr.take_if(is_left_out);
+        config.preferred_open_vocab.take_if(is_left_out);
+    }
     let engine = SearchEngine::from_installed(manifests, paths, &config, cache).map_err(failed)?;
     // Before stdin is read: a mistake in the query should not wait for the paths.
     let (resolved, plan) = engine
         .plan_query(query)
-        .map_err(|e| query_error(&e, auto_install_disabled(cli)))?;
+        .map_err(|e| query_error(&e, cli, &pm))?;
     suggest_packs(&resolved.notes, cli, &pm);
+    for ignored in ignored_preferences {
+        let used = resolved.requirements.iter();
+        if ignored.matters_for(used.map(|pack| (pack.role, pack.package_id.as_str()))) {
+            errln!("warning: {}", ignored.message);
+        }
+    }
 
     // `--explain` without paths on a terminal only shows the plan.
     if cli.explain && cli.paths.is_empty() && !input::reads_stdin(&cli.paths) {
@@ -236,7 +269,7 @@ fn run_query(
     let summary = match searched {
         // Something was found, or nothing would have been printed.
         Err(EngineError::Cancelled) => return Ok(search_exit_code(true, &opts)),
-        searched => searched.map_err(|e| query_error(&e, auto_install_disabled(cli)))?,
+        searched => searched.map_err(|e| query_error(&e, cli, &pm))?,
     };
 
     let has_matches = match keep {
@@ -272,12 +305,13 @@ fn search_exit_code(has_matches: bool, opts: &SearchOptions) -> ExitCode {
     }
 }
 
-fn query_error(e: &EngineError, auto_install_disabled: bool) -> String {
+fn query_error(e: &EngineError, cli: &Cli, pm: &PackageManager) -> String {
     let EngineError::Dsl(dsl) = e else {
         return failed(e);
     };
-    let mut message = dsl.to_string();
-    if auto_install_disabled && (message.contains("E102") || message.contains("E105")) {
+    let install = |id: &str| format!("install it with `picgrep install {id}`");
+    let mut message = describe_query_error(dsl, pm, cli.commercial_only, install);
+    if auto_install_disabled(cli) && (message.contains("E102") || message.contains("E105")) {
         message.push_str(
             "\npicgrep: offline/sandbox note: automatic model downloads are disabled (`PICGREP_OFFLINE=1` / `--no-auto-install`). Run `picgrep setup` once with network access to preload weights, or use zero-ML offline filters (`-blur`, `-dark`, `red`/`blue`, `landscape`, `hd`, `--similar <img.jpg>`).",
         );
@@ -444,6 +478,7 @@ fn suggest_packs(notes: &[ScopeNote], cli: &Cli, pm: &PackageManager) {
 fn auto_install(needed: &[String], cli: &Cli, pm: &PackageManager) -> bool {
     let opts = InstallOptions {
         commercial_only: cli.commercial_only,
+        keep_local: true,
         ..Default::default()
     };
     let mut installed_any = false;
@@ -464,6 +499,10 @@ fn auto_install(needed: &[String], cli: &Cli, pm: &PackageManager) -> bool {
                     );
                 }
                 installed_any = true;
+            }
+            // `--commercial-only` leaves it out, so it counted as missing.
+            Err(err @ RegistryError::LocalPackage(_)) => {
+                errln!("picgrep: warning: `{pkg_id}` was not installed: {err}");
             }
             Err(err) => {
                 errln!("picgrep: warning: auto-install of `{pkg_id}` failed (offline or sandboxed network?): {err}");

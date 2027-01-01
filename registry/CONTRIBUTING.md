@@ -2,7 +2,7 @@
 
 Adding a **Tier-1 Zero-Code ONNX Pack** or **Tier-2 Plugin** takes less than 2 minutes — **zero Rust or Python code required for Tier-1**.
 
-> **Fastest path:** Use the **[Interactive Pack Builder on the Website](https://sunmodza.github.io/picgrep/submit.html)** to fill a form, validate your schema + SHA-256 live, and open a pre-filled GitHub PR directly in your browser.
+> **Fastest path:** Use the **[Interactive Pack Builder on the Website](https://sunmodza.github.io/picgrep/submit.html)** to fill a form, validate your schema + SHA-256 live, and open a pre-filled GitHub PR directly in your browser. That PR contains only the manifest, so its CI checks fail until you or a maintainer add the changes from [step 3](#3-embed-the-pack-in-the-binary) to it.
 
 ---
 
@@ -97,7 +97,7 @@ assets:
 `picgrep install <id>` only knows packs that are compiled in, so a manifest file alone is not enough:
 
 1. Add the manifest to `EMBEDDED_MANIFESTS` in `crates/picgrep-registry/src/starter.rs` (a new bundle goes into `EMBEDDED_BUNDLES`).
-2. Update the pack or bundle count in the test `starter_pack_contains_five_packages_and_validates` in `crates/picgrep-registry/src/lib.rs`.
+2. Update the pack or bundle count in the test `the_built_in_registry_is_complete` in `crates/picgrep-registry/src/lib.rs`.
 3. Regenerate the website copy with `node scripts/sync_catalog.mjs`. Then you can add example queries under `examples` in `website/data/catalog.js`; later runs keep them.
 
 The pack becomes available to users with the next `picgrep` release. A merged registry change publishes a patch release by itself, unless `Cargo.toml` names a pre-release that is already published. To use it before that, install the file directly: `picgrep install ./registry/packages/<namespace>/<name>/manifest.yaml`.

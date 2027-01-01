@@ -40,16 +40,20 @@ pub(crate) type ToolRunner = dyn Fn(&str, &Map<String, Value>, &Cancelled) -> Va
 
 /// Set when the client cancels a call.
 #[derive(Clone, Default)]
-pub(crate) struct Cancelled(Arc<AtomicBool>);
+pub(crate) struct Cancelled {
+    flag: Arc<AtomicBool>,
+    /// Held while the call writes its result to the disk.
+    writing: Arc<Mutex<()>>,
+}
 
 impl Cancelled {
     pub(crate) fn is_set(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.flag.load(Ordering::Relaxed)
     }
 
     /// For [`SearchOptions::cancel`](picgrep_engine::SearchOptions::cancel).
     pub(crate) fn flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.0)
+        Arc::clone(&self.flag)
     }
 
     /// Ends the tool if the call was cancelled, also from a callback that cannot return an error.
@@ -60,8 +64,17 @@ impl Cancelled {
         }
     }
 
-    fn set(&self) {
-        self.0.store(true, Ordering::Relaxed);
+    /// Runs `write`, or ends the tool if the call was cancelled. The next call starts while a cancelled one may still
+    /// run, so without this an old result could replace a newer one. Keep it short: a cancellation waits for it.
+    pub(crate) fn write_unless_set<T>(&self, write: impl FnOnce() -> T) -> T {
+        let _writing = lock(&self.writing);
+        self.stop_if_set();
+        write()
+    }
+
+    pub(crate) fn set(&self) {
+        let _writing = lock(&self.writing);
+        self.flag.store(true, Ordering::Relaxed);
     }
 }
 
@@ -441,7 +454,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use std::io::{pipe, BufReader, Cursor, PipeWriter};
     use std::sync::mpsc::{RecvTimeoutError, SyncSender};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -761,6 +774,31 @@ mod tests {
         assert_eq!(live.wait_for_start(), "picgrep_search");
         live.release.send(()).unwrap();
         assert_eq!(live.finish(), [2]);
+    }
+
+    #[test]
+    fn a_cancelled_call_never_writes_and_a_write_ends_before_the_cancellation() {
+        let cancelled = Cancelled::default();
+        let (started, start) = channel();
+        let writer = {
+            let cancelled = cancelled.clone();
+            thread::spawn(move || {
+                cancelled.write_unless_set(|| {
+                    started.send(()).unwrap();
+                    thread::sleep(Duration::from_millis(50));
+                    Instant::now()
+                })
+            })
+        };
+        start.recv_timeout(PATIENCE).unwrap();
+        cancelled.set();
+        let set_at = Instant::now();
+        assert!(writer.join().unwrap() <= set_at);
+
+        let written = catch_unwind(AssertUnwindSafe(|| cancelled.write_unless_set(|| ())));
+        assert!(written.is_err());
+        // The ended call leaves the lock usable.
+        cancelled.set();
     }
 
     #[test]

@@ -1104,3 +1104,283 @@ fn plan_and_search_use_the_preferred_pack() {
     .unwrap();
     assert_eq!(used(), "ocr/server");
 }
+
+#[test]
+fn an_unknown_word_names_the_pack_that_knows_it() {
+    let s = Setup::new();
+    for (query, pack) in [
+        ("cat", "yolo/coco"),
+        ("hands_up", "pose/movenet"),
+        ("smiling:person", "face/emotion"),
+    ] {
+        let run = s.run(&[query, "."]).expect(2);
+        assert!(
+            run.stderr.contains(&format!("`picgrep install {pack}`")),
+            "{}",
+            run.stderr
+        );
+        assert!(!run.stderr.contains("clip/open"), "{}", run.stderr);
+    }
+    // Each word gets its own advice.
+    let run = s.run(&["unicorn cat", "."]).expect(2);
+    assert!(
+        run.stderr.contains("install `clip/open`")
+            && run.stderr.contains("`yolo/coco` knows `cat`;"),
+        "{}",
+        run.stderr
+    );
+    // The license of the pack counts, too.
+    let run = s.run(&["--commercial-only", "sky", "."]).expect(2);
+    assert!(!run.stderr.contains("seg/segformer"), "{}", run.stderr);
+    let run = s.run(&["sky", "."]).expect(2);
+    assert!(run.stderr.contains("seg/segformer"), "{}", run.stderr);
+}
+
+#[test]
+fn a_short_option_before_the_query_is_not_searched() {
+    let s = Setup::new();
+    for (args, hint) in [
+        (["-t1", "red"], "write `-t 1`"),
+        (["-rt1", "red"], "write `-r -t 1`"),
+        (["-H100", "red"], "write `-H 100`"),
+    ] {
+        let run = s.run(&[args[0], args[1], s.folder()]).expect(2);
+        assert_eq!(run.stdout, "");
+        assert!(run.stderr.contains(hint), "{}", run.stderr);
+    }
+    for args in [["-t", "1", "red", "."], ["red", ".", "-t1", "-r"]] {
+        assert_eq!(s.run(&args).expect(0).stdout.lines().count(), 1);
+    }
+    // Queries that start with the letters of options.
+    assert_eq!(s.run(&["-red", "."]).expect(0).file_names(), ["c_blue.png"]);
+    assert_eq!(s.run(&["-blur", "."]).expect(0).stdout.lines().count(), 3);
+    let run = s.run(&["-(t3)", "."]).expect(2);
+    assert!(run.stderr.contains("E105"), "{}", run.stderr);
+}
+
+/// The release notes name these codes.
+#[test]
+fn a_limit_of_zero_and_an_inverted_ranking_have_their_own_exit_codes() {
+    let s = Setup::new();
+    for limit in ["--limit", "--top"] {
+        assert_eq!(s.run(&["red", ".", limit, "0"]).expect(1).stdout, "");
+    }
+    let run = s.run(&["-v", "--similar", "a_red.png", "."]).expect(2);
+    assert!(run.stderr.contains("needs a query"), "{}", run.stderr);
+}
+
+#[test]
+fn a_contact_sheet_command_can_be_repeated() {
+    let s = Setup::new();
+    for name in ["sheet.jpg", "sheet.png", "sheet.gif", "sheet.webp"] {
+        for _ in 0..2 {
+            let run = s.run(&["red", ".", "--contact-sheet", name]).expect(0);
+            assert_eq!(run.file_names(), ["a_red.png", "b_red.png"], "{name}");
+        }
+        fs::remove_file(s.photo(name)).unwrap();
+    }
+}
+
+#[test]
+fn a_preference_without_effect_is_reported() {
+    let s = Setup::new();
+    for pack in ["ocr/english", "ocr/rapid"] {
+        s.run(&["install", pack, "--manifest-only"]).expect(0);
+    }
+    fs::create_dir(s.photo("empty")).unwrap();
+    let search = |query: &str| s.run(&[query, "empty"]).expect(1).stderr;
+    let doctor = || s.run(&["doctor"]).expect(0).stdout;
+    let plan = || s.run(&["plan", "text:\"hi\""]).expect(0).stdout;
+    let write = |config: &str| fs::write(s.home.path().join("config.toml"), config).unwrap();
+
+    write("preferred_ocr = \"ocr/rapid\"\n\n[trusted_plugins]\n");
+    assert_eq!(search("text:\"hi\""), "");
+    assert!(!doctor().contains("preferred_ocr"));
+    for (config, hint) in [
+        (
+            "[trusted_plugins]\npreferred_ocr = \"ocr/rapid\"\n",
+            "move the line to the top",
+        ),
+        ("preferred_ocr = \"ocr/rapd\"\n", "names `ocr/rapd`"),
+        ("prefered_ocr = \"ocr/rapid\"\n", "is not a setting"),
+    ] {
+        write(config);
+        for output in [search("text:\"hi\""), doctor(), plan()] {
+            assert!(output.contains(hint), "{config}: {output}");
+        }
+        // This search would not use the pack anyway.
+        assert_eq!(search("red"), "");
+        // Without a terminal the interactive mode ends at once.
+        let interactive = s.run(&["-i", "red", "empty"]).expect(2).stderr;
+        assert!(interactive.contains(hint), "{config}: {interactive}");
+    }
+
+    // An installed pack is not called missing.
+    let own = "id: my/ocr\nversion: 1.0.0\nlicense: CC-BY-NC-4.0\nrole: ocr\ncost: medium\nrunner: onnx-ocr\nweights:\n  - name: m.onnx\n    url: https://example.com/m.onnx\n    sha256: 0000000000000000000000000000000000000000000000000000000000000000\n";
+    let own = s.manifest("ocr.yaml", own);
+    s.run(&["install", &own, "--manifest-only"]).expect(0);
+    write("preferred_ocr = \"my/ocr\"\n");
+    assert_eq!(search("text:\"hi\""), "");
+    let text = ["text:\"hi\"", "empty", "--commercial-only", "--explain"];
+    let search = s.run(&text).expect(1).stderr;
+    let plan = s.run(&["plan", text[0], text[2]]).expect(0).stdout;
+    for output in [search, plan] {
+        assert!(
+            output.contains("whose license CC-BY-NC-4.0") && !output.contains("not an installed"),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn installing_over_an_own_pack_is_reported() {
+    let s = Setup::new();
+    let own = "id: yolo/coco\nversion: 9.9.9\nlicense: MIT\nrole: detector\ncost: medium\nrunner: onnx-yolo\nclasses: [helmet]\nweights:\n  - name: m.onnx\n    url: https://example.com/m.onnx\n    sha256: 0000000000000000000000000000000000000000000000000000000000000000\n";
+    let own = s.manifest("own.yaml", own);
+    let version = || {
+        let manifest = s.installed("yolo/coco").join("manifest.yaml");
+        let manifest = fs::read_to_string(manifest).unwrap();
+        manifest.contains("9.9.9")
+    };
+    for args in [
+        &["install", "yolo/coco", "--manifest-only"][..],
+        &["install", "@bundle/starter", "--manifest-only"],
+        &["setup", "--manifest-only"],
+    ] {
+        for _ in 0..2 {
+            let run = s.run(&["install", &own, "--manifest-only"]).expect(0);
+            assert_eq!(run.stderr, "");
+            assert!(version());
+        }
+        let run = s.run(args).expect(0);
+        assert!(
+            run.stderr.contains("this replaces your own `yolo/coco`"),
+            "{args:?}: {}",
+            run.stderr
+        );
+        assert!(!version());
+        assert_eq!(s.run(args).expect(0).stderr, "");
+    }
+}
+
+#[test]
+fn a_bundle_that_fails_after_it_replaced_an_own_pack_says_so() {
+    let s = Setup::new();
+    let pack = |id: &str, class: &str, url: &str, file: &Path| {
+        format!(
+            "id: {id}\nversion: 1.0.0\nlicense: MIT\nrole: detector\ncost: low\nrunner: onnx-yolo\n\
+             classes: [{class}]\nweights:\n  - name: m.onnx\n    url: {url}\n    sha256: {}\n",
+            picgrep_registry::sha256_file(file).unwrap()
+        )
+    };
+    let corp = s.home.path().join("corp");
+    for folder in ["packages/corp/one", "packages/corp/two", "bundles"] {
+        fs::create_dir_all(corp.join(folder)).unwrap();
+    }
+    let weight = s.photo("a_red.png");
+    let url = weight.to_str().unwrap();
+    let write = |file: &str, text: String| fs::write(corp.join(file), text).unwrap();
+    write(
+        "packages/corp/one/manifest.yaml",
+        pack("corp/one", "crate", url, &weight),
+    );
+    write(
+        "packages/corp/two/manifest.yaml",
+        pack(
+            "corp/two",
+            "pallet",
+            "https://example.com/m.onnx",
+            &s.photo("b_red.png"),
+        ),
+    );
+    write(
+        "bundles/both.yaml",
+        "name: both\ndescription: Both\npackages: [corp/one, corp/two]\n".into(),
+    );
+    s.run(&["registry", "add", "corp", corp.to_str().unwrap()])
+        .expect(0);
+
+    let own = s.manifest("own.yaml", &pack("corp/one", "helmet", url, &weight));
+    s.run(&["install", &own]).expect(0);
+    // The second pack would need a download.
+    let run = s.run(&["install", "@bundle/both"]).expect(2);
+    let installed = fs::read_to_string(s.installed("corp/one").join("manifest.yaml")).unwrap();
+    assert!(installed.contains("crate"), "{installed}");
+    assert!(
+        run.stderr.contains("this replaces your own `corp/one`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn a_home_that_cannot_be_created_stops_only_what_writes_there() {
+    let s = Setup::new();
+    let file = s.home.path().join("file");
+    fs::write(&file, "").unwrap();
+    let run = |args: &[&str]| -> Run {
+        let mut command = s.command(args);
+        command.env("PICGREP_HOME", file.join("home"));
+        command.output().unwrap().into()
+    };
+    let found = run(&["-l", "sharp", s.folder()]).expect(0);
+    assert_eq!(found.file_names().len(), 3);
+    let doctor = run(&["doctor"]).expect(2);
+    assert!(
+        doctor.stdout.contains("Home folder: ERROR"),
+        "{}",
+        doctor.stdout
+    );
+    run(&["install", "core/color"]).expect(2);
+}
+
+#[test]
+fn a_bundle_with_an_unknown_pack_is_not_called_safe() {
+    let s = Setup::new();
+    let registry = s.home.path().join("source");
+    fs::create_dir_all(registry.join("bundles")).unwrap();
+    fs::write(
+        registry.join("bundles/zzkit.yaml"),
+        "name: zzkit\ndescription: Test bundle\npackages:\n  - core/color\n  - team/gone\n",
+    )
+    .unwrap();
+    s.run(&["registry", "add", "team", registry.to_str().unwrap()])
+        .expect(0);
+    let list = s.run(&["pack", "list", "zzkit"]).expect(0).stdout;
+    assert!(
+        list.contains("team/gone (MISSING)") && !list.contains("COMMERCIAL-SAFE"),
+        "{list}"
+    );
+    s.run(&["pack", "list", "zzkit", "--commercial-only"])
+        .expect(1);
+}
+
+#[test]
+fn a_cut_reference_image_is_reported_by_the_cli_and_mcp() {
+    let s = Setup::new();
+    let noise = |x: u32, y: u32| Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8]);
+    let whole = s.home.path().join("whole.jpg");
+    ImageBuffer::from_fn(64, 64, noise).save(&whole).unwrap();
+    let bytes = fs::read(&whole).unwrap();
+    let half = s.home.path().join("half.jpg");
+    fs::write(&half, &bytes[..bytes.len() * 3 / 4]).unwrap();
+
+    let run = s
+        .run(&["--similar", half.to_str().unwrap(), s.folder()])
+        .expect(0);
+    assert!(
+        run.stderr.contains("half.jpg") && run.stderr.contains("truncated"),
+        "{}",
+        run.stderr
+    );
+    let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "picgrep_search", "arguments": {"similar": half, "paths": [s.folder()]}}});
+    let run = s
+        .run_with_stdin(&["mcp"], format!("{call}\n").as_bytes())
+        .expect(0);
+    assert!(
+        run.stdout.contains("half.jpg") && run.stdout.contains("truncated"),
+        "{}",
+        run.stdout
+    );
+}

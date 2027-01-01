@@ -5,6 +5,7 @@ use std::io::ErrorKind;
 
 use picgrep_core::{ExecutionProviderPref, Manifest, PicgrepConfig, PicgrepPaths};
 use picgrep_engine::ExitCode;
+use picgrep_mcp::advice::ignored_preferences;
 use picgrep_registry::{sha256_file, PackageManager};
 use picgrep_runners::SUPPORTED_ONNX_RUNNERS;
 
@@ -29,10 +30,13 @@ pub fn run(paths: &PicgrepPaths) -> ExitCode {
     outln!("  PICGREP_HOME: {}", paths.root().display());
     if let Some(e) = config_error {
         outln!(
-            "  Configuration: ERROR, searches fail until `{}` is corrected or deleted ({})",
-            paths.config_file().display(),
+            "  Configuration: ERROR, searches fail until it is fixed ({})",
             one_line(&e)
         );
+    }
+    if let Err(e) = paths.ensure_dirs() {
+        is_damaged = true;
+        outln!("  Home folder: ERROR, nothing can be installed or cached ({e})");
     }
     outln!(
         "  Execution provider pref: {}",
@@ -78,6 +82,9 @@ pub fn run(paths: &PicgrepPaths) -> ExitCode {
 
     match pm.list_installed() {
         Ok(packs) => {
+            for ignored in ignored_preferences(paths, &cfg, &packs, false) {
+                outln!("  WARNING: {}", one_line(&ignored.message));
+            }
             let in_registry: BTreeSet<String> = pm
                 .available_manifests()
                 .unwrap_or_default()

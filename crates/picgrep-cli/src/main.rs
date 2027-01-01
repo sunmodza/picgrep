@@ -13,6 +13,7 @@ use clap::{Parser, Subcommand};
 use picgrep_cache::{CacheStats, CacheStore};
 use picgrep_core::{ColorOrder, InputScale, Manifest, PicgrepPaths, PreprocessSpec, Role};
 use picgrep_engine::{advise_search, pack_preferences, ExitCode};
+use picgrep_mcp::advice::add_ignored_preferences;
 use picgrep_registry::{
     redact_manifest, redact_url, CustomPackSpec, InstallOptions, InstallReport, PackAddition,
     PackageManager, PackageSource, RegistryError,
@@ -86,7 +87,8 @@ struct Cli {
     exclude: Vec<String>,
 
     /// Skip images larger than this many megapixels to guard against OOM (pass `none` or `0` to disable).
-    /// Applies to images that must be decoded; results already in the cache are still used
+    /// Larger images are skipped even if a result is cached. A limit below 100 keeps its own cache entries, so the first
+    /// search with it runs the models again
     #[arg(long = "max-image-megapixels", default_value = "100")]
     max_image_megapixels: String,
 
@@ -408,6 +410,10 @@ fn run() -> ExitCode {
     if let Some(cmd) = cli.command {
         return run_subcommand(cmd, paths);
     }
+    if let Some(hint) = cli.query.as_deref().and_then(option_taken_as_query) {
+        errln!("picgrep: {hint}");
+        return ExitCode::Error;
+    }
 
     let result = if cli.interactive {
         search::run_interactive(&cli, paths)
@@ -420,15 +426,52 @@ fn run() -> ExitCode {
     })
 }
 
+/// A query may start with `-`, so clap takes `-t3` in front of it for the query. No pack knows a word like `t3`, and
+/// `-(t3)` still excludes one.
+fn option_taken_as_query(query: &str) -> Option<String> {
+    let flags = query.strip_prefix('-')?;
+    let name = flags.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number = &flags[name.len()..];
+    let option = name.chars().last().filter(|c| matches!(c, 't' | 'H'))?;
+    let other_flags = &name[..name.len() - 1];
+    if number.is_empty() || !other_flags.chars().all(|c| "rl0vcpi".contains(c)) {
+        return None;
+    }
+    let other_flags = match other_flags {
+        "" => String::new(),
+        flags => format!("-{flags} "),
+    };
+    Some(format!(
+        "`{query}` was read as the query; write `{other_flags}-{option} {number}`, or put it after the query"
+    ))
+}
+
+/// The user names the package, so it may replace one of their own, but not without a word.
 fn install(
     pm: &PackageManager,
     spec: &str,
     registry: Option<&str>,
     opts: &InstallOptions,
 ) -> Result<Vec<InstallReport>, RegistryError> {
-    match registry {
-        Some(name) => pm.install_from(&PackageSource::from_registry_name(name), spec, opts),
-        None => pm.install(spec, opts),
+    let attempt = |keep_local| {
+        let opts = InstallOptions {
+            keep_local,
+            ..opts.clone()
+        };
+        match registry {
+            Some(name) => pm.install_from(&PackageSource::from_registry_name(name), spec, &opts),
+            None => pm.install(spec, &opts),
+        }
+    };
+    match attempt(true) {
+        Err(RegistryError::LocalPackage(ids)) => {
+            // First, because a bundle can fail after it has replaced some of its members.
+            errln!(
+                "note: this replaces your own `{ids}`, which came from a file or `picgrep pack add`; to get it back, add it again, under another id to keep both"
+            );
+            attempt(false)
+        }
+        other => other,
     }
 }
 
@@ -579,6 +622,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 commercial_only,
                 manifest_only,
                 force,
+                ..Default::default()
             };
             match install(&pm, &package, registry.as_deref(), &opts) {
                 Ok(reports) => {
@@ -745,14 +789,12 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                         let restricted: Vec<String> = b
                             .packages
                             .iter()
-                            .filter_map(|pid| {
-                                all_manifests.iter().find(|m| &m.id == pid).and_then(|m| {
-                                    if !m.is_commercial_friendly() {
-                                        Some(format!("{} ({})", m.id, m.license))
-                                    } else {
-                                        None
-                                    }
-                                })
+                            .filter_map(|pid| match all_manifests.iter().find(|m| &m.id == pid) {
+                                None => Some(format!("{pid} (MISSING)")),
+                                Some(m) if !m.is_commercial_friendly() => {
+                                    Some(format!("{} ({})", m.id, m.license))
+                                }
+                                Some(_) => None,
                             })
                             .collect();
                         let comm_safe = restricted.is_empty();
@@ -1355,7 +1397,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
             let opts = InstallOptions {
                 commercial_only,
                 manifest_only,
-                force: false,
+                ..Default::default()
             };
             let mut installed_reports = Vec::new();
             match install(&pm, &bundle, registry.as_deref(), &opts) {
@@ -1369,7 +1411,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 }
             }
             if with_clip {
-                match pm.install_from(&PackageSource::BuiltIn, "clip/open", &opts) {
+                match install(&pm, "clip/open", Some("official"), &opts) {
                     Ok(reps) => installed_reports.extend(reps),
                     Err(e) => {
                         errln!("picgrep setup: failed to install `clip/open`: {e}");
@@ -1460,13 +1502,14 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     return ExitCode::Error;
                 }
             };
-            let mut installed = match pm.list_installed() {
+            let installed = match pm.list_installed() {
                 Ok(m) => m,
                 Err(e) => {
                     errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
+            let mut usable = installed.clone();
             let mut available = match pm.available_manifests() {
                 Ok(m) => m,
                 Err(e) => {
@@ -1475,19 +1518,28 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 }
             };
             if commercial_only {
-                installed.retain(|m| m.is_commercial_friendly());
+                usable.retain(|m| m.is_commercial_friendly());
                 available.retain(|m| m.is_commercial_friendly());
             }
             let bundles = pm.available_bundles().unwrap_or_default();
-            let preferences = match pm.load_config() {
-                Ok(config) => pack_preferences(&config),
+            let config = match pm.load_config() {
+                Ok(config) => config,
                 Err(e) => {
                     errln!("picgrep: {e}");
                     return ExitCode::Error;
                 }
             };
-            match advise_search(&query, &installed, &available, &bundles, &preferences) {
-                Ok(report) => {
+            let preferences = pack_preferences(&config);
+            match advise_search(&query, &usable, &available, &bundles, &preferences) {
+                Ok(mut report) => {
+                    let paths = pm.paths();
+                    add_ignored_preferences(
+                        &mut report,
+                        paths,
+                        &config,
+                        &installed,
+                        commercial_only,
+                    );
                     if json {
                         output::print_json(&report);
                     } else {

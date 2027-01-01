@@ -414,6 +414,27 @@ mod tests {
     }
 
     #[test]
+    fn a_long_path_is_shown_with_its_end() {
+        let mut app = app("");
+        // Columns are counted and not characters.
+        for folder in ["x".repeat(60), "写真".repeat(20)] {
+            app.matched_paths = ["a.jpg", "b.jpg"]
+                .map(|name| format!("/{folder}/{name}").into())
+                .to_vec();
+            for width in [80, 100] {
+                let (screen, _) = draw(&app, width, 24);
+                assert!(
+                    screen.contains("a.jpg") && screen.contains("b.jpg"),
+                    "{screen}"
+                );
+                assert!(screen.contains('…'), "{screen}");
+            }
+            let (screen, _) = draw(&app, 200, 24);
+            assert!(!screen.contains('…'), "{screen}");
+        }
+    }
+
+    #[test]
     fn titles_and_keys_fit_into_80_columns() {
         let mut app = app("cat");
         app.matched_paths = vec!["a.jpg".into(); 118];
