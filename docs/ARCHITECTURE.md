@@ -67,9 +67,9 @@ Let box $A$ have center $(cx_A, cy_A)$, width $w_A$, height $h_A$, area $S_A$, a
 |----------|--------------------|
 | `A in B` / `A inside B` | $\text{intersection}(A, B) / \max(S_A, \epsilon) \ge 0.75$ |
 | `A on B` | Horizontal overlap ratio $\frac{\min(x2_A, x2_B) - \max(x1_A, x1_B)}{\max(w_A, \epsilon)} \ge 0.25$ AND $cy_A < cy_B$ AND vertical gap/contact $y2_A \in [y1_B - 0.15 h_B, y2_B]$ |
-| `A above B` | $cy_A < cy_B$ AND horizontal overlap $> 0$ (or $|cx_A - cx_B| \le 0.5(w_A + w_B)$) AND $y2_A \le cy_B$ |
+| `A above B` | $cy_A < cy_B$ AND horizontal overlap $> 0$ (or $\|cx_A - cx_B\| \le 0.5(w_A + w_B)$) AND $y2_A \le cy_B$ |
 | `A below B` | Symmetric to `above` (`B above A`) |
-| `A left-of B` | $cx_A < cx_B$ AND vertical overlap $> 0$ (or $|cy_A - cy_B| \le 0.5(h_A + h_B)$) AND $x2_A \le cx_B + 0.15 w_B$ |
+| `A left-of B` | $cx_A < cx_B$ AND vertical overlap $> 0$ (or $\|cy_A - cy_B\| \le 0.5(h_A + h_B)$) AND $x2_A \le cx_B + 0.15 w_B$ |
 | `A right-of B` | Symmetric to `left-of` (`B left-of A`) |
 | `A near B` | Minimum edge-to-edge Euclidean distance $d_{\text{edge}}(A, B) \le 0.15$ (or boxes overlap) |
 
