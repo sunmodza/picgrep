@@ -39,13 +39,36 @@ test("Windows PowerShell 5.1 hands the query over unchanged", { skip: process.pl
   }
 });
 
+// The same cases as in crates/picgrep-dsl/src/lib.rs and crates/picgrep-engine/src/advisor.rs.
+test("a query for PowerShell has no double quotes around a printed text", () => {
+  const cases = {
+    'text:"Exit sign" sofa': "'text:/Exit sign/ sofa'",
+    '-text:"a.b"~0.5{2} @top | text: "50%"': "'-text:/a\\.b/~0.5{2} @top | text: /50%/'",
+    'text:"INV-1/2"': "'text:/INV\\-1\\/2/'",
+    'text:"it\'s"': "'text:/it''s/'",
+    'text:"say \\"hi\\""': "'text:/say \\x22hi\\x22/'",
+    'clip:"a dog"': "'clip:\\\"a dog\\\"'"
+  };
+  for (const [query, expected] of Object.entries(cases)) {
+    assert.equal(app.shellQuery(query, "powershell"), expected);
+    assert.equal(app.shellQuery(query, "posix"), app.shellQuote(query, "posix"));
+  }
+  const note = /PowerShell 7\.3/;
+  app.state.shell = "powershell";
+  app.state.planQuery = 'clip:"a dog"';
+  assert.match(render(app.renderPlan, "planner-output"), note);
+  app.state.planQuery = 'text:"Error 500"';
+  assert.doesNotMatch(render(app.renderPlan, "planner-output"), note);
+  app.state.shell = "posix";
+});
+
 test("the planner shows quoted commands and an error banner", () => {
   app.state.planQuery = 'text:"Error 500" wearing_helmet';
   for (const shell of ["posix", "powershell"]) {
     app.state.shell = shell;
     const html = decodeHtml(render(app.renderPlan, "planner-output"));
-    assert.ok(html.includes(`picgrep plan ${app.shellQuote(app.state.planQuery, shell)}`), shell);
-    assert.ok(html.includes(`candidates.jpg ${app.shellQuote('text:"Error 500"', shell)} ./images`), shell);
+    assert.ok(html.includes(`picgrep plan ${app.shellQuery(app.state.planQuery, shell)}`), shell);
+    assert.ok(html.includes(`candidates.jpg ${app.shellQuery('text:"Error 500"', shell)} ./images`), shell);
   }
   app.state.shell = "posix";
   app.state.planQuery = "cat.dog";

@@ -61,7 +61,7 @@
   // ---------- Shell helpers ----------
   const isWindows = () => /Win/i.test(navigator.platform || navigator.userAgent || "");
 
-  // Quotes one argument so that the shell hands the exact text to picgrep.
+  // Quotes one argument so that the shell hands the exact text to picgrep. For a query use `shellQuery`.
   function shellQuote(text, shell) {
     const str = String(text);
     if (shell === "powershell") {
@@ -71,6 +71,15 @@
     }
     return "'" + str.replace(/'/g, "'\\''") + "'";
   }
+
+  // Quotes a query like `picgrep plan` does. PowerShell 7.3 and later pass the backslash of `\"` on, so a printed text
+  // is written as a regex, which needs no double quotes. Those of a prompt have to stay.
+  function shellQuery(query, shell) {
+    return shellQuote(shell === "powershell" ? textLiteralsToRegex(query) : query, shell);
+  }
+
+  const POWERSHELL_NOTE = 'For Windows PowerShell 5.1. In PowerShell 7.3 or later and in Git Bash write " instead of \\".';
+  const needsPowershellNote = (cmd, shell) => shell === "powershell" && cmd.includes('\\"');
 
   // `a && b` is a syntax error in Windows PowerShell 5.1.
   function shellChain(cmd, shell) {
@@ -109,6 +118,7 @@
       const ws = pos > before;
       if (pos >= input.length) break;
       const ch = input[pos];
+      const start = pos;
 
       if (Object.hasOwn(PUNCT, ch)) {
         if (ch === "{") braceDepth++;
@@ -142,6 +152,7 @@
           throw new QueryError("E001", `unterminated ${ch === "/" ? "regex" : "string"} literal: close it with \`${ch}\``, true);
         }
         push(ch === "/" ? "regex" : "string", value, ws);
+        Object.assign(tokens[tokens.length - 1], { start, end: pos });
         continue;
       }
 
@@ -169,6 +180,21 @@
 
     push("eof", "", false);
     return tokens;
+  }
+
+  // Writes every `text:"..."` of a valid query as the `text:/regex/` with the same meaning (mirrors lexer.rs).
+  function textLiteralsToRegex(query) {
+    let out = "";
+    let copied = 0;
+    tokenizeQuery(query).forEach((token, i, tokens) => {
+      if (token.kind !== "string" || tokens[i - 1]?.kind !== "colon") return;
+      if (tokens[i - 2]?.kind !== "ident" || tokens[i - 2].value !== "text") return;
+      const pattern = token.value.replace(/[\\.+*?()|[\]{}^$#&\-~]/g, "\\$&")
+        .replace(/\//g, "\\/").replace(/"/g, "\\x22").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
+      out += `${query.slice(copied, token.start)}/${pattern}/`;
+      copied = token.end;
+    });
+    return out + query.slice(copied);
   }
 
   // Checks a pattern by the rules of Rust's regex crate (regex-syntax, ast/parse.rs). JavaScript's own RegExp cannot
@@ -506,7 +532,10 @@
       advance();
       const count = () => {
         if (!at("number") || !/^\d+$/.test(peek().value)) fail("E007", "expected a whole number in the quantifier: `{2}`, `{1,3}` or `{2,}`");
-        return Number(advance().value);
+        // The CLI counts with 64 bits. A JavaScript number would round the largest of them.
+        const value = BigInt(advance().value);
+        if (value > 0xffffffffffffffffn) throw new QueryError("E007", `the count \`${value}\` is too large`);
+        return value > Number.MAX_SAFE_INTEGER ? value : Number(value);
       };
       const min = count();
       let max = min;
@@ -553,8 +582,14 @@
     return q.min === q.max ? `{${q.min}}` : `{${q.min},${q.max}}`;
   }
 
+  // JavaScript prints a small number as `1e-7`, which is no confidence.
+  function formatConfidence(digits) {
+    const text = String(Number(digits));
+    return text.includes("e") ? digits.replace(/^0+(?=\d)/, "").replace(/0+$/, "") : text;
+  }
+
   function formatLeaf(leaf) {
-    const tail = (leaf.conf === null ? "" : `~${Number(leaf.conf)}`) + formatQuantifier(leaf.q) +
+    const tail = (leaf.conf === null ? "" : `~${formatConfidence(leaf.conf)}`) + formatQuantifier(leaf.q) +
       leaf.anchors.map((a) => ` @${a}`).join("");
     if (leaf.t === "ocr") {
       return (leaf.regex ? `text:/${leaf.value.replace(/\//g, "\\/")}/` : `text:"${escapeLiteral(leaf.value)}"`) + tail;
@@ -915,13 +950,14 @@
   }
 
   // Finds the pack for every term of a normalized query. `together`: see `bestPack`.
-  function analyzeQuery(ast, installed, catalog, together) {
+  // `usable`: the packs that answer a term if they can, which are the installed ones and in a second pass also those to
+  // install.
+  function analyzeQuery(ast, usable, catalog, together, isInstalled) {
     const packTerms = new Map();
     const vlmReqs = new Map();
     const clauses = [];
     const warnings = [];
     const notes = [];
-    const isInstalled = (p) => installed.includes(p);
     const addNote = (note) => { if (!notes.includes(note)) notes.push(note); };
 
     const usePack = (pack, label, expr, what) => {
@@ -950,7 +986,7 @@
 
     function checkOcr(ocr, expr) {
       const packs = catalog.filter(hasRole("ocr"));
-      const pack = packs.find(isInstalled) || minBy(packs, (p) => [p.id !== OCR_DEFAULT, p.is_ecosystem, COST_ORDER[p.cost], tenthsOfMs(p), p.id]);
+      const pack = packs.find((p) => usable.includes(p)) || minBy(packs, (p) => [p.id !== OCR_DEFAULT, p.is_ecosystem, COST_ORDER[p.cost], tenthsOfMs(p), p.id]);
       if (!pack) {
         needsVlm(formatLeaf(ocr), ocr.anchors.length > 0, "No OCR pack is available.", "Install an OCR pack such as `ocr/rapid`.", "Needs an OCR pack");
         return unusable(ocr);
@@ -999,7 +1035,7 @@
     // Checks `term` again with the packs to install.
     function tryWith(term, expr, relation, missing, reduced = term, unknownAttrs = []) {
       // An object with an attribute needs boxes, also after the attribute is dropped.
-      const result = resolveTerm(reduced, relation || (unknownAttrs.length ? "near" : null), [...installed, ...missing]);
+      const result = resolveTerm(reduced, relation || (unknownAttrs.length ? "near" : null), [...usable, ...missing]);
       if (result.problem) {
         const { code, pack } = result.problem;
         needsFix(expr, unknownAttrs.length && code === "E101"
@@ -1012,7 +1048,7 @@
 
     function checkTerm(term, expr, relation) {
       // 1. What the installed packs say. A guess by an open-vocabulary model is not an answer here.
-      const now = resolveTerm(term, relation, installed);
+      const now = resolveTerm(term, relation, usable);
       if (!now.problem && !now.fallback) return accept(term, expr, now, term, []);
       if (now.problem && now.problem.code === "E104") { needsFix(expr, now.problem); return unusable(term); }
 
@@ -1032,7 +1068,7 @@
       const missing = [];
       const unknownAttrs = [];
       for (const attr of attrs) {
-        if (knownSpelling(installed, attr, isAttributePack) !== null) continue;
+        if (knownSpelling(usable, attr, isAttributePack) !== null) continue;
         const pack = bestPack(catalog, attr, together, isEnricher) || bestPack(catalog, attr, together, isAttributePack);
         if (pack) missing.push(pack);
         else unknownAttrs.push(attr);
@@ -1045,7 +1081,7 @@
       const detector = needsObject ? bestPack(catalog, term.name, together, isCandidateDetector) : null;
       const pack = detector || bestPack(catalog, term.name, together, isCandidate);
       if (!pack) return unknownTerm(term, relation, unknownAttrs);
-      if (knownSpelling(installed, term.name, detector ? isCandidateDetector : isCandidate) === null) missing.push(pack);
+      if (knownSpelling(usable, term.name, detector ? isCandidateDetector : isCandidate) === null) missing.push(pack);
       const reduced = {
         ...term,
         attrs: term.attrs.filter((a) => !unknownAttrs.includes(a)),
@@ -1110,11 +1146,15 @@
     const ast = compileQuery(parsed, installed).runs
       ? normalizeQuery(parsed, installed)
       : normalizeQuery(joinAdjectives(parsed, catalog, (n) => isUnknownObject(n, catalog)), catalog);
-    let result = analyzeQuery(ast, installed, catalog, []);
+    let result = analyzeQuery(ast, installed, catalog, [], isInstalled);
     const isCovered = () => !result.vlmReqs.size && !result.warnings.length;
     if (isCovered() && compileQuery(parsed, result.used).problems.some((p) => p.code === "E104")) {
       // Two packs to install know the same word. One pack that knows more of the query may be enough.
-      result = analyzeQuery(ast, installed, catalog, wordsOf(ast));
+      result = analyzeQuery(ast, installed, catalog, wordsOf(ast), isInstalled);
+    }
+    // A pack to install can take over a word that an installed one answers now: `orange{1}` is a fruit for yolo/coco.
+    if (isCovered() && result.used.length > installed.length && !compileQuery(parsed, result.used).problems.length) {
+      result = analyzeQuery(ast, result.used, catalog, [], isInstalled);
     }
     const { clauses, warnings, notes } = result;
     let prefilter = null;
@@ -1234,7 +1274,7 @@
             <h3 class="uc-title">${esc(uc.title)}</h3>
             <span class="pill ${pillCls}">${esc(uc.support_label)}</span>
           </div>
-          <div class="uc-query">$ picgrep -r ${esc(shellQuote(uc.query, state.shell))} ./images</div>
+          <div class="uc-query">$ picgrep -r ${esc(shellQuery(uc.query, state.shell))} ./images</div>
           <p class="uc-why">${esc(uc.note)}</p>
           <div class="uc-foot">
             <div class="pack-chips">
@@ -1434,7 +1474,7 @@
       fix: { cls: "fix", title: "QUERY FIX NEEDED — Resolve collision or spatial role warning" }
     }[report.readiness];
 
-    const cliCmd = `picgrep plan ${shellQuote(report.query, state.shell)}`;
+    const cliCmd = `picgrep plan ${shellQuery(report.query, state.shell)}`;
 
     let html = `
       <div class="plan-banner ${bannerMeta.cls}">
@@ -1444,6 +1484,7 @@
             Local pack coverage: <strong style="color:var(--text)">${report.coveragePct}%</strong> ·
             <code>${esc(cliCmd)}</code>
           </div>
+          ${needsPowershellNote(cliCmd, state.shell) ? `<div style="font-size:0.76rem;color:var(--text-muted);margin-top:2px">${esc(POWERSHELL_NOTE)}</div>` : ""}
         </div>
         <button class="btn btn-sm" data-copy="${esc(cliCmd)}">Copy CLI</button>
       </div>`;
@@ -1502,7 +1543,7 @@
     if (report.vlmList.length > 0) {
       const vlmTerms = report.vlmList.map((v) => v.term).join(", ");
       const prefilterCmd = report.prefilter
-        ? `picgrep -r --jsonl --contact-sheet candidates.jpg ${shellQuote(report.prefilter, state.shell)} ./images`
+        ? `picgrep -r --jsonl --contact-sheet candidates.jpg ${shellQuery(report.prefilter, state.shell)} ./images`
         : null;
       html += `<div class="vlm-box">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
@@ -2169,7 +2210,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
   // website/tests load this file with a `module` object; browsers have none.
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-      state, shellQuote, shellChain, tokenizeQuery, parseQuery, foldAttributes, formatQuery, regexProblem,
+      state, shellQuote, shellQuery, shellChain, tokenizeQuery, parseQuery, foldAttributes, formatQuery, regexProblem,
       adviseQueryClient, resolveTermInPack, vocabOf, registryStats, formatSize, installLines, copyText, renderPacks, renderPlan,
       renderUseCases, renderRegistryStats, openPackModal, closePackModal, BUILDER_PRESETS, RUNNERS_BY_ROLE, defaultInputSize,
       buildPack, isCommercialLicense
