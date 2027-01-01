@@ -29,6 +29,15 @@ jobs:
       # Users pipe this file into sh as soon as it is deployed.
       - name: Test install.sh
         run: bash scripts/tests/install_sh_test.sh
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Test the website
+        run: node --test website/tests/
+      - name: Website catalog matches the registry
+        run: node scripts/sync_catalog.mjs --check
+      - name: Leave the tests out of the site
+        run: rm -r website/tests
       - name: Setup Pages
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
       - name: Upload website artifact
