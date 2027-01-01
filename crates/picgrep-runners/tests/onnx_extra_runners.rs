@@ -408,3 +408,19 @@ fn validate_rejects_ocr_model_that_does_not_fit_the_builtin_alphabet() {
     assert!(rep.supported, "{:?}", rep.errors);
     assert!(mentions(&rep.warnings, "keys.txt"), "{:?}", rep.warnings);
 }
+
+#[test]
+fn validate_rejects_yolo_output_that_does_not_fit_the_class_list() {
+    if !ort_available() {
+        return;
+    }
+    let mut home = Home::new();
+    let model = Onnx::new()
+        .input("images", FLOAT, &[1, 3, 64, 64])
+        .const_output("output0", &[1, 84, 100], &[0.0; 8400]);
+    let mut m = manifest("onnx-yolo", Role::Detector, [64, 64], &["a", "b", "c"]);
+    m.weights = vec![home.weight("yolo.onnx", model)];
+    let rep = validate(&home, &m);
+    assert!(!rep.supported);
+    assert!(mentions(&rep.errors, "84"), "{:?}", rep.errors);
+}

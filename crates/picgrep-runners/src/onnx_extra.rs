@@ -17,8 +17,8 @@ use ndarray::{Array2, Array4};
 use ort::session::Session;
 use ort::value::Tensor;
 use picgrep_core::{
-    BoundingBox, Detection, ExecutionProviderPref, InferenceOutput, InputScale, Manifest,
-    PicgrepPaths, PreprocessSpec, SceneTag,
+    BoundingBox, Detection, ExecutionProviderPref, InferenceOutput, Manifest, PicgrepPaths,
+    PreprocessSpec, SceneTag,
 };
 
 use crate::decode::{
@@ -26,7 +26,7 @@ use crate::decode::{
 };
 use crate::error::RunnerError;
 use crate::onnx::{
-    cosine_similarity, fill_nchw_preprocess, greedy_nms, l2_normalize, load_onnx_session, sigmoid,
+    cosine_similarity, fill_nchw_spec, greedy_nms, l2_normalize, load_onnx_session, sigmoid,
     softmax,
 };
 use crate::Runner;
@@ -41,15 +41,7 @@ fn fill_image(
     h: u32,
     spec: &PreprocessSpec,
 ) {
-    fill_nchw_preprocess(
-        tensor,
-        batch_idx,
-        rgb,
-        w as usize,
-        h as usize,
-        spec,
-        InputScale::Unit,
-    );
+    fill_nchw_spec(tensor, batch_idx, rgb, w as usize, h as usize, spec);
 }
 
 /// Drops trailing dimensions of size 1 while the rank is above 2, so that the `[B, C, 1, 1]` output

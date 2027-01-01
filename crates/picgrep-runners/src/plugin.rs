@@ -105,7 +105,7 @@ impl PluginRunner {
                 manifest.id
             ))
         })?;
-        let trusted = config.is_plugin_trusted(&manifest.id, &manifest.version);
+        let trusted = config.is_trusted(&manifest);
         Ok(Self {
             manifest,
             spec,

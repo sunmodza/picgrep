@@ -21,12 +21,24 @@ fn run(spec: PluginSpec, img: &DecodedImage) -> Result<Vec<InferenceOutput>, Run
     let mut home = Home::new();
     let mut m = manifest("plugin/test", Role::Detector, [32, 32], &["widget"]);
     m.plugin = Some(spec);
-    home.config.trust_plugin(m.id.clone(), m.version.clone());
+    home.config.trust(&m).unwrap();
     build_runner(&m, &home.paths, &home.config)?.infer_batch(&[img], 0.4, &[])
 }
 
 fn image() -> DecodedImage {
     red_blue_image(32, 32)
+}
+
+#[test]
+fn a_changed_command_needs_new_trust() {
+    let mut home = Home::new();
+    let mut m = manifest("plugin/test", Role::Detector, [32, 32], &["widget"]);
+    m.plugin = Some(stdio(&[Step::ReadLine]));
+    home.config.trust(&m).unwrap();
+    m.plugin = Some(stdio(&[Step::Print("something else")]));
+    let runner = build_runner(&m, &home.paths, &home.config).unwrap();
+    let err = runner.infer_batch(&[&image()], 0.4, &[]).unwrap_err();
+    assert!(matches!(err, RunnerError::UntrustedPlugin { .. }), "{err}");
 }
 
 // ---- stdio ----

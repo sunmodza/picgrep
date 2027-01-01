@@ -638,7 +638,7 @@ mod tests {
         assert!(matches!(err, RunnerError::UntrustedPlugin { .. }));
 
         // After explicit trust confirmation -> executes JSON-RPC over stdio cleanly!
-        cfg.trust_plugin("custom/mock-plugin", "0.1.0");
+        cfg.trust(&manifest).unwrap();
         let trusted = PluginRunner::new(manifest, &cfg).unwrap();
         let outputs = trusted.infer_batch(&[&img], 0.4, &[]).unwrap();
         assert_eq!(outputs.len(), 1);
