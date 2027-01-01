@@ -237,7 +237,7 @@ pub fn release_tag(raw: &str) -> Result<String, String> {
         |l: &str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     if numbers.len() == 3
         && numbers.iter().all(is_number)
-        && pre.map_or(true, |pre| pre.split('.').all(is_label))
+        && pre.is_none_or(|pre| pre.split('.').all(is_label))
     {
         Ok(format!("v{version}"))
     } else {

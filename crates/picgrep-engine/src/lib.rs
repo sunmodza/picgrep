@@ -16,7 +16,7 @@ mod warnings;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -79,6 +79,19 @@ pub struct SearchOptions {
     pub output_path: Option<PathBuf>,
     /// Receives problems that do not stop the search. The default prints them to stderr.
     pub warnings: Warnings,
+    /// Once this is set, the search ends with [`EngineError::Cancelled`] after the images it is working on.
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+
+impl SearchOptions {
+    /// An error if the caller no longer wants the result.
+    pub(crate) fn check_cancelled(&self) -> Result<(), EngineError> {
+        let is_set = |flag: &Arc<AtomicBool>| flag.load(Ordering::Relaxed);
+        if self.cancel.as_ref().is_some_and(is_set) {
+            return Err(EngineError::Cancelled);
+        }
+        Ok(())
+    }
 }
 
 impl Default for SearchOptions {
@@ -96,6 +109,7 @@ impl Default for SearchOptions {
             open_vocab_rank_mode: false,
             output_path: None,
             warnings: Warnings::default(),
+            cancel: None,
         }
     }
 }
@@ -410,6 +424,7 @@ impl SearchEngine {
 
         drop(chunks);
         discover::finish(walker_handle)?;
+        opts.check_cancelled()?;
         if opts.similarity_ref.is_some() {
             similar::drop_outdated(&run.cache);
         }
@@ -499,6 +514,7 @@ struct Run<'a> {
 impl Run<'_> {
     /// Returns `None`, after a warning, for a file that cannot be read or decoded.
     fn search(&self, file: FileToSearch) -> Result<Option<ImageOutcome>, EngineError> {
+        self.opts.check_cancelled()?;
         let count = |counter: &AtomicU64| counter.fetch_add(1, Ordering::Relaxed);
         count(&self.counts.total_scanned);
         let path = file.path.as_path();

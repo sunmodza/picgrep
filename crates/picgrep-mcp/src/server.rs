@@ -47,6 +47,11 @@ impl Cancelled {
         self.0.load(Ordering::Relaxed)
     }
 
+    /// For [`SearchOptions::cancel`](picgrep_engine::SearchOptions::cancel).
+    pub(crate) fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
+    }
+
     /// Ends the tool if the call was cancelled, also from a callback that cannot return an error.
     pub(crate) fn stop_if_set(&self) {
         if self.is_set() {

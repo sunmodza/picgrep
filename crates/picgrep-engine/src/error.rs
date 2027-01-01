@@ -27,6 +27,9 @@ pub enum EngineError {
     /// A bug in picgrep or in a library. Matches may have been reported before it.
     #[error("the search for image files stopped early, so results are missing: {0}")]
     WalkFailed(String),
+    /// The caller set [`SearchOptions::cancel`](crate::SearchOptions::cancel).
+    #[error("the search was cancelled")]
+    Cancelled,
     #[error("contact sheet error: {0}")]
     ContactSheet(String),
 }

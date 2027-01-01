@@ -860,6 +860,7 @@ fn tool_search(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancelled) ->
         similarity_ref,
         output_path: sheet.clone(),
         warnings: warnings.clone(),
+        cancel: Some(cancelled.flag()),
         ..Default::default()
     };
     let (top, limit) = (args.count("top"), args.count("limit"));
@@ -1017,6 +1018,7 @@ fn tool_contact_sheet(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancel
         limit: args.count("limit"),
         output_path: Some(out_path.clone()),
         warnings: warnings.clone(),
+        cancel: Some(cancelled.flag()),
         ..Default::default()
     };
     let mut matches: Vec<MatchRecord> = Vec::new();

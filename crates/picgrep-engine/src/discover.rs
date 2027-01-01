@@ -117,8 +117,9 @@ pub(crate) fn spawn(
     }
 
     let (tx, rx) = bounded::<PathBuf>(512);
-    let recursive = opts.recursive;
+    let (recursive, limits) = (opts.recursive, opts.clone());
     let walker = thread::spawn(move || {
+        let is_cancelled = || limits.check_cancelled().is_err();
         // An earlier sheet at the output path is not one of the user's photos.
         let wanted = |path: &Path| !output.as_ref().is_some_and(|o| o.is(path));
         for target in targets {
@@ -139,12 +140,18 @@ pub(crate) fn spawn(
                         !wanted(&path) || tx.send(path).is_ok()
                     }
                 }
-                Target::Folder(root, excludes) => {
-                    send_images(&root, recursive, excludes, &wanted, &warnings, &tx)
-                }
+                Target::Folder(root, excludes) => send_images(
+                    &root,
+                    recursive,
+                    excludes,
+                    &wanted,
+                    &is_cancelled,
+                    &warnings,
+                    &tx,
+                ),
             };
             // A failed send means the search has stopped early.
-            if !goes_on {
+            if !goes_on || is_cancelled() {
                 return;
             }
         }
@@ -256,12 +263,13 @@ impl Iterator for Chunks {
     }
 }
 
-/// Returns `false` once the receiver is gone.
+/// Returns `false` once the receiver is gone or the search is cancelled.
 fn send_images(
     root: &Path,
     recursive: bool,
     excludes: FolderExcludes,
     wanted: &dyn Fn(&Path) -> bool,
+    is_cancelled: &dyn Fn() -> bool,
     warnings: &Warnings,
     tx: &Sender<PathBuf>,
 ) -> bool {
@@ -289,6 +297,10 @@ fn send_images(
         }
     });
     for entry in wb.build() {
+        // Here and not only per image, because a large tree may hold none.
+        if is_cancelled() {
+            return false;
+        }
         let entry = match entry {
             Ok(entry) => entry,
             Err(err) => {

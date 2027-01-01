@@ -78,19 +78,21 @@ impl SearchEngine {
             let scored: Vec<_> = files
                 .into_par_iter()
                 .map(|file| {
+                    opts.check_cancelled()?;
                     let scored = score_file(file, &cache, &pool, ref_embedding, opts);
                     if scored.is_none() {
                         corrupt_skipped.fetch_add(1, Ordering::Relaxed);
                     }
-                    scored
+                    Ok(scored)
                 })
-                .collect();
+                .collect::<Result<_, EngineError>>()?;
             let (found, stamps): (Vec<_>, Vec<_>) = scored.into_iter().flatten().unzip();
             records.extend(found);
             cache.flush(&stamps.into_iter().flatten().collect::<Vec<_>>());
         }
 
         discover::finish(walker_handle)?;
+        opts.check_cancelled()?;
         drop_outdated(&cache);
 
         rank_records(&mut records, usize::MAX);
