@@ -49,11 +49,19 @@ fn is_default_excluded_dir(name: &str) -> bool {
 
 /// The paths that do not exist. A path that cannot be checked is not one of them.
 pub fn missing_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
-    paths
-        .iter()
-        .filter(|path| matches!(path.try_exists(), Ok(false)))
-        .cloned()
-        .collect()
+    let missing = paths.iter().filter(|path| is_missing(path));
+    missing.cloned().collect()
+}
+
+/// Also true for a name that no file can have, such as `*.jpg` or `file:///C:/a.jpg` on Windows.
+fn is_missing(path: &Path) -> bool {
+    match path.try_exists() {
+        Ok(exists) => !exists,
+        Err(err) => matches!(
+            err.kind(),
+            io::ErrorKind::InvalidFilename | io::ErrorKind::NotADirectory
+        ),
+    }
 }
 
 /// One part of the input, checked before the search starts.
@@ -86,7 +94,7 @@ pub(crate) fn spawn(
             for root in if roots.is_empty() { current } else { roots } {
                 if root.is_file() {
                     targets.push(Target::File(root));
-                } else if !matches!(root.try_exists(), Ok(false)) {
+                } else if !is_missing(&root) {
                     let inside = excludes.inside(&root)?;
                     targets.push(Target::Folder(root, inside));
                 }
@@ -220,10 +228,13 @@ impl ExistingFile {
         })
     }
 
-    /// Compares the names first, so a large scan does not resolve every path.
+    /// Compares the names first, so a large scan does not resolve every path. A link has another name than its target.
     fn is(&self, path: &Path) -> bool {
-        path.file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case(&self.name))
+        let has_name = |own: &OsStr| {
+            path.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(own))
+        };
+        (has_name(&self.name) || self.path.file_name().is_some_and(has_name))
             && path.canonicalize().is_ok_and(|file| file == self.canonical)
     }
 }

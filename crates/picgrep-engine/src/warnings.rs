@@ -1,5 +1,6 @@
 //! Problems that do not stop a search, for stderr, MCP results or the TUI.
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -18,6 +19,9 @@ pub enum WarningKind {
     UnreadableFolder,
     /// An image could not be read or decoded.
     SkippedImage,
+    /// A JPEG ends too early. The rest of the picture is missing, so its results may be wrong.
+    /// Results from the cache do not repeat this.
+    TruncatedImage,
     /// A folder was given on stdin, where only image paths are expected.
     FolderOnStdin,
     /// The exclude patterns match every file that was named one by one, so none of them is searched.
@@ -95,7 +99,8 @@ impl Warnings {
             message,
         };
         if !self.silent {
-            eprintln!("{}", warning.to_line());
+            // `eprintln!` would panic when nobody reads stderr any more, and the results would be lost.
+            let _ = writeln!(io::stderr(), "{}", warning.to_line());
         }
         let mut log = self.log();
         log.total += 1;

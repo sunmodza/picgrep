@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, Rgb, RgbImage, Rgba};
-use picgrep_core::{one_line, BoundingBox, LetterboxAlign};
+use picgrep_core::{BoundingBox, LetterboxAlign};
 use zune_jpeg::JpegDecoder;
 
 pub use self::embedding::compute_visual_embedding;
@@ -169,20 +169,8 @@ pub fn decode_image_bytes_reusing(
     // 3. Fast SIMD JPEG path via zune-jpeg for standard JPEGs (magic 0xFF 0xD8)
     let is_jpeg = bytes.starts_with(&[0xFF, 0xD8]);
     if is_jpeg {
-        // The decoders paint whatever is missing in one color and report success.
-        if !bytes.ends_with(&[0xFF, 0xD9]) {
-            let layout = walk_jpeg(bytes);
-            if layout.cut && layout.scan_bytes < MIN_SCAN_BYTES {
-                return Err(decode_error(path, "the JPEG ends before its image data"));
-            }
-            // Stray bytes between the segments also stop the walk, but the decoders skip them.
-            let has_end = || bytes[layout.len..].windows(2).any(|w| w == [0xFF, 0xD9]);
-            if !layout.complete && !has_end() {
-                eprintln!(
-                    "warning: image `{}` is truncated; results may be wrong",
-                    one_line(&path.display().to_string())
-                );
-            }
+        if !bytes.ends_with(&[0xFF, 0xD9]) && walk_jpeg(bytes).shows_nothing() {
+            return Err(decode_error(path, "the JPEG ends before its image data"));
         }
         match decode_jpeg_fast_with_limit(path, bytes, max_megapixels, buffer, None) {
             Ok(decoded) => return Ok(decoded),
@@ -210,8 +198,17 @@ pub fn decode_image_bytes_reusing(
     }
 }
 
-/// A cut JPEG with less image data than this shows nothing of the picture.
-const MIN_SCAN_BYTES: usize = 64;
+/// Whether `bytes` are a JPEG without its end. The decoders paint whatever is missing in one color and report
+/// success, so the caller has to warn that results may be wrong.
+pub fn jpeg_is_truncated(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(&[0xFF, 0xD8]) || bytes.ends_with(&[0xFF, 0xD9]) {
+        return false;
+    }
+    let layout = walk_jpeg(bytes);
+    // Stray bytes between the segments also stop the walk, but the decoders skip them.
+    let has_end = || bytes[layout.len..].windows(2).any(|w| w == [0xFF, 0xD9]);
+    !layout.complete && !has_end()
+}
 
 /// Decodes the formats of the `image` crate, and the JPEGs that `zune-jpeg` refuses.
 fn decode_with_image_crate(
@@ -401,6 +398,16 @@ struct JpegLayout {
     pixels: u64,
     /// Bytes of coded image data.
     scan_bytes: usize,
+}
+
+impl JpegLayout {
+    /// Whether a cut JPEG has too little image data to show anything of the picture. A small or plain image needs
+    /// few bytes, but at least one bit for each block of 8x8 pixels.
+    fn shows_nothing(&self) -> bool {
+        const FEW_BYTES: usize = 64;
+        let blocks = (self.pixels / 64).max(1);
+        self.cut && self.scan_bytes < FEW_BYTES && (self.scan_bytes as u64) * 8 < blocks
+    }
 }
 
 /// Walks a JPEG from its start marker, stepping over each segment by its length, so the end of an
@@ -1088,10 +1095,27 @@ mod decode_extra_tests {
             assert!(error.contains("ends before its image data"), "{error}");
         }
         let half = &photo[..photo.len() / 2];
-        assert!(!walk_jpeg(half).complete);
+        assert!(!walk_jpeg(half).complete && jpeg_is_truncated(half));
+        assert!(!jpeg_is_truncated(&photo));
         let img = decode_image_bytes(Path::new("a.jpg"), half).unwrap();
         assert_eq!((img.width, img.height), (320, 240));
         assert!(walk_jpeg(&photo).complete);
+    }
+
+    #[test]
+    fn a_small_plain_jpeg_without_its_end_marker_is_used() {
+        for side in [1, 16, 32, 64, 96, 100] {
+            let jpeg = encoded(
+                RgbImage::from_pixel(side, side, Rgb([200, 20, 20])),
+                ImageFormat::Jpeg,
+            );
+            let cut = &jpeg[..jpeg.len() - 2];
+            let whole = decode_image_bytes(Path::new("a.jpg"), &jpeg).unwrap();
+            let img = decode_image_bytes(Path::new("a.jpg"), cut)
+                .unwrap_or_else(|e| panic!("{side} px: {e}"));
+            assert_eq!(img.rgb, whole.rgb, "{side} px");
+            assert!(jpeg_is_truncated(cut) && !jpeg_is_truncated(&jpeg));
+        }
     }
 
     #[test]
@@ -1106,7 +1130,7 @@ mod decode_extra_tests {
         ]
         .concat();
         let layout = walk_jpeg(&stray);
-        assert!(!layout.complete && !layout.cut);
+        assert!(!layout.complete && !layout.cut && !jpeg_is_truncated(&stray));
         let img = decode_image_bytes(Path::new("a.jpg"), &stray).unwrap();
         assert_eq!((img.width, img.height), (48, 32));
         assert_eq!(corners(&img), [RED, GREEN, BLUE]);

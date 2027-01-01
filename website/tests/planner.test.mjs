@@ -181,6 +181,34 @@ test("packs and install commands follow the CLI order", () => {
   assert.equal(plan("-blur doc_table~0.7 @top helmet").coveragePct, 66);
 });
 
+test("very small confidences and very large counts are handled like in the CLI", () => {
+  const cases = {
+    "person~0.0000001 forklift": "person~0.0000001",
+    "person~00.00000010 forklift": "person~0.0000001",
+    "person~0.70 forklift": "person~0.7",
+    "person{18446744073709551615} forklift": "person{18446744073709551615}",
+    "person{2,9007199254740993} forklift": "person{2,9007199254740993}"
+  };
+  for (const [query, prefilter] of Object.entries(cases)) assert.equal(plan(query, STARTER).prefilter, prefilter, query);
+  for (const query of ["person{99999999999999999999999} forklift", "cat{18446744073709551616}", "cat{1,18446744073709551616}"]) {
+    assert.equal(plan(query).error?.code, "E007", query);
+  }
+});
+
+test("a word is listed under the pack that answers it after the installation", () => {
+  const report = plan("oven orange{1}");
+  assert.deepEqual(plain(report.missingPacks.map((p) => [p.id, p.matchedTerms])), [["yolo/coco", ["orange", "oven"]]]);
+  assert.deepEqual(plain(report.usedInstalled), []);
+  assert.ok(report.clauses.every((c) => c.coverage === "registry"));
+  assert.equal(report.readiness, "install");
+});
+
+test("a plan describes the query as the packs to install read it", () => {
+  const report = plan("orange road");
+  const terms = [...report.usedInstalled, ...report.missingPacks].map((p) => [p.id, p.matchedTerms]);
+  assert.deepEqual(plain(terms), [["core/color", ["orange (attr on road)"]], ["seg/segformer", ["road"]]]);
+});
+
 test("the pre-filter keeps every image that the full query could match", () => {
   const cases = {
     "(unicorn | cat) -dark": "-dark",

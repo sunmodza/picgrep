@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use picgrep_core::PicgrepPaths;
+use picgrep_core::{CostTier, PicgrepPaths};
 use picgrep_engine::{
     can_rank, rank_records, MatchRecord, SearchEngine, SearchInput, SearchOptions, WarningKind,
 };
@@ -109,6 +109,27 @@ fn an_or_only_returns_real_matches_and_ranks_them_by_the_best_branch() {
         ["dog80", "cat2_dog60"]
     );
     assert_eq!(top(r#"clip:"a dog" | clip:"a beach""#).len(), 4);
+}
+
+#[test]
+fn the_score_does_not_depend_on_which_model_runs_first() {
+    let tmp = photos(&["dog90_beach60"]);
+    for detector_ms in [1.0, 10_000.0] {
+        let mut packs = Packs::default().cats().clip();
+        for pack in &mut packs.manifests {
+            pack.cost = CostTier::High;
+            let is_detector = pack.id == "yolo/coco";
+            pack.est_ms = Some(if is_detector { detector_ms } else { 100.0 });
+        }
+        let engine = packs.engine(&tmp.path().join(format!("{detector_ms}.sqlite")));
+        let mut opts = quiet();
+        let query = r#"(clip:"a dog" cat) | clip:"a beach""#;
+        let (resolved, _) = engine.plan_query(query).unwrap();
+        opts.set_result_limits(&resolved, Some(5), None);
+        let input = SearchInput::Paths(vec![tmp.path().to_path_buf()]);
+        let (found, _) = search(&engine, query, input, &opts).unwrap();
+        assert_eq!(found[0].similarity_score, Some(0.6), "{detector_ms} ms");
+    }
 }
 
 #[test]

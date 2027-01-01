@@ -325,6 +325,36 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, DslError> {
     Ok(tokens)
 }
 
+/// Writes every `text:"..."` of a valid query as the `text:/regex/` with the same meaning, which has no double
+/// quotes. Windows PowerShell 5.1 and later versions disagree about how to pass a double quote to a program.
+pub fn text_literals_to_regex(query: &str) -> String {
+    let Ok(tokens) = tokenize(query) else {
+        return query.to_string();
+    };
+    let mut out = String::new();
+    let mut copied = 0;
+    for window in tokens.windows(3) {
+        let literal = &window[2];
+        let (TokenKind::Ident(keyword), TokenKind::Colon, TokenKind::StringLit(text)) =
+            (&window[0].kind, &window[1].kind, &literal.kind)
+        else {
+            continue;
+        };
+        if keyword == "text" {
+            let pattern = regex::escape(text)
+                .replace('/', r"\/")
+                .replace('"', r"\x22")
+                .replace('\n', r"\n")
+                .replace('\t', r"\t");
+            out.push_str(&query[copied..literal.span.start]);
+            out.push_str(&format!("/{pattern}/"));
+            copied = literal.span.end;
+        }
+    }
+    out.push_str(&query[copied..]);
+    out
+}
+
 /// End of the identifier that continues at `pos`.
 ///
 /// Identifiers can include letters, digits, `_`, and internal `-` (e.g. `left-of`, `top-right`), never a trailing `-`.

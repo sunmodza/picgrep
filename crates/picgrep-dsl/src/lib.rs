@@ -14,6 +14,7 @@ pub use error::{Diagnostic, DslError, Span};
 pub use eval::{
     evaluate, evaluate_partial, EvalContext, EvalResult, EvalTraceNode, MatchedBox, TriBool,
 };
+pub use lexer::text_literals_to_regex;
 pub use normalize::normalize_expr;
 pub use parser::parse_query;
 pub use scope::{
@@ -432,6 +433,54 @@ mod tests {
     fn diag_invalid_regex() {
         let err = parse_query(r#"text:/[unclosed/"#).unwrap_err();
         assert!(err.to_string().contains("E005"));
+    }
+
+    #[test]
+    fn a_text_without_quotes_gets_a_form_that_every_shell_keeps() {
+        let err = parse_query("text:Error 500").unwrap_err().to_string();
+        assert!(err.contains("E005"), "{err}");
+        assert!(err.contains("shell removed the quotes"), "{err}");
+        assert!(err.contains("`text:/Error 500/`"), "{err}");
+    }
+
+    #[test]
+    fn a_text_literal_as_regex_finds_the_same_text() {
+        for (query, expected) in [
+            (r#"text:"Exit sign" sofa"#, "text:/Exit sign/ sofa"),
+            (
+                r#"-text:"a.b"~0.5{2} @top | text: "50%""#,
+                r"-text:/a\.b/~0.5{2} @top | text: /50%/",
+            ),
+            (r#"text:"INV-1/2""#, r"text:/INV\-1\/2/"),
+            (
+                r#"clip:"a text:" text:/"x"/"#,
+                r#"clip:"a text:" text:/"x"/"#,
+            ),
+            (r#"foo-text:"x""#, r#"foo-text:"x""#),
+            (r#"text:"open"#, r#"text:"open"#),
+        ] {
+            assert_eq!(text_literals_to_regex(query), expected);
+        }
+        for text in [
+            "say \"hi\"",
+            r"C:\new [1] (a|b)*",
+            "a\nb\tc",
+            "ราคา 5$",
+            "a/b#&~",
+            "",
+        ] {
+            let escaped = text.replace('\\', r"\\").replace('"', "\\\"");
+            let query = text_literals_to_regex(&format!("text:\"{escaped}\""));
+            assert!(!query.contains(['"', '\n']), "{query}");
+            let Expr::Ocr(ocr) = parse_query(&query).unwrap() else {
+                panic!("{query} is no OCR predicate");
+            };
+            let OcrPattern::Regex(pattern) = ocr.pattern else {
+                panic!("{query} has no regex");
+            };
+            let found = regex::Regex::new(&pattern).unwrap().find(text).unwrap();
+            assert_eq!(found.as_str(), text);
+        }
     }
 
     #[test]
