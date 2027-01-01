@@ -54,13 +54,17 @@
             <button class="preset-chip" type="button" data-plan='-blur person text:/INV-\d+/ near forklift'>Hybrid vLLM: person + INV + forklift</button>
             <button class="preset-chip" type="button" data-plan="-blur face{2} -nsfw -artificial doc_table">Multi-Pack: face + moderation + PDF</button>
             <button class="preset-chip" type="button" data-plan="-blur red mug~0.8 left-of laptop @center">Spatial + Color: red mug left-of laptop</button>
-            <button class="preset-chip" type="button" data-plan="-blur smiling:person near mug">Hybrid vLLM: smiling:person</button>
-            <button class="preset-chip" type="button" data-plan="orange">Collision: orange</button>
+            <button class="preset-chip" type="button" data-plan="-blur smiling:person near mug">Emotion: smiling:person near mug</button>
+            <button class="preset-chip" type="button" data-plan="orange" data-plan-packs="core/color yolo/coco">Collision: orange</button>
             <button class="preset-chip" type="button" data-plan="blur on sofa">Role check: blur on sofa</button>
           </div>
 
           <div class="controls-row" style="margin-bottom:0">
-            <input id="planner-input" class="input input-mono" type="text" placeholder='Type any query, e.g. -blur person text:/INV-\d+/ near forklift' />
+            <input id="planner-input" class="input input-mono" type="text" aria-label="Scene query" spellcheck="false" autocapitalize="off" placeholder='Type any query, e.g. -blur person text:/INV-\d+/ near forklift' />
+            <select id="shell-select" class="select" aria-label="Shell for copied commands">
+              <option value="posix">Commands for macOS / Linux</option>
+              <option value="powershell">Commands for Windows PowerShell 5.1</option>
+            </select>
           </div>
 
           <div id="installed-toggles" class="installed-toggles"></div>
@@ -79,7 +83,7 @@
         </div>
 
         <div class="controls-row">
-          <input id="usecase-search" class="input" type="search" placeholder="Search workflows: playwright, nsfw, deepfake, cctv, anpr, pdf, helmet, custom onnx..." />
+          <input id="usecase-search" class="input" type="search" aria-label="Search use cases" placeholder="Search workflows: playwright, nsfw, deepfake, cctv, anpr, pdf, helmet, custom onnx..." />
           <div class="tabs">
             <button class="tab active" data-uc-filter="all">All</button>
             <button class="tab" data-uc-filter="deterministic">Local Packs Only</button>

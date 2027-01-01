@@ -15,7 +15,8 @@
     packCommercialOnly: false,
     packSort: "recommended",
     installed: new Set(["core/quality", "core/color"]),
-    planQuery: '-blur person text:/INV-\\d+/ near forklift'
+    planQuery: '-blur person text:/INV-\\d+/ near forklift',
+    shell: "posix"
   };
 
   function esc(str) {
@@ -26,155 +27,561 @@
       .replace(/"/g, "&quot;");
   }
 
+  const copyTimers = new WeakMap();
+
   function copyText(text, btn) {
-    const done = () => {
+    const done = (ok) => {
       if (!btn) return;
-      const orig = btn.textContent;
-      btn.textContent = "Copied!";
-      setTimeout(() => { btn.textContent = orig; }, 1200);
+      // Remember the label once: a second click must not save "Copied!" as the original.
+      btn.dataset.label ??= btn.textContent;
+      btn.textContent = ok ? "Copied!" : "Copy failed";
+      clearTimeout(copyTimers.get(btn));
+      copyTimers.set(btn, setTimeout(() => { btn.textContent = btn.dataset.label; }, 1200));
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+      navigator.clipboard.writeText(text).then(() => done(true)).catch(() => done(fallbackCopy(text)));
     } else {
-      fallbackCopy(text, done);
+      done(fallbackCopy(text));
     }
   }
 
-  function fallbackCopy(text, cb) {
+  function fallbackCopy(text) {
     const ta = document.createElement("textarea");
     ta.value = text;
     ta.style.position = "fixed";
     ta.style.opacity = "0";
     document.body.appendChild(ta);
     ta.select();
-    try { document.execCommand("copy"); } catch (_) {}
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (_) {}
     document.body.removeChild(ta);
-    cb();
+    return ok;
   }
 
-  function resolveTermInPack(pack, lower) {
-    if (pack.aliases && pack.aliases[lower]) return pack.aliases[lower];
-    if (pack.classes && pack.classes.includes(lower)) return lower;
-    if (pack.tags && pack.tags.includes(lower)) return lower;
-    return null;
+  // ---------- Shell helpers ----------
+  const isWindows = () => /Win/i.test(navigator.platform || navigator.userAgent || "");
+
+  // Quotes one argument so that the shell hands the exact text to picgrep.
+  function shellQuote(text, shell) {
+    const str = String(text);
+    if (shell === "powershell") {
+      // Windows PowerShell 5.1 does not escape embedded quotes for native programs, so each one needs a backslash,
+      // and backslashes directly before it must be doubled.
+      return "'" + str.replace(/(\\*)"/g, '$1$1\\"').replace(/'/g, "''") + "'";
+    }
+    return "'" + str.replace(/'/g, "'\\''") + "'";
   }
 
-  function isDeterministicPack(pack) {
-    return !pack.is_ecosystem && pack.role !== "open_vocab" && pack.role !== "vlm";
+  // `a && b` is a syntax error in Windows PowerShell 5.1.
+  function shellChain(cmd, shell) {
+    return shell === "powershell" ? cmd.replace(/ && /g, "; ") : cmd;
+  }
+
+  // ---------- Scene Query DSL (mirrors crates/picgrep-dsl lexer.rs, parser.rs and scope.rs) ----------
+  const MAX_NESTING = 32;
+  const FRAME_ANCHORS = [
+    "top", "bottom", "left", "right", "center", "top-left", "top-right", "bottom-left", "bottom-right"
+  ];
+  const IDENT_RE = /^(?:[A-Za-z_]|\d+[A-Za-z_])[A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*$/;
+  const PUNCT = {
+    "|": "pipe", ",": "comma", "+": "plus", "-": "minus", "?": "question", "*": "star", "~": "tilde",
+    "@": "at", ":": "colon", "(": "lparen", ")": "rparen", "{": "lbrace", "}": "rbrace"
+  };
+
+  // `incomplete` marks input that only needs more typing, so the page can stay calm about it.
+  class QueryError extends Error {
+    constructor(code, message, incomplete = false) {
+      super(message);
+      this.code = code;
+      this.incomplete = incomplete;
+    }
   }
 
   function tokenizeQuery(input) {
     const tokens = [];
-    let i = 0;
-    while (i < input.length) {
-      const ch = input[i];
-      if (/\s/.test(ch)) { i++; continue; }
-      if ("()|,".includes(ch)) { tokens.push({ type: "punct", value: ch }); i++; continue; }
-      if (ch === "+" && (i + 1 >= input.length || /\s/.test(input[i + 1]))) {
-        tokens.push({ type: "punct", value: "+" }); i++; continue;
+    let pos = 0;
+    let braceDepth = 0;
+    const push = (kind, value, ws) => tokens.push({ kind, value, ws });
+
+    while (pos < input.length) {
+      const before = pos;
+      while (pos < input.length && " \t\n\r\f".includes(input[pos])) pos++;
+      const ws = pos > before;
+      if (pos >= input.length) break;
+      const ch = input[pos];
+
+      if (Object.hasOwn(PUNCT, ch)) {
+        if (ch === "{") braceDepth++;
+        if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+        push(PUNCT[ch], ch, ws);
+        pos++;
+        continue;
       }
-      if (input.slice(i, i + 5).toLowerCase() === "text:") {
-        let j = i + 5;
-        if (input[j] === '"' || input[j] === "/") {
-          const delim = input[j]; j++;
-          while (j < input.length && input[j] !== delim) { if (input[j] === "\\") j++; j++; }
-          if (j < input.length) j++;
-          while (j < input.length && !/[\s()|,]/.test(input[j])) j++;
-          tokens.push({ type: "ocr", value: input.slice(i, j) });
-          i = j; continue;
+
+      if (ch === '"' || ch === "/") {
+        let value = "";
+        let closed = false;
+        pos++;
+        while (pos < input.length) {
+          const c = input[pos];
+          if (c === "\\" && pos + 1 < input.length) {
+            const next = input[pos + 1];
+            if (ch === "/") value += next === "/" ? "/" : "\\" + next;
+            else value += { n: "\n", t: "\t", '"': '"', "\\": "\\" }[next] ?? "\\" + next;
+            pos += 2;
+          } else if (c === ch) {
+            pos++;
+            closed = true;
+            break;
+          } else {
+            value += c;
+            pos++;
+          }
         }
+        if (!closed) {
+          throw new QueryError("E001", `unterminated ${ch === "/" ? "regex" : "string"} literal: close it with \`${ch}\``, true);
+        }
+        push(ch === "/" ? "regex" : "string", value, ws);
+        continue;
       }
-      if (ch === "@") {
-        let j = i + 1;
-        while (j < input.length && /[a-zA-Z0-9_-]/.test(input[j])) j++;
-        tokens.push({ type: "anchor", value: input.slice(i, j) });
-        i = j; continue;
+
+      const rest = input.slice(pos);
+      const prev = tokens[tokens.length - 1];
+      const afterTilde = Boolean(prev && prev.kind === "tilde" && !ws);
+      const digitWord = /^\d+[A-Za-z_]/.test(rest) && braceDepth === 0 && !afterTilde;
+      if (/^\d/.test(rest) && !digitWord) {
+        const raw = rest.match(/^[\d.]+/)[0];
+        if (afterTilde && /^[A-Za-z_]/.test(rest.slice(raw.length))) {
+          throw new QueryError("E006", `put a space after the confidence \`~${raw}\``);
+        }
+        push("number", raw, ws);
+        pos += raw.length;
+        continue;
       }
-      if (ch === "-") {
-        if (input[i + 1] === "(") { tokens.push({ type: "neg", value: "-" }); i++; continue; }
-        let j = i + 1;
-        while (j < input.length && !/[\s()|,]/.test(input[j])) j++;
-        const word = input.slice(i + 1, j);
-        if (word.length > 0) { tokens.push({ type: "term", value: word, negated: true }); i = j; continue; }
+      const ident = rest.match(/^[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*/);
+      if (ident) {
+        push("ident", ident[0], ws);
+        pos += ident[0].length;
+        continue;
       }
-      let j = i;
-      while (j < input.length && !/[\s()|,]/.test(input[j])) j++;
-      const raw = input.slice(i, j);
-      if (SPATIAL_OPS.has(raw.toLowerCase())) tokens.push({ type: "spatial", value: raw.toLowerCase() });
-      else tokens.push({ type: "term", value: raw, negated: false });
-      i = j;
+      throw new QueryError("E001", `unexpected character \`${String.fromCodePoint(input.codePointAt(pos))}\``);
     }
+
+    push("eof", "", false);
     return tokens;
   }
 
-  function parseTermToken(raw) {
-    let s = raw;
-    let conf = null;
-    const tilde = s.indexOf("~");
-    if (tilde !== -1) { conf = parseFloat(s.slice(tilde + 1)); s = s.slice(0, tilde); }
-    let quantifier = "";
-    const qMatch = s.match(/(\{\d+(?:,\d*)?\}|[?*+])$/);
-    if (qMatch) { quantifier = qMatch[1]; s = s.slice(0, -quantifier.length); }
-    let namespace = null;
-    let inlineAttrs = [];
-    let name = s;
-    if (s.includes(":")) {
-      const parts = s.split(":");
-      name = parts[parts.length - 1];
-      const prefix = parts[0];
-      const isNs = DATA.packs.some(
-        (p) => p.namespace.toLowerCase() === prefix.toLowerCase() || p.id.toLowerCase() === prefix.toLowerCase()
-      );
-      if (isNs && parts.length === 2) namespace = prefix.toLowerCase();
-      else inlineAttrs = parts.slice(0, -1);
+  // Rust's regex crate has no look-around or back-references. Everything else is close enough to JavaScript.
+  function regexProblem(pattern) {
+    const bare = pattern.replace(/\\\\/g, "");
+    if (/\(\?<?[=!]/.test(bare)) return "look-around is not supported";
+    if (/\\[1-9]/.test(bare)) return "backreferences are not supported";
+    const js = pattern
+      .replace(/\(\?P</g, "(?<")
+      .replace(/\(\?[imsxuU-]+\)/g, "")
+      .replace(/\(\?[imsxuU-]+:/g, "(?:")
+      .replace(/([*+?}])[*+]+/g, "$1");
+    try {
+      new RegExp(js);
+      return null;
+    } catch (e) {
+      return e.message.replace(/^Invalid regular expression: /, "");
     }
-    return { raw, name, namespace, inlineAttrs, quantifier, conf, anchors: [] };
+  }
+
+  function parseQuery(input) {
+    if (!input.trim()) throw new QueryError("E001", "empty query", true);
+    const tokens = tokenizeQuery(input);
+    let pos = 0;
+    let depth = 0;
+    const peek = () => tokens[pos];
+    const at = (...kinds) => kinds.includes(peek().kind);
+    const advance = () => tokens[pos + 1 < tokens.length ? pos++ : pos];
+    const fail = (code, message) => { throw new QueryError(code, message, at("eof")); };
+
+    function parseOr() {
+      const branches = [parseAnd()];
+      while (at("pipe")) {
+        advance();
+        if (at("eof", "rparen", "pipe")) fail("E002", "expected an expression after `|`");
+        branches.push(parseAnd());
+      }
+      return branches.length === 1 ? branches[0] : { t: "or", items: branches };
+    }
+
+    function parseAnd() {
+      const items = [parseUnary()];
+      const seps = [];
+      while (!at("eof", "pipe", "rparen")) {
+        // `cat + dog` is AND, while `cat+` is a quantifier and was consumed with its term.
+        if (at("comma") || (at("plus") && peek().ws)) {
+          const op = advance().value;
+          if (at("eof", "rparen", "pipe")) fail("E002", `expected an expression after \`${op}\``);
+          seps.push("explicit");
+        } else {
+          seps.push("space");
+        }
+        items.push(parseUnary());
+      }
+      return items.length === 1 ? items[0] : { t: "and", items, seps };
+    }
+
+    function parseUnary() {
+      if (!at("minus")) return parseRelation();
+      advance();
+      if (at("eof", "rparen", "pipe", "comma")) fail("E002", "expected a term or group after `-`");
+      return { t: "not", inner: parseRelation() };
+    }
+
+    function parseRelation() {
+      const lhs = parsePrimary();
+      if (!at("ident") || !SPATIAL_OPS.has(peek().value)) return lhs;
+      const rel = advance().value;
+      if (lhs.t === "group") throw new QueryError("E003", `the left side of \`${rel}\` must be an object or \`text:\` term, not a group`);
+      if (at("eof", "rparen", "pipe", "comma")) fail("E002", `expected a target object after \`${rel}\``);
+      const rhs = parsePrimary();
+      if (rhs.t === "group") throw new QueryError("E003", `the right side of \`${rel}\` must be an object or \`text:\` term, not a group`);
+      return { t: "spatial", lhs, rel, rhs };
+    }
+
+    const atOcr = () => at("ident") && peek().value === "text" && tokens[pos + 1].kind === "colon";
+
+    function parsePrimary() {
+      if (at("lparen")) {
+        if (++depth > MAX_NESTING) throw new QueryError("E002", "query is nested too deeply");
+        advance();
+        if (at("rparen")) fail("E002", "empty group `()`");
+        const inner = parseOr();
+        if (!at("rparen")) fail("E002", "unclosed parenthesis `(`");
+        advance();
+        depth--;
+        const q = parseQuantifier();
+        return { t: "group", inner, q, anchors: parseAnchors() };
+      }
+      if (at("at")) {
+        const anchor = parseAnchor();
+        if (!at("ident")) fail("E004", `frame anchor \`@${anchor}\` is not attached to any term`);
+        const leaf = atOcr() ? parseOcr() : parseTerm();
+        leaf.anchors.unshift(anchor);
+        leaf.leading = 1;
+        return leaf;
+      }
+      if (atOcr()) return parseOcr();
+      if (at("ident")) return parseTerm();
+      return fail("E002", at("eof") ? "expected a term, `text:...` or `(`" : `expected a term, \`text:...\` or \`(\` but found \`${peek().value}\``);
+    }
+
+    // `~conf` and the quantifier are accepted in either order.
+    function parseModifiers(leaf) {
+      leaf.conf = parseConfidence();
+      leaf.q = parseQuantifier();
+      if (leaf.conf === null) leaf.conf = parseConfidence();
+      leaf.anchors = parseAnchors();
+      return leaf;
+    }
+
+    function parseOcr() {
+      advance();
+      advance();
+      if (!at("string", "regex")) fail("E005", "expected a quoted string or `/regex/` after `text:`");
+      const tok = advance();
+      if (tok.kind === "regex") {
+        const problem = regexProblem(tok.value);
+        if (problem) throw new QueryError("E005", `invalid regular expression: ${problem}`);
+      }
+      return parseModifiers({ t: "ocr", regex: tok.kind === "regex", value: tok.value });
+    }
+
+    function parseTerm() {
+      const first = advance().value;
+      if (SPATIAL_OPS.has(first) && !at("colon")) {
+        fail("E002", `\`${first}\` must stand between two objects, e.g. \`cat ${first} sofa\``);
+      }
+      let prefix = null;
+      let name = first;
+      let quoted = false;
+      if (at("colon") && !peek().ws) {
+        advance();
+        if (!at("ident", "string") || peek().ws) fail("E002", `expected a class or tag name after \`${first}:\``);
+        quoted = at("string");
+        prefix = first;
+        name = advance().value;
+      }
+      return parseModifiers({ t: "term", prefix, name, quoted, attrs: [] });
+    }
+
+    function parseConfidence() {
+      if (!at("tilde") || peek().ws) return null;
+      advance();
+      if (!at("number") || peek().ws) fail("E006", "expected a number between 0 and 1 after `~`");
+      const raw = advance().value;
+      if (!(Number(raw) >= 0 && Number(raw) <= 1)) throw new QueryError("E006", `confidence \`${raw}\` must be between 0 and 1`);
+      return raw;
+    }
+
+    function parseQuantifier() {
+      if (peek().ws) return null;
+      if (at("question")) { advance(); return { min: 0, max: 1 }; }
+      if (at("plus")) { advance(); return { min: 1, max: null }; }
+      if (at("star")) { advance(); return { min: 0, max: null }; }
+      if (!at("lbrace")) return null;
+      advance();
+      const count = () => {
+        if (!at("number") || !/^\d+$/.test(peek().value)) fail("E007", "expected a whole number in the quantifier: `{2}`, `{1,3}` or `{2,}`");
+        return Number(advance().value);
+      };
+      const min = count();
+      let max = min;
+      if (at("comma")) {
+        advance();
+        max = at("rbrace") ? null : count();
+      }
+      if (!at("rbrace")) fail("E007", "unclosed quantifier `{`");
+      advance();
+      if (max !== null && min > max) throw new QueryError("E007", `invalid quantifier \`{${min},${max}}\`: the minimum is larger than the maximum`);
+      return { min, max };
+    }
+
+    function parseAnchors() {
+      const anchors = [];
+      while (at("at")) anchors.push(parseAnchor());
+      return anchors;
+    }
+
+    function parseAnchor() {
+      advance();
+      if (!at("ident") || peek().ws) fail("E004", "expected a region name after `@`");
+      const name = advance().value;
+      if (!FRAME_ANCHORS.includes(name)) {
+        // While `@top-le` is being typed it is not wrong yet.
+        const typing = at("eof") && FRAME_ANCHORS.some((a) => a.startsWith(name));
+        throw new QueryError("E004", `unknown frame anchor \`@${name}\`: use ${FRAME_ANCHORS.map((a) => "@" + a).join(", ")}`, typing);
+      }
+      return name;
+    }
+
+    const ast = parseOr();
+    if (!at("eof")) fail("E002", `unexpected \`${peek().value}\``);
+    return ast;
+  }
+
+  // ---------- Printing an AST back to a query that parses to the same AST ----------
+  const escapeLiteral = (s) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\t/g, "\\t");
+
+  function formatQuantifier(q) {
+    if (!q) return "";
+    if (q.min === 0 && q.max === 1) return "?";
+    if (q.max === null) return q.min === 0 ? "*" : q.min === 1 ? "+" : `{${q.min},}`;
+    return q.min === q.max ? `{${q.min}}` : `{${q.min},${q.max}}`;
+  }
+
+  function formatLeaf(leaf) {
+    const tail = (leaf.conf === null ? "" : `~${leaf.conf}`) + formatQuantifier(leaf.q) +
+      leaf.anchors.map((a) => ` @${a}`).join("");
+    if (leaf.t === "ocr") {
+      return (leaf.regex ? `text:/${leaf.value.replace(/\//g, "\\/")}/` : `text:"${escapeLiteral(leaf.value)}"`) + tail;
+    }
+    const name = leaf.quoted || !IDENT_RE.test(leaf.name) ? `"${escapeLiteral(leaf.name)}"` : leaf.name;
+    return leaf.attrs.map((a) => a + " ").join("") + (leaf.prefix ? leaf.prefix + ":" : "") + name + tail;
+  }
+
+  function formatQuery(node) {
+    switch (node.t) {
+      case "or":
+        return node.items.map(formatQuery).join(" | ");
+      case "and":
+        return node.items.map((it, i) => {
+          const text = it.t === "or" ? `(${formatQuery(it)})` : formatQuery(it);
+          // A lone color followed by a space would turn into an attribute of the next term.
+          const sep = i + 1 === node.items.length ? "" : isBareEnricher(it) ? ", " : " ";
+          return text + sep;
+        }).join("");
+      case "not": {
+        const inner = node.inner;
+        const plain = inner.t === "ocr" || inner.t === "group" || (inner.t === "term" && !inner.attrs.length) ||
+          (inner.t === "spatial" && !(inner.lhs.attrs || []).length);
+        return plain ? `-${formatQuery(inner)}` : `-(${formatQuery(inner)})`;
+      }
+      case "spatial":
+        return `${formatLeaf(node.lhs)} ${node.rel} ${formatLeaf(node.rhs)}`;
+      case "group":
+        return `(${formatQuery(node.inner)})${formatQuantifier(node.q)}${node.anchors.map((a) => ` @${a}`).join("")}`;
+      default:
+        return formatLeaf(node);
+    }
+  }
+
+  // ---------- Resolving terms against the packs (mirrors crates/picgrep-engine/src/advisor.rs) ----------
+  const YOLO_DEFAULT = "yolo/coco";
+  const OCR_DEFAULT = "ocr/rapid";
+  const BOX_RUNNERS = new Set(["onnx-yolo", "onnx-detr"]);
+
+  function resolveTermInPack(pack, term) {
+    const canon = Object.hasOwn(pack.aliases || {}, term) ? pack.aliases[term] : term;
+    return (pack.classes || []).includes(canon) || (pack.tags || []).includes(canon) ? canon : null;
+  }
+
+  // The exact spelling wins, and lower case is only tried when no pack knows it.
+  function packsWithTerm(packs, term) {
+    for (const spelling of new Set([term, term.toLowerCase()])) {
+      const found = [];
+      for (const pack of packs) {
+        const canon = resolveTermInPack(pack, spelling);
+        if (canon !== null) found.push({ pack, canon });
+      }
+      if (found.length) return found;
+    }
+    return [];
+  }
+
+  function packsInNamespace(prefix) {
+    for (const ns of new Set([prefix, prefix.toLowerCase()])) {
+      const found = DATA.packs.filter((p) => p.namespace === ns || p.id === ns);
+      if (found.length) return found;
+    }
+    return [];
+  }
+
+  const compareKeys = (a, b) => {
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] < b[i]) return -1;
+      if (a[i] > b[i]) return 1;
+    }
+    return 0;
+  };
+  const minBy = (list, key) => list.reduce((best, x) => (best === null || compareKeys(key(x), key(best)) < 0 ? x : best), null);
+  const withRole = (role) => DATA.packs.filter((p) => p.role === role);
+
+  // A lone `red` or `smiling` that may describe the noun after it. A leading anchor (`@center red mug`) is fine.
+  function isBareEnricher(node) {
+    return node.t === "term" && !node.prefix && !node.quoted && !node.attrs.length && !node.q && node.conf === null &&
+      node.anchors.length === (node.leading || 0) &&
+      packsWithTerm(withRole("enricher"), node.name).length > 0 &&
+      packsWithTerm(withRole("detector"), node.name).length === 0;
+  }
+
+  function isDetectorTerm(node) {
+    if (node.t !== "term" || node.quoted) return false;
+    const ns = node.prefix ? packsInNamespace(node.prefix) : [];
+    return packsWithTerm((ns.length ? ns : DATA.packs).filter((p) => p.role === "detector"), node.name).length > 0;
+  }
+
+  // `gray red mug` -> one `mug` term with the attributes `gray` and `red`; also on the right side of a relation.
+  function foldAttributes(node) {
+    if (node.t === "not" || node.t === "group") return { ...node, inner: foldAttributes(node.inner) };
+    if (node.t === "or") return { ...node, items: node.items.map(foldAttributes) };
+    if (node.t !== "and") return node;
+
+    const describe = (adj, noun) => ({
+      ...noun,
+      attrs: [adj.name, ...noun.attrs],
+      anchors: [...adj.anchors, ...noun.anchors],
+      leading: (adj.leading || 0) + (noun.leading || 0)
+    });
+    const source = node.items.map(foldAttributes);
+    const items = [];
+    const seps = [];
+    for (let i = source.length - 1; i >= 0; i--) {
+      const cur = source[i];
+      const next = items[0];
+      if (next && node.seps[i] === "space") {
+        if (isBareEnricher(cur) && isDetectorTerm(next)) { items[0] = describe(cur, next); continue; }
+        if (isBareEnricher(cur) && next.t === "spatial" && isDetectorTerm(next.lhs)) {
+          items[0] = { ...next, lhs: describe(cur, next.lhs) };
+          continue;
+        }
+        if (cur.t === "spatial" && isBareEnricher(cur.rhs) && isDetectorTerm(next)) {
+          items[0] = { ...cur, rhs: describe(cur.rhs, next) };
+          continue;
+        }
+      }
+      if (next) seps.unshift(node.seps[i]);
+      items.unshift(cur);
+    }
+    return items.length === 1 ? items[0] : { ...node, items, seps };
+  }
+
+  // An anchor on a group applies to every term inside it, and to the subject of a relation.
+  function pushAnchorsDown(node, anchors) {
+    const add = (leaf) => ({ ...leaf, anchors: [...leaf.anchors, ...anchors] });
+    switch (node.t) {
+      case "or":
+      case "and":
+        return { ...node, items: node.items.map((it) => pushAnchorsDown(it, anchors)) };
+      case "not":
+        return { ...node, inner: pushAnchorsDown(node.inner, anchors) };
+      case "group":
+        return { ...node, anchors: [], inner: pushAnchorsDown(node.inner, [...node.anchors, ...anchors]) };
+      case "spatial":
+        return { ...node, lhs: add(node.lhs) };
+      default:
+        return add(node);
+    }
+  }
+
+  // Loosest and tightest local query around the original one. `over` never rejects an image that the full query
+  // accepts, `under` never accepts one that it rejects; `null` means that nothing useful is known locally.
+  // Negation swaps the two, which is why an OR or a NOT with an unknown term cannot simply lose that term.
+  function prefilterOver(node) {
+    switch (node.t) {
+      case "and": return joinParts(node, node.items.map(prefilterOver), false);
+      case "or": return joinParts(node, node.items.map(prefilterOver), true);
+      case "not": return negate(prefilterUnder(node.inner));
+      case "group":
+        if (!node.q) return prefilterOver(node.inner);
+        if (isFullyLocal(node)) return node;
+        return node.q.min >= 1 ? prefilterOver(node.inner) : null;
+      case "spatial":
+        if (isFullyLocal(node)) return node;
+        return joinParts({ t: "and" }, [atLeast(node.lhs), atLeast(node.rhs)], false);
+      default: return node.status === "local" ? node : atLeast(node);
+    }
+  }
+
+  function prefilterUnder(node) {
+    switch (node.t) {
+      case "and": return joinParts(node, node.items.map(prefilterUnder), true);
+      case "or": return joinParts(node, node.items.map(prefilterUnder), false);
+      case "not": return negate(prefilterOver(node.inner));
+      case "group":
+        return node.q ? (isFullyLocal(node) ? node : null) : prefilterUnder(node.inner);
+      default: return isFullyLocal(node) ? node : null;
+    }
+  }
+
+  const negate = (node) => node && { t: "not", inner: node };
+
+  function joinParts(node, parts, needAll) {
+    const known = parts.filter(Boolean);
+    if (!known.length || (needAll && known.length < parts.length)) return null;
+    if (known.length === 1) return known[0];
+    return { t: node.t, items: known.flatMap((p) => (p.t === node.t ? p.items : [p])) };
+  }
+
+  // Once a relation or an attribute is dropped, only the lower bound of a count still holds.
+  function atLeast(leaf) {
+    if (leaf.status !== "local" && leaf.status !== "attr-unknown") return null;
+    if (leaf.q && leaf.q.min === 0) return null;
+    const attrs = leaf.status === "local" ? { attrs: leaf.attrs, prefix: leaf.prefix } : { attrs: [], prefix: leaf.namespace };
+    return { ...leaf, ...attrs, q: leaf.q && { min: leaf.q.min, max: null } };
+  }
+
+  function isFullyLocal(node) {
+    if (node.items) return node.items.every(isFullyLocal);
+    if (node.t === "spatial") return isFullyLocal(node.lhs) && isFullyLocal(node.rhs);
+    return node.inner ? isFullyLocal(node.inner) : node.status === "local";
   }
 
   function adviseQueryClient(query, installedSet) {
     const trimmed = query.trim();
     if (!trimmed) return null;
 
-    const rawTokens = tokenizeQuery(trimmed);
-    const tokens = [];
-    for (let i = 0; i < rawTokens.length; i++) {
-      const tk = rawTokens[i];
-      if (tk.type === "anchor") {
-        const prev = tokens[tokens.length - 1];
-        if (prev && (prev.type === "term" || prev.type === "ocr")) {
-          prev.anchors = prev.anchors || [];
-          prev.anchors.push(tk.value);
-        }
-        continue;
-      }
-      tokens.push({ ...tk, anchors: [] });
-    }
-
-    for (let i = 0; i < tokens.length; i++) {
-      if (tokens[i].type === "spatial") {
-        if (tokens[i - 1]) tokens[i - 1].inSpatial = true;
-        if (tokens[i + 1]) tokens[i + 1].inSpatial = true;
-      }
-    }
-
-    const folded = [];
-    for (let i = 0; i < tokens.length; i++) {
-      const cur = tokens[i];
-      const next = tokens[i + 1];
-      if (cur.type === "term" && !cur.negated && next && next.type === "term" && !next.negated) {
-        const curParsed = parseTermToken(cur.value);
-        const nextParsed = parseTermToken(next.value);
-        const curLower = curParsed.name.toLowerCase();
-        const nextLower = nextParsed.name.toLowerCase();
-        const isEnricher = DATA.packs.some((p) => p.role === "enricher" && resolveTermInPack(p, curLower))
-          && !DATA.packs.some((p) => p.role === "detector" && resolveTermInPack(p, curLower));
-        const isDetector = DATA.packs.some((p) => p.role === "detector" && resolveTermInPack(p, nextLower));
-        if (isEnricher && isDetector && !curParsed.namespace && !curParsed.quantifier) {
-          next.foldedAttrs = (next.foldedAttrs || []).concat([curParsed.name]);
-          continue;
-        }
-      }
-      folded.push(cur);
+    let ast;
+    try {
+      ast = pushAnchorsDown(foldAttributes(parseQuery(trimmed)), []);
+    } catch (e) {
+      if (!(e instanceof QueryError)) throw e;
+      return { query: trimmed, readiness: "error", error: { code: e.code, message: e.message, incomplete: e.incomplete } };
     }
 
     const packTerms = new Map();
@@ -182,181 +589,213 @@
     const clauses = [];
     const warnings = [];
     const notes = [];
-    const detFragments = [];
     let hasFix = false;
 
-    const addPackTerm = (packId, label) => {
-      if (!packTerms.has(packId)) packTerms.set(packId, new Set());
-      packTerms.get(packId).add(label);
+    const isInstalled = (p) => installedSet.has(p.id);
+    const costKey = (p) => [!isInstalled(p), COST_ORDER[p.cost], p.est_ms, p.id];
+
+    const usePack = (pack, label, expr, what) => {
+      if (!packTerms.has(pack.id)) packTerms.set(pack.id, new Set());
+      packTerms.get(pack.id).add(label);
+      const size = pack.download_mb ? ` (${pack.download_mb} MB)` : "";
+      clauses.push({
+        expr,
+        coverage: isInstalled(pack) ? "installed" : "registry",
+        packId: pack.id,
+        role: pack.role,
+        note: isInstalled(pack) ? `${what} ${pack.id}` : `Install ${pack.id}${size}`
+      });
+    };
+    const needsFix = (leaf, expr, pack, msg) => {
+      leaf.status = "fix";
+      hasFix = true;
+      if (!warnings.includes(msg)) warnings.push(msg);
+      clauses.push({ expr, coverage: "fix", packId: pack ? pack.id : null, role: pack ? pack.role : null, note: msg });
+    };
+    const needsVlm = (term, needsBoxes, reason, recommendation, note) => {
+      vlmReqs.set(term, { term, needsBoxes, reason, recommendation });
+      clauses.push({ expr: term, coverage: "vlm", packId: null, role: "vlm", note });
     };
 
-    for (const tk of folded) {
-      if (tk.type === "punct" || tk.type === "neg" || tk.type === "spatial") continue;
+    function analyzeOcr(ocr, expr) {
+      const pack = minBy(withRole("ocr"), (p) => [!isInstalled(p), p.id !== OCR_DEFAULT, ...costKey(p).slice(1)]);
+      if (!pack) {
+        ocr.status = "unknown";
+        needsVlm(formatLeaf(ocr), ocr.anchors.length > 0, "No OCR pack is available.", "Install an OCR pack such as `ocr/rapid`.", "Needs an OCR pack");
+        return;
+      }
+      ocr.status = "local";
+      usePack(pack, formatLeaf(ocr), expr, "Ready via");
+    }
 
-      if (tk.type === "ocr") {
-        const ocrPack = DATA.packs.find((p) => p.role === "ocr");
-        const isInst = installedSet.has(ocrPack.id);
-        addPackTerm(ocrPack.id, tk.value);
-        clauses.push({
-          expr: tk.value + (tk.anchors.length ? " " + tk.anchors.join(" ") : ""),
-          coverage: isInst ? "installed" : "registry",
-          packId: ocrPack.id,
-          role: "ocr",
-          note: isInst ? `Ready via ${ocrPack.id}` : `Install ${ocrPack.id}`
-        });
-        detFragments.push(tk.value + (tk.anchors.length ? " " + tk.anchors.join(" ") : ""));
-        continue;
+    // `clip:"a phrase"`: an explicit open-vocabulary prompt.
+    function analyzePrompt(term, expr, pool, inSpatial) {
+      const runnable = pool.filter((p) => !p.is_ecosystem);
+      if (!runnable.length) {
+        term.status = "unknown";
+        needsVlm(formatLeaf(term), false, `\`${pool[0].id}\` is a Tier-2 template.`,
+          `\`${pool[0].id}\` only works with your own adapter that speaks picgrep JSON-RPC.`, "Needs your own Tier-2 adapter");
+        return;
+      }
+      const usable = runnable.some(isInstalled) ? runnable.filter(isInstalled) : runnable;
+      const nonEnglish = /[^\x00-\x7f]/.test(term.name);
+      const multilingual = nonEnglish && !isInstalled(usable[0]) && usable.find((p) => p.runner === "onnx-siglip");
+      const pack = multilingual || minBy(usable, costKey);
+      if (inSpatial || term.anchors.length || term.attrs.length || (term.q && term.q.min >= 2)) {
+        needsFix(term, expr, pack, `\`${term.prefix}:\` scores the whole image (${pack.id}), so it cannot take a relation, \`@anchor\`, attribute or count.`);
+        return;
+      }
+      if (nonEnglish && pack.runner !== "onnx-siglip") {
+        notes.push(`${pack.id} understands English only. Install clip/siglip2 and set preferred_open_vocab = "clip/siglip2" in config.toml for other languages.`);
+      }
+      term.status = "local";
+      usePack(pack, term.name, expr, "Ready via");
+    }
+
+    function analyzeAttribute(attr, term) {
+      const key = `${attr}:${term.name}`;
+      const best = minBy(packsWithTerm(withRole("enricher"), attr), (m) => costKey(m.pack));
+      if (best) {
+        usePack(best.pack, `${best.canon} (on ${term.name})`, key, "Crop enricher:");
+        return true;
+      }
+      needsVlm(key, false, `No local enricher pack for attribute \`${attr}\` on \`${term.name}\`.`,
+        `Locate \`${term.name}\` with picgrep first, then verify \`${attr}\` via vLLM.`, "Needs vLLM semantic check");
+      return false;
+    }
+
+    function analyzeTerm(term, expr, inSpatial) {
+      let inNamespace = null;
+      const attrs = [...term.attrs];
+      if (term.prefix) {
+        const found = term.prefix.toLowerCase() === "semantic" ? withRole("open_vocab") : packsInNamespace(term.prefix);
+        if (term.quoted && !found.some((p) => p.role === "open_vocab")) {
+          needsFix(term, expr, null, `\`${term.prefix}:\` does not take a quoted phrase; write \`clip:"..."\` for a description or \`text:"..."\` for printed words.`);
+          return;
+        }
+        if (found.length) inNamespace = found;
+        else attrs.push(term.prefix);
+      }
+      term.namespace = inNamespace ? term.prefix : null;
+      const attrsKnown = attrs.map((a) => analyzeAttribute(a, term)).every(Boolean);
+
+      let matches = packsWithTerm((inNamespace || DATA.packs).filter((p) => p.role !== "open_vocab"), term.name);
+      if (!matches.length && inNamespace) {
+        const prompts = inNamespace.filter((p) => p.role === "open_vocab");
+        if (prompts.length) { analyzePrompt(term, expr, prompts, inSpatial); return; }
       }
 
-      if (tk.type === "term") {
-        const parsed = parseTermToken(tk.value);
-        const allAttrs = (tk.foldedAttrs || []).concat(parsed.inlineAttrs);
-        const lower = parsed.name.toLowerCase();
-        const displayExpr = (tk.negated ? "-" : "") +
-          (tk.foldedAttrs && tk.foldedAttrs.length ? tk.foldedAttrs.join(" ") + " " : "") +
-          tk.value + (tk.anchors.length ? " " + tk.anchors.join(" ") : "");
-
-        let attrsOk = true;
-        for (const attr of allAttrs) {
-          const aLower = attr.toLowerCase();
-          const enr = DATA.packs.find((p) => p.role === "enricher" && resolveTermInPack(p, aLower));
-          if (enr) {
-            const canon = resolveTermInPack(enr, aLower);
-            const isInst = installedSet.has(enr.id);
-            addPackTerm(enr.id, `${canon} (on ${parsed.name})`);
-            clauses.push({
-              expr: `${attr}:${parsed.name}`,
-              coverage: isInst ? "installed" : "registry",
-              packId: enr.id,
-              role: "enricher",
-              note: isInst ? `Crop enricher: ${enr.id}` : `Install ${enr.id}`
-            });
-          } else {
-            attrsOk = false;
-            const key = `${attr}:${parsed.name}`;
-            vlmReqs.set(key, {
-              term: key,
-              needsBoxes: false,
-              reason: `No local enricher pack for attribute \`${attr}\` on \`${parsed.name}\`.`,
-              recommendation: `Locate \`${parsed.name}\` with picgrep first, then verify \`${attr}\` via vLLM.`
-            });
-            clauses.push({ expr: key, coverage: "vlm", packId: null, role: "vlm", note: "Needs vLLM semantic check" });
-          }
+      // Boxes are needed here, so a detector wins over a tag of the same name (`orange` the fruit, not the color).
+      const needsObject = inSpatial || term.anchors.length > 0 || attrs.length > 0 || Boolean(term.q && term.q.min >= 2);
+      if (needsObject && matches.length) {
+        const detectors = matches.filter((m) => m.pack.role === "detector");
+        if (!detectors.length) {
+          const { pack } = matches[0];
+          const why = inSpatial ? "a relation such as `on` needs bounding boxes" : term.anchors.length ? "an `@anchor` needs bounding boxes"
+            : attrs.length ? "an attribute needs an object" : "a count needs objects";
+          const hint = inSpatial && pack.role === "enricher" ? ` For an object of that kind write \`${term.name}:<object>\`.` : "";
+          needsFix(term, expr, pack, `\`${term.name}\` is a whole-image tag (${pack.id}), but ${why}.${hint}`);
+          return;
         }
+        matches = detectors;
+      }
 
-        let matches = [];
-        for (const p of DATA.packs) {
-          if (!isDeterministicPack(p)) continue;
-          if (parsed.namespace && p.namespace.toLowerCase() !== parsed.namespace && p.id.toLowerCase() !== parsed.namespace) continue;
-          const canon = resolveTermInPack(p, lower);
-          if (canon) matches.push({ pack: p, canon });
+      const installed = matches.filter((m) => isInstalled(m.pack));
+      if (installed.length) matches = installed;
+      if (installed.length || !inNamespace) {
+        // Size variants of one model (yolo/coco, yolo/coco-nano) share a namespace: keep the default one.
+        const byNs = new Map();
+        for (const m of matches) {
+          const key = `${m.pack.namespace}|${m.pack.role}`;
+          const rank = (x) => [x.pack.id !== YOLO_DEFAULT, x.pack.id.length, COST_ORDER[x.pack.cost], x.pack.id];
+          if (!byNs.has(key) || compareKeys(rank(m), rank(byNs.get(key))) < 0) byNs.set(key, m);
         }
+        matches = [...byNs.values()];
+      } else {
+        matches = matches.length ? [minBy(matches, (m) => [m.pack.id])] : [];
+      }
 
-        if (tk.inSpatial) {
-          const detOnly = matches.filter((m) => m.pack.role === "detector");
-          if (detOnly.length > 0) matches = detOnly;
-          else if (matches.length > 0) {
-            hasFix = true;
-            const m = matches[0].pack;
-            const msg = `\`${parsed.name}\` is a whole-image tag (${m.id}) — spatial ops require bounding boxes.`;
-            warnings.push(msg);
-            clauses.push({ expr: displayExpr, coverage: "fix", packId: m.id, role: m.role, note: msg });
-            continue;
-          }
-        }
+      if (matches.length > 1 && installed.length) {
+        // A plain object detector beats pose and segmentation packs that also know `person`.
+        const boxers = matches.filter((m) => BOX_RUNNERS.has(m.pack.runner));
+        const detectors = matches.filter((m) => m.pack.role === "detector");
+        if (detectors.length === matches.length && boxers.length === 1) matches = boxers;
+        else if (term.q && detectors.length === 1) matches = detectors;
+      } else if (matches.length > 1) {
+        matches = [minBy(matches, ({ pack: p }) => [p.id !== YOLO_DEFAULT, COST_ORDER[p.cost], p.est_ms, p.id.length, p.id])];
+      }
 
-        if (matches.length > 1 && !parsed.namespace) {
-          // Deduplicate model size variants within the same namespace (e.g. yolo/coco vs yolo/coco-nano)
-          const byNs = new Map();
-          for (const m of matches) {
-            const ns = m.pack.namespace.toLowerCase();
-            const cur = byNs.get(ns);
-            if (!cur || m.pack.id === "yolo/coco" || (cur.pack.id !== "yolo/coco" && m.pack.id.length < cur.pack.id.length)) {
-              byNs.set(ns, m);
-            }
-          }
-          matches = Array.from(byNs.values());
-        }
+      if (matches.length > 1) {
+        const options = matches.map((m) => `\`${m.pack.namespace}:${term.name}\` (${m.pack.id})`).join(" or ");
+        const color = matches.some((m) => m.pack.role === "enricher") ? ` For an object of that color write \`${term.name}:<object>\`.` : "";
+        needsFix(term, expr, null, `\`${term.name}\` collides across installed packs: write ${options}.${color}`);
+        return;
+      }
 
-        if (matches.length > 1 && !parsed.namespace) {
-          hasFix = true;
-          const opts = matches.map((m) => `\`${m.pack.namespace}:${parsed.name}\``).join(" or ");
-          const msg = `\`${parsed.name}\` collides across packs — disambiguate with ${opts}.`;
-          warnings.push(msg);
-          clauses.push({ expr: displayExpr, coverage: "fix", packId: null, role: null, note: msg });
-          continue;
-        }
+      if (matches.length) {
+        const { pack, canon } = matches[0];
+        if (canon.toLowerCase() !== term.name.toLowerCase()) notes.push(`Alias \`${term.name}\` -> \`${canon}\` (${pack.id})`);
+        term.status = attrsKnown ? "local" : "attr-unknown";
+        usePack(pack, canon, expr, "Ready via");
+        return;
+      }
 
-        if (matches.length >= 1) {
-          const { pack, canon } = matches[0];
-          const isInst = installedSet.has(pack.id);
-          if (canon !== lower) notes.push(`Alias \`${parsed.name}\` -> \`${canon}\` (${pack.id})`);
-          addPackTerm(pack.id, canon);
-          clauses.push({
-            expr: displayExpr,
-            coverage: isInst ? "installed" : "registry",
-            packId: pack.id,
-            role: pack.role,
-            note: isInst ? `Ready via ${pack.id}` : `Install ${pack.id} (${pack.download_mb} MB)`
-          });
-          const base = (tk.negated ? "-" : "") + (attrsOk && tk.foldedAttrs ? tk.foldedAttrs.join(" ") + " " : "") + parsed.name + parsed.quantifier;
-          detFragments.push(base);
-          continue;
-        }
-
-        const needsBoxes = Boolean(tk.inSpatial || tk.anchors.length || (parsed.quantifier && parsed.quantifier !== "+"));
-        const reason = needsBoxes
-          ? `\`${parsed.name}\` is outside COCO-80 and requires bounding boxes (spatial/anchor/count).`
-          : `\`${parsed.name}\` is outside the built-in local ONNX packs.`;
-        const recommendation = needsBoxes
-          ? "Use a Grounding VLM via vLLM (Qwen2.5-VL / Molmo), Grounding DINO plugin, or custom ONNX."
-          : "Use `clip/open` for coarse scenes, or hand off picgrep candidates to vLLM (Qwen2.5-VL / Gemma-3).";
-        vlmReqs.set(displayExpr, { term: displayExpr, needsBoxes, reason, recommendation });
-        clauses.push({ expr: displayExpr, coverage: "vlm", packId: null, role: "vlm", note: needsBoxes ? "Needs Grounding VLM / Custom ONNX" : "Needs vLLM / Open-Vocab" });
+      term.status = "unknown";
+      const needsBoxes = Boolean(inSpatial || term.anchors.length || (term.q && !(term.q.min === 1 && term.q.max === null)));
+      if (needsBoxes) {
+        needsVlm(formatLeaf(term), true, `\`${term.name}\` is in no detector pack and needs bounding boxes (relation, anchor or count).`,
+          "Use a grounding VLM via vLLM (Qwen2.5-VL / Molmo), or a custom ONNX detector.", "Needs Grounding VLM / Custom ONNX");
+      } else {
+        needsVlm(formatLeaf(term), false, `\`${term.name}\` is outside the local ONNX packs.`,
+          "Use `clip/open` for coarse scenes, or hand off picgrep candidates to vLLM (Qwen2.5-VL / Gemma-3).", "Needs vLLM / Open-Vocab");
       }
     }
+
+    function visit(node, negated, inSpatial) {
+      if (node.items) { node.items.forEach((it) => visit(it, negated, false)); return; }
+      if (node.t === "not") { visit(node.inner, !negated, false); return; }
+      if (node.t === "group") { visit(node.inner, negated, false); return; }
+      if (node.t === "spatial") { visit(node.lhs, false, true); visit(node.rhs, false, true); return; }
+      const expr = (negated ? "-" : "") + formatLeaf(node);
+      if (node.t === "ocr") analyzeOcr(node, expr);
+      else analyzeTerm(node, expr, inSpatial);
+    }
+    visit(ast, false, false);
 
     const usedInstalled = [];
     const missingPacks = [];
-    for (const [id, termsSet] of packTerms.entries()) {
-      const p = DATA.packs.find((x) => x.id === id);
-      const entry = { ...p, matchedTerms: Array.from(termsSet) };
-      if (installedSet.has(id)) usedInstalled.push(entry);
-      else missingPacks.push(entry);
+    for (const [id, labels] of packTerms) {
+      const entry = { ...DATA.packs.find((p) => p.id === id), matchedTerms: [...labels] };
+      (installedSet.has(id) ? usedInstalled : missingPacks).push(entry);
     }
-    const sortByCost = (a, b) => (COST_ORDER[a.cost] - COST_ORDER[b.cost]) || (a.est_ms - b.est_ms);
-    usedInstalled.sort(sortByCost);
-    missingPacks.sort(sortByCost);
+    const byCost = (a, b) => compareKeys([COST_ORDER[a.cost], a.est_ms, a.id], [COST_ORDER[b.cost], b.est_ms, b.id]);
+    usedInstalled.sort(byCost);
+    missingPacks.sort(byCost);
 
     const installCmds = [];
     if (missingPacks.length === 1) {
       installCmds.push(`picgrep install ${missingPacks[0].id}`);
     } else if (missingPacks.length > 1) {
-      const mSet = new Set(missingPacks.map((p) => p.id));
-      let bestBundle = null;
+      const missing = new Set(missingPacks.map((p) => p.id));
+      let best = null;
       for (const b of DATA.bundles) {
-        if ([...mSet].every((id) => b.packages.includes(id))) {
-          if (!bestBundle || b.packages.length < bestBundle.packages.length) bestBundle = b;
-        }
+        const extra = b.packages.filter((id) => !missing.has(id) && !installedSet.has(id)).length;
+        if (extra > 2 || ![...missing].every((id) => b.packages.includes(id))) continue;
+        if (!best || b.packages.length < best.packages.length) best = b;
       }
-      if (bestBundle) installCmds.push(bestBundle.install_cmd);
+      if (best) installCmds.push(best.install_cmd);
       installCmds.push(missingPacks.map((p) => `picgrep install ${p.id}`).join(" && "));
     }
 
+    // Enrichers that only look at crops cannot run before the detector that finds them.
     const allPacks = [...usedInstalled, ...missingPacks];
-    const detPacks = allPacks.filter((p) => p.role === "detector");
-    const maxDet = detPacks.length
-      ? detPacks.reduce((a, b) => (COST_ORDER[a.cost] > COST_ORDER[b.cost] || (COST_ORDER[a.cost] === COST_ORDER[b.cost] && a.est_ms >= b.est_ms)) ? a : b)
-      : null;
-    const effStageKey = (p) => {
-      const cropOnly = p.role === "enricher" && p.matchedTerms.length > 0 && p.matchedTerms.every((t) => t.includes("(on "));
-      if (cropOnly && maxDet) return [COST_ORDER[maxDet.cost], maxDet.est_ms + p.est_ms, 1];
-      return [COST_ORDER[p.cost], p.est_ms, 0];
+    const slowestDetector = allPacks.filter((p) => p.role === "detector").sort(byCost).pop();
+    const stageKey = (p) => {
+      const cropsOnly = p.role === "enricher" && p.matchedTerms.every((t) => t.includes("(on "));
+      if (cropsOnly && slowestDetector) return [COST_ORDER[slowestDetector.cost], slowestDetector.est_ms + p.est_ms, 1, p.id];
+      return [COST_ORDER[p.cost], p.est_ms, 0, p.id];
     };
-    const stages = allPacks.sort((a, b) => {
-      const ea = effStageKey(a), eb = effStageKey(b);
-      return (ea[0] - eb[0]) || (ea[1] - eb[1]) || (ea[2] - eb[2]);
-    }).map((p, idx) => ({
+    const stages = allPacks.sort((a, b) => compareKeys(stageKey(a), stageKey(b))).map((p, idx) => ({
       index: idx + 1,
       executor: p.id,
       status: installedSet.has(p.id) ? "installed" : "to-install",
@@ -365,8 +804,8 @@
       est_ms: p.est_ms,
       handles: p.matchedTerms
     }));
-    const vlmList = Array.from(vlmReqs.values());
-    if (vlmList.length > 0) {
+    const vlmList = [...vlmReqs.values()];
+    if (vlmList.length) {
       stages.push({
         index: stages.length + 1,
         executor: "vLLM / VLM Stage",
@@ -378,17 +817,10 @@
       });
     }
 
-    const totalClauses = clauses.length || 1;
-    const coveredCount = clauses.filter((c) => c.coverage === "installed" || c.coverage === "registry").length;
-    const coveragePct = Math.round((coveredCount * 100) / totalClauses);
-
-    let readiness = "ready";
-    if (hasFix) readiness = "fix";
-    else if (vlmList.length > 0) readiness = "vlm";
-    else if (missingPacks.length > 0) readiness = "install";
-
-    const uniqueFrags = Array.from(new Set(detFragments));
-    const prefilter = vlmList.length > 0 && uniqueFrags.length > 0 ? uniqueFrags.join(" ") : null;
+    const covered = clauses.filter((c) => c.coverage === "installed" || c.coverage === "registry").length;
+    const coveragePct = clauses.length ? Math.floor((covered * 100) / clauses.length) : 100;
+    const readiness = hasFix ? "fix" : vlmList.length ? "vlm" : missingPacks.length ? "install" : "ready";
+    const over = vlmList.length ? prefilterOver(ast) : null;
 
     return {
       query: trimmed,
@@ -398,12 +830,19 @@
       missingPacks,
       installCmds,
       vlmList,
-      prefilter,
+      prefilter: over && formatQuery(over),
       stages,
       clauses,
       warnings,
       notes
     };
+  }
+
+  function selectTab(buttons, active) {
+    buttons.forEach((b) => {
+      b.classList.toggle("active", b === active);
+      b.setAttribute("aria-pressed", String(b === active));
+    });
   }
 
   function renderUseCases() {
@@ -431,14 +870,14 @@
             <h3 class="uc-title">${esc(uc.title)}</h3>
             <span class="pill ${pillCls}">${esc(uc.support_label)}</span>
           </div>
-          <div class="uc-query">$ picgrep -r '${esc(uc.query)}' ./images</div>
+          <div class="uc-query">$ picgrep -r ${esc(shellQuote(uc.query, state.shell))} ./images</div>
           <p class="uc-why">${esc(uc.note)}</p>
           <div class="uc-foot">
             <div class="pack-chips">
               ${uc.packs.map((pid) => `<span class="pill ${pid.startsWith("vllm/") ? "pill-vlm" : "pill-muted"}">${esc(pid)}</span>`).join("")}
             </div>
             <div style="display:flex;gap:6px">
-              <button class="btn btn-sm" data-copy="${esc(uc.install_cmd)}">Install</button>
+              <button class="btn btn-sm" data-copy="${esc(shellChain(uc.install_cmd, state.shell))}">Install</button>
               <button class="btn btn-sm btn-primary" data-plan="${esc(uc.query)}">Plan &rarr;</button>
             </div>
           </div>
@@ -463,77 +902,67 @@
       </div>`).join("");
   }
 
+  const vocabOf = (p) => [...new Set([...(p.classes || []), ...(p.tags || [])])];
+
+  function registryStats() {
+    return {
+      packs: DATA.packs.length,
+      templates: DATA.packs.filter((p) => p.is_ecosystem).length,
+      builtin: DATA.packs.filter((p) => !p.is_ecosystem && !p.weights.length).length,
+      pinned: DATA.packs.filter((p) => !p.is_ecosystem && p.weights.length).length,
+      terms: new Set(DATA.packs.flatMap((p) => [...vocabOf(p), ...Object.keys(p.aliases || {})])).size
+    };
+  }
+
+  // MB here means MiB, like `download_mb` and the CLI.
+  function formatSize(file) {
+    const bytes = file.size_bytes || (file.size_mb || 0) * 1048576;
+    if (!bytes) return "";
+    return bytes < 1048576 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
+  }
+
+  // Two lines rather than `&&`, which Windows PowerShell 5.1 does not understand.
+  const installLines = (p) => [`picgrep install ${p.id}`, ...(p.is_ecosystem ? [`picgrep trust ${p.id}`] : [])];
+
+  // Tier-2 packs describe a protocol, not a working integration.
+  const TIER2_SERVERS = {
+    "vllm/qwen25-vl": "a vLLM server with Qwen/Qwen2.5-VL-7B-Instruct",
+    "vllm/gemma3-vision": "a vLLM server with a Gemma 3 vision model",
+    "ollama/vision": "Ollama with a vision model such as qwen2.5vl or llama3.2-vision",
+    "grounding/dino": "a Grounding DINO model in your own Python environment"
+  };
+
+  function tier2Prerequisite(p) {
+    const server = TIER2_SERVERS[p.id] || "a model server of your own";
+    const spec = p.plugin || {};
+    const bridge = spec.transport === "stdio"
+      ? `your own program, started as "${(spec.command || []).join(" ")}" and answering on stdin/stdout`
+      : `your own HTTP adapter at ${spec.endpoint || "the endpoint in the manifest"}`;
+    return `Protocol template: you need ${server}, and in front of it ${bridge}. The adapter must implement the picgrep JSON-RPC method "infer"; picgrep does not ship one.`;
+  }
+
   function renderRegistryStats() {
     const el = document.getElementById("registry-stats");
     if (!el) return;
-    const totalPacks = DATA.packs.length;
-    const verifiedPacks = DATA.packs.filter((p) => !p.is_ecosystem).length;
-    const totalVocab = DATA.packs.reduce((acc, p) => {
-      return acc + (p.classes ? p.classes.length : 0) + (p.tags ? p.tags.length : 0) + Object.keys(p.aliases || {}).length;
-    }, 0);
+    const stats = registryStats();
     el.innerHTML = `
-      <div class="stat-tile"><div class="stat-val">${totalPacks}</div><div class="stat-lbl">Registry Packs + vLLM</div></div>
+      <div class="stat-tile"><div class="stat-val">${stats.packs}</div><div class="stat-lbl">Packs (${stats.packs - stats.templates} runnable, ${stats.templates} Tier-2 templates)</div></div>
       <div class="stat-tile"><div class="stat-val">${DATA.bundles.length}</div><div class="stat-lbl">One-Command Bundles</div></div>
-      <div class="stat-tile"><div class="stat-val">${totalVocab}+</div><div class="stat-lbl">Queryable Classes, Tags &amp; Aliases</div></div>
-      <div class="stat-tile"><div class="stat-val" style="color:var(--emerald)">${verifiedPacks}/${verifiedPacks} SHA-256</div><div class="stat-lbl">Zero-Code Verified Tier-1 Packs</div></div>
+      <div class="stat-tile"><div class="stat-val">${stats.terms}</div><div class="stat-lbl">Unique Classes, Tags &amp; Aliases</div></div>
+      <div class="stat-tile"><div class="stat-val" style="color:var(--emerald)">${stats.pinned} SHA-256</div><div class="stat-lbl">Zero-Code ONNX Packs with Pinned Weights</div></div>
     `;
   }
 
-  function packToYaml(p) {
-    let lines = [
-      `id: ${p.id}`,
-      `version: ${p.version}`,
-      `license: ${p.license}`,
-      `commercial_use: ${p.commercial ? "true" : "false"}`,
-      `description: ${p.summary}`,
-      `role: ${p.role}`,
-      `cost: ${p.cost}`,
-      `runner: ${p.runner}`,
-      `est_ms: ${p.est_ms}`
-    ];
-    if (p.preprocess) {
-      lines.push("preprocess:");
-      for (const [k, v] of Object.entries(p.preprocess)) lines.push(`  ${k}: ${v}`);
-    }
-    if (p.classes && p.classes.length) {
-      lines.push(`classes: # ${p.classes.length} classes`);
-      p.classes.slice(0, 12).forEach((c) => lines.push(`  - ${c}`));
-      if (p.classes.length > 12) lines.push(`  # ... (${p.classes.length - 12} more)`);
-    }
-    if (p.tags && p.tags.length) {
-      lines.push("tags:");
-      p.tags.forEach((t) => lines.push(`  - ${t}`));
-    }
-    const aliases = Object.entries(p.aliases || {});
-    if (aliases.length) {
-      lines.push("aliases:");
-      aliases.forEach(([k, v]) => lines.push(`  ${k}: ${v}`));
-    }
-    if (p.weights && p.weights.length) {
-      lines.push("weights:");
-      p.weights.forEach((w) => {
-        lines.push(`  - name: ${w.name}`);
-        if (w.url) lines.push(`    url: ${w.url}`);
-        lines.push(`    sha256: ${w.sha256}`);
-      });
-    }
-    if (p.assets && p.assets.length) {
-      lines.push("assets:");
-      p.assets.forEach((a) => {
-        lines.push(`  - name: ${a.name}`);
-        if (a.url) lines.push(`    url: ${a.url}`);
-        lines.push(`    sha256: ${a.sha256}`);
-      });
-    }
-    return lines.join("\n");
-  }
+  // The generator of data/catalog.js stores the manifest files verbatim. Rebuilding one here would drift from the original.
+  const manifestText = (p) => p.manifest_yaml || (window.PICGREP_MANIFESTS || {})[p.id] || null;
+  const manifestUrl = (p) => `https://github.com/sunmodza/picgrep/blob/main/registry/packages/${p.id}/manifest.yaml`;
 
   function renderPacks() {
     const el = document.getElementById("pack-grid");
     const countEl = document.getElementById("pack-count-label");
     const q = state.packQuery.trim().toLowerCase();
     let list = DATA.packs.filter((p) => {
-      if (state.packRole !== "all" && p.role !== state.packRole) return false;
+      if (state.packRole === "vlm" ? !p.is_ecosystem : state.packRole !== "all" && p.role !== state.packRole) return false;
       if (state.packCommercialOnly && !p.commercial) return false;
       if (!q) return true;
       return [p.id, p.role, p.tier, p.license, p.summary, ...p.tags, ...p.classes, ...Object.keys(p.aliases || {}), ...Object.values(p.aliases || {})]
@@ -543,8 +972,7 @@
     if (state.packSort === "fastest") list = [...list].sort((a, b) => a.est_ms - b.est_ms);
     else if (state.packSort === "smallest") list = [...list].sort((a, b) => a.download_mb - b.download_mb);
     else if (state.packSort === "vocab") {
-      const vc = (p) => (p.classes ? p.classes.length : 0) + (p.tags ? p.tags.length : 0);
-      list = [...list].sort((a, b) => vc(b) - vc(a));
+      list = [...list].sort((a, b) => vocabOf(b).length - vocabOf(a).length);
     }
 
     if (countEl) countEl.textContent = `Showing ${list.length} of ${DATA.packs.length} packs`;
@@ -557,15 +985,15 @@
     }
 
     el.innerHTML = list.map((p) => {
-      const vocab = p.classes.length ? p.classes : p.tags;
+      const vocab = vocabOf(p);
       const matched = q ? vocab.filter((v) => v.includes(q)) : vocab;
       const preview = (matched.length ? matched : vocab).slice(0, 7);
       const extra = vocab.length - preview.length;
-      const rolePill = p.role === "vlm" ? "pill-vlm" : p.cost === "very_low" ? "pill-ready" : "pill-info";
+      const rolePill = p.is_ecosystem ? "pill-vlm" : p.cost === "very_low" ? "pill-ready" : "pill-info";
       const sizeStr = p.download_mb === 0 ? "0 MB" : `${p.download_mb} MB`;
-      const installCmd = p.is_ecosystem ? "vllm serve Qwen/Qwen2.5-VL-7B-Instruct" : `picgrep install ${p.id}`;
+      const charset = p.assets.some((f) => f.name === "ppocr_keys_v1.txt") ? "6,623 chars" : "English";
       const verifiedBadge = p.is_ecosystem
-        ? `<span class="pill pill-vlm">Tier-2 / vLLM</span>`
+        ? `<span class="pill pill-vlm" title="Needs your own adapter">Tier-2 template</span>`
         : (p.download_mb === 0 ? `<span class="pill pill-ready">Built-in</span>` : `<span class="pill pill-ready">SHA-256 ✓</span>`);
       return `
         <article class="card pack-card">
@@ -584,10 +1012,10 @@
           ${preview.length ? `<div class="vocab-preview">
             ${preview.map((v) => `<button type="button" class="vocab-tag clickable" title="Try '${esc(v)}' in Query Planner" data-plan="${esc(v)}">${esc(v)}</button>`).join("")}
             ${extra > 0 ? `<button type="button" class="vocab-tag clickable" data-inspect="${esc(p.id)}">+${extra} more</button>` : ""}
-          </div>` : `<div class="vocab-preview"><button type="button" class="vocab-tag clickable" data-plan='text:"Error 500"'>text:"..."</button><button type="button" class="vocab-tag clickable" data-plan='text:/INV-\\d+/'>text:/regex/</button><span class="vocab-tag">6,623 chars</span></div>`}
+          </div>` : `<div class="vocab-preview"><button type="button" class="vocab-tag clickable" data-plan='text:"Error 500"'>text:"..."</button><button type="button" class="vocab-tag clickable" data-plan='text:/INV-\\d+/'>text:/regex/</button><span class="vocab-tag">${charset}</span></div>`}
           <div style="margin-top:auto;display:flex;gap:8px;padding-top:8px;border-top:1px solid rgba(35,45,66,0.7)">
             <button class="btn btn-sm" style="flex:1;justify-content:center" data-inspect="${esc(p.id)}">Inspect &amp; YAML</button>
-            <button class="btn btn-sm btn-primary" data-copy="${esc(installCmd)}">Copy Install</button>
+            <button class="btn btn-sm btn-primary" data-copy="${esc(installLines(p).join("\n"))}">Copy Install</button>
           </div>
         </article>`;
     }).join("");
@@ -607,11 +1035,31 @@
        <button class="btn btn-sm" id="btn-install-starter" type="button">@bundle/starter</button>`;
   }
 
+  function loadPlan(query, packIds) {
+    state.planQuery = query;
+    if (packIds) state.installed = new Set([...state.installed, ...packIds.split(" ")]);
+    document.getElementById("planner-input").value = query;
+    renderInstalledToggles();
+    renderPlan();
+  }
+
   function renderPlan() {
     const out = document.getElementById("planner-output");
     const report = adviseQueryClient(state.planQuery, state.installed);
     if (!report) {
       out.innerHTML = `<div class="plan-panel" style="color:var(--text-muted)">Type a query above to inspect required packs and vLLM handoff.</div>`;
+      return;
+    }
+
+    if (report.readiness === "error") {
+      const { code, message, incomplete } = report.error;
+      out.innerHTML = `
+      <div class="plan-banner ${incomplete ? "incomplete" : "fix"}">
+        <div>
+          <div style="font-weight:700;font-size:0.95rem">${incomplete ? "INCOMPLETE QUERY" : "INVALID QUERY"}</div>
+          <div style="font-size:0.85rem;color:var(--text-muted);margin-top:2px"><code>${esc(code)}</code> ${esc(message)}</div>
+        </div>
+      </div>`;
       return;
     }
 
@@ -622,7 +1070,7 @@
       fix: { cls: "fix", title: "QUERY FIX NEEDED — Resolve collision or spatial role warning" }
     }[report.readiness];
 
-    const cliCmd = `picgrep plan "${report.query.replace(/"/g, '\\"')}"`;
+    const cliCmd = `picgrep plan ${shellQuote(report.query, state.shell)}`;
 
     let html = `
       <div class="plan-banner ${bannerMeta.cls}">
@@ -667,8 +1115,8 @@
     }
     if (report.missingPacks.length) {
       const totalMb = report.missingPacks.reduce((s, p) => s + p.download_mb, 0).toFixed(1);
-      html += `<div style="font-size:0.76rem;color:var(--amber);font-weight:700;margin-bottom:6px">INSTALL (~${totalMb} MB, SHA-256 verified)</div>`;
-      html += report.installCmds.map((cmd) => `
+      html += `<div style="font-size:0.76rem;color:var(--amber);font-weight:700;margin-bottom:6px">INSTALL (~${totalMb} MB)</div>`;
+      html += report.installCmds.map((cmd) => shellChain(cmd, state.shell)).map((cmd) => `
         <div class="install-bar" style="margin-bottom:6px">
           <span><span class="prompt">$</span>${esc(cmd)}</span>
           <button class="btn btn-sm" data-copy="${esc(cmd)}">Copy</button>
@@ -690,8 +1138,8 @@
     if (report.vlmList.length > 0) {
       const vlmTerms = report.vlmList.map((v) => v.term).join(", ");
       const prefilterCmd = report.prefilter
-        ? `picgrep -r --jsonl --contact-sheet candidates.jpg "${report.prefilter}" ./images`
-        : `# Add cheap filters (e.g. -blur, person, car) before sending to vLLM`;
+        ? `picgrep -r --jsonl --contact-sheet candidates.jpg ${shellQuote(report.prefilter, state.shell)} ./images`
+        : null;
       html += `<div class="vlm-box">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
           <strong style="color:var(--violet)">vLLM Handoff (${report.vlmList.length} term${report.vlmList.length > 1 ? "s" : ""})</strong>
@@ -704,7 +1152,7 @@
             <div style="color:var(--text-muted);margin-top:3px">${esc(v.recommendation)}</div>
           </div>`).join("")}
         <div class="code-box"># 1. Fast local pre-filter
-$ ${esc(prefilterCmd)}
+${prefilterCmd ? `$ ${esc(prefilterCmd)}` : "# No part of this query can be checked locally without losing matches. Add a cheap filter such as -blur."}
 
 # 2. Verify remaining terms (${esc(vlmTerms)}) via vLLM
 $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
@@ -714,23 +1162,50 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     out.innerHTML = html;
   }
 
+  const commandBar = (cmd) => `<div class="install-bar" style="margin-bottom:8px">
+          <span><span class="prompt">$</span>${esc(cmd)}</span>
+          <button class="btn btn-sm btn-primary" type="button" data-copy="${esc(cmd)}">Copy</button>
+        </div>`;
+
+  let modalOpener = null;
+
+  function closePackModal() {
+    const modal = document.getElementById("pack-modal");
+    if (!modal || !modal.classList.contains("open")) return;
+    modal.classList.remove("open");
+    if (modalOpener && modalOpener.isConnected) modalOpener.focus();
+    modalOpener = null;
+  }
+
+  // Keeps Tab inside the dialog while it covers the page.
+  function trapModalFocus(e) {
+    const modal = document.getElementById("pack-modal");
+    if (e.key !== "Tab" || !modal || !modal.classList.contains("open")) return;
+    const items = [...modal.querySelectorAll("button, input, a[href]")].filter((el) => el.offsetParent !== null);
+    if (!items.length) return;
+    const last = items[items.length - 1];
+    const inside = modal.contains(document.activeElement);
+    if (e.shiftKey && (!inside || document.activeElement === items[0])) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (!inside || document.activeElement === last)) { e.preventDefault(); items[0].focus(); }
+  }
+
   function openPackModal(packId) {
     const p = DATA.packs.find((x) => x.id === packId);
     if (!p) return;
     const modal = document.getElementById("pack-modal");
     const body = document.getElementById("pack-modal-body");
-    const vocab = p.classes.length ? p.classes : p.tags;
+    const vocab = vocabOf(p);
     const aliases = Object.entries(p.aliases || {});
-    const yamlText = packToYaml(p);
-    const installCmd = p.is_ecosystem ? "vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000" : `picgrep install ${p.id}`;
+    const yamlText = manifestText(p);
+    const files = [...p.weights, ...p.assets];
 
     body.innerHTML = `
       <div class="modal-head">
         <div>
-          <h3 style="margin:0;font-family:var(--mono);font-size:1.2rem">${esc(p.id)} <span class="brand-ver">v${esc(p.version)}</span></h3>
+          <h3 id="pack-modal-title" style="margin:0;font-family:var(--mono);font-size:1.2rem">${esc(p.id)} <span class="brand-ver">v${esc(p.version)}</span></h3>
           <div style="color:var(--text-muted);font-size:0.85rem;margin-top:4px">${esc(p.summary)}</div>
         </div>
-        <button class="modal-close" id="modal-close-btn">&times;</button>
+        <button class="modal-close" id="modal-close-btn" type="button" aria-label="Close">&times;</button>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">
         <span class="pill pill-info">role: ${esc(p.role)}</span>
@@ -739,49 +1214,50 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
         <span class="pill pill-muted">${esc(p.runner)}</span>
       </div>
       <div class="modal-tabs">
-        <button class="tab active" type="button" data-modal-tab="overview">Overview &amp; Vocab</button>
-        <button class="tab" type="button" data-modal-tab="yaml">manifest.yaml</button>
-        <button class="tab" type="button" data-modal-tab="install">Install &amp; Try</button>
+        <button class="tab active" type="button" aria-pressed="true" data-modal-tab="overview">Overview &amp; Vocab</button>
+        <button class="tab" type="button" aria-pressed="false" data-modal-tab="yaml">manifest.yaml</button>
+        <button class="tab" type="button" aria-pressed="false" data-modal-tab="install">Install &amp; Try</button>
       </div>
       <div data-modal-pane="overview">
-        ${p.weights.length || p.assets.length ? `
+        ${files.length ? `
           <h4 style="margin:0 0 6px;font-size:0.84rem">SHA-256 Verified Weights &amp; Assets</h4>
-          <div class="code-box">${[...p.weights, ...p.assets].map((w) => `${w.name} (${w.size_mb} MB)\n  sha256: ${w.sha256}`).join("\n")}</div>` : ""}
+          <div class="code-box">${files.map((w) => `${esc(w.name)}${formatSize(w) ? ` (${formatSize(w)})` : ""}\n  sha256: ${esc(w.sha256)}`).join("\n")}</div>` : ""}
         ${aliases.length ? `
           <h4 style="margin:12px 0 6px;font-size:0.84rem">Aliases (${aliases.length})</h4>
           <div class="vocab-preview">${aliases.map(([k, v]) => `<button type="button" class="vocab-tag clickable" data-plan="${esc(k)}">${esc(k)} &rarr; ${esc(v)}</button>`).join("")}</div>` : ""}
         ${vocab.length ? `
           <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 6px;gap:8px">
             <h4 style="margin:0;font-size:0.84rem">Vocabulary (${vocab.length})</h4>
-            <input id="modal-vocab-filter" class="input" style="min-width:160px;max-width:220px;padding:5px 9px;font-size:0.78rem" type="search" placeholder="Filter vocab..." />
+            <input id="modal-vocab-filter" class="input" style="min-width:160px;max-width:220px;padding:5px 9px;font-size:0.78rem" type="search" placeholder="Filter vocab..." aria-label="Filter vocabulary" />
           </div>
           <div id="modal-vocab-list" class="vocab-preview">${vocab.map((v) => `<button type="button" class="vocab-tag clickable" data-plan="${esc(v)}">${esc(v)}</button>`).join("")}</div>` : ""}
       </div>
       <div data-modal-pane="yaml" style="display:none">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <code style="font-size:0.78rem;color:var(--accent)">registry/packages/${esc(p.id)}/manifest.yaml</code>
-          <button class="btn btn-sm" type="button" data-copy="${esc(yamlText)}">Copy YAML</button>
+          <a href="${esc(manifestUrl(p))}" target="_blank" rel="noopener" style="font-family:var(--mono);font-size:0.78rem">registry/packages/${esc(p.id)}/manifest.yaml</a>
+          ${yamlText ? `<button class="btn btn-sm" type="button" data-copy="${esc(yamlText)}">Copy YAML</button>` : ""}
         </div>
-        <pre class="code-box" style="margin:0;max-height:360px;overflow:auto">${esc(yamlText)}</pre>
+        ${yamlText ? `<pre class="code-box" style="margin:0;max-height:360px;overflow:auto" tabindex="0">${esc(yamlText)}</pre>`
+          : `<p style="font-size:0.85rem;color:var(--text-muted)">Open the link above to read the manifest on GitHub.</p>`}
       </div>
       <div data-modal-pane="install" style="display:none">
-        <div class="install-bar" style="margin-bottom:12px">
-          <span><span class="prompt">$</span>${esc(installCmd)}</span>
-          <button class="btn btn-sm btn-primary" type="button" data-copy="${esc(installCmd)}">Copy</button>
-        </div>
+        ${installLines(p).map(commandBar).join("")}
+        ${p.is_ecosystem ? `<p style="font-size:0.85rem;color:var(--amber)">${esc(tier2Prerequisite(p))}
+          <a href="https://github.com/sunmodza/picgrep/blob/main/docs/ARCHITECTURE.md#3-tier-2-isolated-plugin-protocol-json-rpc-20" target="_blank" rel="noopener">Protocol &rarr;</a></p>` : ""}
         <h4 style="margin:12px 0 6px;font-size:0.84rem">Try Example Queries in Planner</h4>
         <div style="display:flex;flex-wrap:wrap;gap:8px">
           ${p.examples.map((ex) => `<button class="preset-chip" type="button" data-plan="${esc(ex)}">${esc(ex)}</button>`).join("")}
         </div>
       </div>
     `;
+    modalOpener = document.activeElement;
     modal.classList.add("open");
-    document.getElementById("modal-close-btn").onclick = () => modal.classList.remove("open");
+    document.getElementById("modal-close-btn").onclick = closePackModal;
+    document.getElementById("modal-close-btn").focus();
 
     body.querySelectorAll("[data-modal-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        body.querySelectorAll("[data-modal-tab]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
+        selectTab(body.querySelectorAll("[data-modal-tab]"), btn);
         const target = btn.dataset.modalTab;
         body.querySelectorAll("[data-modal-pane]").forEach((pane) => {
           pane.style.display = pane.dataset.modalPane === target ? "" : "none";
@@ -801,6 +1277,24 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
   }
 
   // ---------- Community Pack Builder ----------
+  const EMPTY_FILE_SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+  // Runner per role, default first. onnx-ocr, onnx-clip and onnx-siglip are left out on purpose: they need two weights
+  // and a dictionary or tokenizer, which this one-weight form cannot describe. submit.html links to complete manifests.
+  const RUNNERS_BY_ROLE = {
+    detector: ["onnx-yolo", "onnx-detr", "onnx-pose", "onnx-seg"],
+    classifier: ["onnx-classifier", "onnx-embed", "onnx-score"],
+    enricher: ["onnx-enricher", "onnx-classifier"],
+    open_vocab: ["plugin/http", "plugin/stdio"]
+  };
+  const ACTIVATION_RUNNERS = new Set(["onnx-detr", "onnx-classifier", "onnx-enricher"]);
+  // The pose runner derives these tags from the keypoints, so the manifest has to declare them.
+  const POSE_TAGS = ["hands_up", "arms_raised", "standing", "sitting", "lying", "facing_camera", "full_body", "close_up"];
+
+  const BUILDER_FIELDS = [
+    "id", "version", "role", "runner", "cost", "license", "desc", "vocab", "aliases", "weight-url", "sha",
+    "color", "scale", "activation", "box-format"
+  ];
   const BUILDER_PRESETS = {
     yolo: {
       id: "safety/ppe-v1", version: "1.0.0", role: "detector", runner: "onnx-yolo",
@@ -808,8 +1302,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       desc: "Hard-hat, safety-vest, and forklift detector via zero-code ONNX Runtime.",
       vocab: "hard_hat, safety_vest, forklift",
       aliases: "helmet:hard_hat, vest:safety_vest",
-      url: "https://huggingface.co/your-org/ppe-onnx/resolve/main/ppe_v1.onnx",
-      sha: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "weight-url": "https://huggingface.co/your-org/ppe-onnx/resolve/main/ppe_v1.onnx",
       color: "rgb", scale: "unit"
     },
     classifier: {
@@ -818,167 +1311,223 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       desc: "Lightweight ONNX image classifier for studio, outdoor, and screenshot tags.",
       vocab: "studio_photo, outdoor_scene, ui_screenshot, whiteboard",
       aliases: "screenshot:ui_screenshot",
-      url: "https://huggingface.co/your-org/scene-clf/resolve/main/scene_v1.onnx",
-      sha: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "weight-url": "https://huggingface.co/your-org/scene-clf/resolve/main/scene_v1.onnx",
       color: "rgb", scale: "imagenet"
     },
-    ocr: {
-      id: "ocr/custom-ppocr", version: "1.0.0", role: "ocr", runner: "onnx-ocr",
-      cost: "medium", license: "Apache-2.0",
-      desc: "Custom language PP-OCRv4 recognizer + detector via zero-code ONNX Runtime.",
-      vocab: "",
-      aliases: "",
-      url: "https://huggingface.co/your-org/custom-ocr/resolve/main/rec.onnx",
-      sha: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      color: "bgr", scale: "symmetric"
-    },
     plugin: {
-      id: "community/vllm-qwen25vl", version: "0.1.0", role: "open_vocab", runner: "plugin/http",
+      id: "community/qwen25vl-adapter", version: "0.1.0", role: "open_vocab", runner: "plugin/http",
       cost: "high", license: "Apache-2.0",
-      desc: "Tier-2 OpenAI-compatible vLLM bridge for Qwen2.5-VL semantic verification.",
+      desc: "Tier-2 adapter in front of Qwen2.5-VL that answers the picgrep JSON-RPC infer method.",
       vocab: "wearing_helmet, cracked_screen, smiling",
       aliases: "",
-      url: "http://127.0.0.1:8000/v1",
-      sha: "",
+      "weight-url": "http://127.0.0.1:8000/v1/picgrep/infer",
       color: "rgb", scale: "unit"
     }
   };
 
-  function updatePackBuilder() {
-    const id = (document.getElementById("pb-id")?.value || "").trim().toLowerCase();
-    const version = (document.getElementById("pb-version")?.value || "1.0.0").trim();
-    const role = document.getElementById("pb-role")?.value || "detector";
-    const runner = document.getElementById("pb-runner")?.value || "onnx-yolo";
-    const cost = document.getElementById("pb-cost")?.value || "medium";
-    const license = (document.getElementById("pb-license")?.value || "").trim();
-    const desc = (document.getElementById("pb-desc")?.value || "").trim();
-    const vocabRaw = (document.getElementById("pb-vocab")?.value || "").trim();
-    const aliasesRaw = (document.getElementById("pb-aliases")?.value || "").trim();
-    const weightUrl = (document.getElementById("pb-weight-url")?.value || "").trim();
-    const sha = (document.getElementById("pb-sha")?.value || "").trim().toLowerCase();
-    const color = document.getElementById("pb-color")?.value || "rgb";
-    const scale = document.getElementById("pb-scale")?.value || "unit";
+  // Same rule as Manifest::is_commercial_friendly in crates/picgrep-core/src/manifest.rs.
+  function isCommercialLicense(license) {
+    const lic = license.toLowerCase();
+    if (["nc", "agpl", "non-commercial", "noncommercial", "research"].some((m) => lic.includes(m))) return false;
+    return ["mit", "apache", "bsd", "isc", "mpl", "cc0", "unlicense", "zlib"].some((m) => lic.includes(m));
+  }
 
+  const isPlainFileName = (name) => /^[A-Za-z0-9_][A-Za-z0-9._%+-]*$/.test(name) && !name.includes("..") && !name.endsWith(".");
+  const isReservedName = (name) => /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name);
+
+  function idProblem(id) {
+    if (!/^[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9._-]*$/.test(id)) {
+      return "`id` must match `<namespace>/<name>` (lowercase, e.g. `safety/ppe-v1`).";
+    }
+    if (id.includes("..") || id.endsWith(".") || id.split("/").some((s) => s.length > 64 || isReservedName(s)) || id.startsWith("bundle/")) {
+      return `\`${id}\` cannot be used as a package id: no \`..\`, no final dot, no reserved name, at most 64 characters per part.`;
+    }
+    if (DATA.packs.some((p) => p.id === id)) return `\`${id}\` already exists in the registry. Choose another id.`;
+    return null;
+  }
+
+  // Splits a command on spaces; double quotes keep an argument together.
+  function splitCommand(text) {
+    return (text.match(/(?:"[^"]*"|[^\s"])+/g) || []).map((arg) => arg.replace(/"/g, ""));
+  }
+
+  function buildPack(form) {
+    const id = form.id.trim().toLowerCase();
+    const version = form.version.trim();
+    const license = form.license.trim();
+    const { role, runner, cost } = form;
+    const source = form["weight-url"].trim();
+    const sha = form.sha.trim().toLowerCase();
     const isTier2 = runner.startsWith("plugin/");
     const errors = [];
-    if (!/^[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9._-]*$/.test(id)) {
-      errors.push("`id` must match `<namespace>/<name>` (lowercase, e.g. `safety/ppe-v1`).");
-    }
+    const warnings = [];
+
+    const badId = idProblem(id);
+    if (badId) errors.push(badId);
     if (!version) errors.push("`version` is required.");
     if (!license) errors.push("`license` is required.");
-    if (!isTier2) {
-      if (!weightUrl.startsWith("https://")) errors.push("Tier-1 weight URL should be an `https://` pointer (Hugging Face / GitHub Releases).");
-      if (!/^[0-9a-f]{64}$/.test(sha)) errors.push("Tier-1 `sha256` must be exactly 64 lowercase hex characters.");
-    } else if (!weightUrl) {
-      errors.push("Tier-2 plugin requires an HTTP endpoint or command.");
+    if (!(RUNNERS_BY_ROLE[role] || []).includes(runner)) {
+      errors.push(`Runner \`${runner}\` cannot fill the role \`${role}\`. Use ${(RUNNERS_BY_ROLE[role] || []).join(", ")}.`);
     }
 
-    const commercialOk = !/(agpl|nc|non-commercial|research)/i.test(license);
-    const items = vocabRaw ? vocabRaw.split(",").map((s) => s.trim()).filter(Boolean) : [];
-    const aliasPairs = aliasesRaw
-      ? aliasesRaw.split(",").map((p) => p.split(":").map((x) => x.trim())).filter((p) => p.length === 2 && p[0] && p[1])
-      : [];
-    const weightName = (weightUrl.split("/").pop() || "model.onnx").split("?")[0] || "model.onnx";
+    // Source of the model
+    const weightName = source.split(/[?#]/)[0].split("/").pop();
+    const command = runner === "plugin/stdio" ? splitCommand(source) : [];
+    if (!isTier2) {
+      if (source.includes("your-org")) errors.push("Replace the placeholder weight URL with the address of your own model.");
+      else if (!/^https:\/\/[^/\s]+\/\S+$/.test(source)) errors.push("The weight URL must be an `https://` address (Hugging Face / GitHub Releases).");
+      else if (!isPlainFileName(weightName) || isReservedName(weightName)) errors.push("The weight URL must end in a plain file name such as `model.onnx`.");
+      if (!sha) errors.push("Fill in the SHA-256 of your weight file.");
+      else if (sha === EMPTY_FILE_SHA) errors.push("Replace the placeholder SHA-256: this is the hash of an empty file.");
+      else if (!/^[0-9a-f]{64}$/.test(sha)) errors.push("`sha256` must be exactly 64 hex characters.");
+    } else if (runner === "plugin/http") {
+      if (!/^https?:\/\/[^/\s]+/.test(source)) errors.push("A plugin/http pack needs the `http://` or `https://` endpoint of your adapter.");
+    } else if (!command.length || /^https?:\/\//i.test(source)) {
+      errors.push("A plugin/stdio pack needs the command that starts your plugin, e.g. `uv run python server.py`, not a URL.");
+    }
 
+    // Vocabulary
+    const splitList = (text) => text.split(",").map((s) => s.trim()).filter(Boolean);
+    const vocab = splitList(form.vocab);
+    const aliases = [];
+    for (const item of splitList(form.aliases)) {
+      const pair = item.split(":").map((s) => s.trim());
+      if (pair.length === 2 && pair[0] && pair[1]) aliases.push(pair);
+      else errors.push(`Alias \`${item}\` must look like \`helmet:hard_hat\`.`);
+    }
+    if (role !== "open_vocab" && !vocab.length) errors.push("List the classes or tags of the model: without them nothing can be queried.");
+    const known = new Set(runner === "onnx-pose" ? [...vocab, ...POSE_TAGS] : vocab);
+    const aliased = new Set(aliases.map(([, target]) => target));
+    const queryable = (name) => /^[a-z_][a-z0-9_]*(-[a-z0-9_]+)*$/.test(name) && !SPATIAL_OPS.has(name);
+    const suggest = (name) => {
+      const fixed = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[_-]+|[_-]+$/g, "").replace(/^(?=\d)/, "_");
+      return queryable(fixed) ? ` Try \`${fixed}\`, or add an alias for it.` : "";
+    };
+    for (const name of vocab) {
+      if (!queryable(name) && !aliased.has(name)) errors.push(`\`${name}\` cannot be typed in a query.${suggest(name)}`);
+    }
+    for (const [alias, target] of aliases) {
+      if (!queryable(alias)) errors.push(`Alias \`${alias}\` cannot be typed in a query.`);
+      if (known.has(alias)) errors.push(`Alias \`${alias}\` hides the class or tag of the same name.`);
+      if (!known.has(target)) errors.push(`Alias \`${alias}\` points to \`${target}\`, which is not in the list of classes or tags.`);
+    }
+
+    const commercial = isCommercialLicense(license);
+    if (license && !commercial) {
+      warnings.push(`\`commercial_use\` is false because \`${license}\` is not a known permissive license. Change it in the YAML if the license allows commercial use.`);
+    }
+
+    // JSON strings are valid double-quoted YAML, so no text can break the file or change its type.
+    const str = (s) => JSON.stringify(s);
+    const list = (key, names) => (names.length ? [`${key}:`, ...names.map((n) => `  - ${str(n)}`)] : [`${key}: []`]);
     const yaml = [
-      `id: ${id || "namespace/model"}`,
-      `version: ${version || "1.0.0"}`,
-      `license: ${license || "Apache-2.0"}`,
-      `commercial_use: ${commercialOk ? "true" : "false"}`,
-      `description: ${desc || "Community model pack for picgrep."}`,
+      `id: ${str(id || "namespace/model")}`,
+      `version: ${str(version || "1.0.0")}`,
+      `license: ${str(license)}`,
+      `commercial_use: ${commercial}`,
+      `description: ${str(form.desc.trim() || "Community model pack for picgrep.")}`,
       `role: ${role}`,
       `cost: ${cost}`,
       `runner: ${runner}`,
-      `default_conf: ${role === "ocr" ? "0.50" : "0.35"}`,
-      `cache_conf_floor: 0.15`,
-      `est_ms: ${cost === "very_low" ? "0.5" : cost === "low" ? "6.0" : cost === "medium" ? "14.0" : "80.0"}`
+      "default_conf: 0.35",
+      "cache_conf_floor: 0.15",
+      `est_ms: ${{ very_low: "0.5", low: "6.0", medium: "14.0" }[cost] || "80.0"}`
     ];
 
     if (role === "detector") yaml.push("input_size: [640, 640]");
     if (!isTier2) {
-      yaml.push("preprocess:");
-      yaml.push(`  color_order: ${color}`);
-      yaml.push(`  scale: ${scale}`);
-      if (role === "detector") {
-        yaml.push("  pad_value: 114");
-        yaml.push(`  letterbox_align: ${color === "bgr" && scale === "raw255" ? "top_left" : "center"}`);
-        yaml.push(`  decode_grid: ${color === "bgr" && scale === "raw255" ? "true" : "false"}`);
+      yaml.push("preprocess:", `  color_order: ${form.color}`, `  scale: ${form.scale}`);
+      if (runner === "onnx-yolo") {
+        const yolox = form.color === "bgr" && form.scale === "raw255";
+        yaml.push("  pad_value: 114", `  letterbox_align: ${yolox ? "top_left" : "center"}`, `  decode_grid: ${yolox}`);
       }
+      if (ACTIVATION_RUNNERS.has(runner) && form.activation) yaml.push(`  activation: ${form.activation}`);
+      if (runner === "onnx-detr" && form["box-format"]) yaml.push(`  box_format: ${form["box-format"]}`);
     }
 
-    if (role === "detector") {
-      if (items.length) { yaml.push("classes:"); items.forEach((c) => yaml.push(`  - ${c}`)); }
-      else yaml.push("classes: []");
-    } else if (items.length) {
-      yaml.push("tags:");
-      items.forEach((t) => yaml.push(`  - ${t}`));
-    }
-
-    if (aliasPairs.length) {
-      yaml.push("aliases:");
-      aliasPairs.forEach(([k, v]) => yaml.push(`  ${k}: ${v}`));
-    } else {
-      yaml.push("aliases: {}");
-    }
+    yaml.push(...list(role === "detector" ? "classes" : "tags", vocab));
+    if (runner === "onnx-pose") yaml.push(...list("tags", POSE_TAGS));
+    yaml.push(...(aliases.length ? ["aliases:", ...aliases.map(([k, v]) => `  ${str(k)}: ${str(v)}`)] : ["aliases: {}"]));
 
     if (!isTier2) {
-      yaml.push("weights:");
-      yaml.push(`  - name: ${weightName}`);
-      yaml.push(`    url: ${weightUrl}`);
-      yaml.push(`    sha256: ${sha}`);
+      yaml.push("weights:", `  - name: ${str(weightName || "model.onnx")}`, `    url: ${str(source)}`, `    sha256: ${str(sha)}`);
     } else {
-      yaml.push("weights: []");
-      yaml.push("plugin:");
-      if (runner === "plugin/http") {
-        yaml.push("  transport: http");
-        yaml.push(`  endpoint: ${weightUrl}`);
-      } else {
+      yaml.push("weights: []", "plugin:");
+      if (runner === "plugin/http") yaml.push("  transport: http", `  endpoint: ${str(source)}`);
+      else {
         yaml.push("  transport: stdio");
-        yaml.push("  env_type: uv_venv");
-        yaml.push(`  command: ["uv", "run", "python", "server.py"]`);
+        if (command[0] === "uv") yaml.push("  env_type: uv_venv");
+        yaml.push(`  command: ${JSON.stringify(command)}`);
       }
     }
 
-    const yamlText = yaml.join("\n") + "\n";
-    const targetPath = `registry/packages/${id || "namespace/model"}/manifest.yaml`;
+    return {
+      id,
+      errors,
+      warnings,
+      yaml: yaml.join("\n") + "\n",
+      targetPath: `registry/packages/${id || "namespace/model"}/manifest.yaml`
+    };
+  }
 
-    const pathEl = document.getElementById("pb-target-path");
-    const prevEl = document.getElementById("pb-yaml-preview");
-    const pillEl = document.getElementById("pb-status-pill");
-    const errEl = document.getElementById("pb-errors");
-    const prBtn = document.getElementById("pb-github-pr");
-    const copyBtn = document.getElementById("pb-copy-yaml");
-    const dlBtn = document.getElementById("pb-download-yaml");
+  // Keeps the chosen runner when the new role still allows it.
+  function keepRunnerAllowed() {
+    const runner = document.getElementById("pb-runner");
+    const allowed = RUNNERS_BY_ROLE[document.getElementById("pb-role").value];
+    if (!allowed.includes(runner.value)) runner.value = allowed[0];
+  }
 
-    if (pathEl) pathEl.textContent = targetPath;
-    if (prevEl) prevEl.textContent = yamlText;
-    if (copyBtn) copyBtn.dataset.copy = yamlText;
-    if (dlBtn) {
-      dlBtn.onclick = () => {
-        const blob = new Blob([yamlText], { type: "text/yaml" });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = "manifest.yaml";
-        a.click();
-        URL.revokeObjectURL(a.href);
-      };
-    }
+  function updatePackBuilder() {
+    const form = Object.fromEntries(BUILDER_FIELDS.map((f) => [f, document.getElementById(`pb-${f}`).value]));
+    const pack = buildPack(form);
 
-    if (errors.length) {
-      if (pillEl) { pillEl.className = "pill pill-fix"; pillEl.textContent = `${errors.length} ISSUE(S)`; }
-      if (errEl) { errEl.style.display = "block"; errEl.innerHTML = errors.map((e) => `<div>! ${esc(e)}</div>`).join(""); }
+    const show = (id, visible) => { document.getElementById(id).style.display = visible ? "" : "none"; };
+    const isTier2 = form.runner.startsWith("plugin/");
+    show("pb-sha-field", !isTier2);
+    show("pb-color-field", !isTier2);
+    show("pb-scale-field", !isTier2);
+    show("pb-activation-field", ACTIVATION_RUNNERS.has(form.runner));
+    show("pb-box-format-field", form.runner === "onnx-detr");
+    document.getElementById("pb-weight-url-label").textContent = {
+      "plugin/http": "endpoint of your adapter (must speak the picgrep JSON-RPC)",
+      "plugin/stdio": "command that starts your plugin, e.g. uv run python server.py"
+    }[form.runner] || "weight URL (Hugging Face / GitHub Releases)";
+
+    document.getElementById("pb-target-path").textContent = pack.targetPath;
+    document.getElementById("pb-yaml-preview").textContent = pack.yaml;
+    document.getElementById("pb-copy-yaml").dataset.copy = pack.yaml;
+    document.getElementById("pb-download-yaml").onclick = () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([pack.yaml], { type: "text/yaml" }));
+      a.download = "manifest.yaml";
+      a.click();
+      URL.revokeObjectURL(a.href);
+    };
+
+    const pill = document.getElementById("pb-status-pill");
+    pill.className = `pill ${pack.errors.length ? "pill-fix" : "pill-ready"}`;
+    pill.textContent = pack.errors.length ? `${pack.errors.length} TO FIX` : "VALID · READY FOR PR";
+    const list = document.getElementById("pb-errors");
+    list.style.display = pack.errors.length || pack.warnings.length ? "block" : "none";
+    list.innerHTML = pack.errors.map((e) => `<div>! ${esc(e)}</div>`).join("") +
+      pack.warnings.map((w) => `<div style="color:var(--amber)">${esc(w)}</div>`).join("");
+
+    const prLink = document.getElementById("pb-github-pr");
+    if (pack.errors.length) {
+      prLink.removeAttribute("href");
+      prLink.setAttribute("aria-disabled", "true");
     } else {
-      if (pillEl) { pillEl.className = "pill pill-ready"; pillEl.textContent = "VALID · READY FOR PR"; }
-      if (errEl) errEl.style.display = "none";
-    }
-
-    if (prBtn) {
-      const ghUrl = `https://github.com/sunmodza/picgrep/new/main?filename=${encodeURIComponent(targetPath)}&value=${encodeURIComponent(yamlText)}&message=${encodeURIComponent("feat(registry): add " + (id || "community/pack") + " pack")}`;
-      prBtn.href = ghUrl;
+      prLink.href = `https://github.com/sunmodza/picgrep/new/main?filename=${encodeURIComponent(pack.targetPath)}&value=${encodeURIComponent(pack.yaml)}&message=${encodeURIComponent(`feat(registry): add ${pack.id} pack`)}`;
+      prLink.removeAttribute("aria-disabled");
     }
   }
 
   function init() {
+    state.shell = isWindows() ? "powershell" : "posix";
+    document.querySelectorAll(".tab, .install-tab").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.classList.contains("active")));
+    });
+
     // 1. Home Hero OS install switcher (if present)
     const installCmdsByOs = {
       unix: "curl -fsSL https://sunmodza.github.io/picgrep/install.sh | sh",
@@ -989,12 +1538,10 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     const heroCmdEl = document.getElementById("hero-install-cmd");
     const heroCopyEl = document.getElementById("hero-install-copy");
     if (heroCmdEl && heroCopyEl) {
-      const isWin = /Win/i.test(navigator.platform || navigator.userAgent || "");
-      const defaultOs = isWin ? "windows" : "unix";
+      const defaultOs = isWindows() ? "windows" : "unix";
       const setOs = (os) => {
-        document.querySelectorAll("[data-install-os]").forEach((b) => {
-          b.classList.toggle("active", b.dataset.installOs === os);
-        });
+        const osTabs = [...document.querySelectorAll("[data-install-os]")];
+        selectTab(osTabs, osTabs.find((b) => b.dataset.installOs === os));
         const cmd = installCmdsByOs[os] || installCmdsByOs.unix;
         heroCmdEl.textContent = cmd;
         heroCopyEl.dataset.copy = cmd;
@@ -1008,8 +1555,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     // Home visual toggle (Funnel GIF vs Architecture SVG)
     document.querySelectorAll("[data-diagram-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll("[data-diagram-tab]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
+        selectTab(document.querySelectorAll("[data-diagram-tab]"), btn);
         const target = btn.dataset.diagramTab;
         document.querySelectorAll("[data-diagram-pane]").forEach((pane) => {
           pane.style.display = pane.dataset.diagramPane === target ? "" : "none";
@@ -1036,8 +1582,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       });
       document.querySelectorAll("[data-pack-role]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          document.querySelectorAll("[data-pack-role]").forEach((b) => b.classList.remove("active"));
-          btn.classList.add("active");
+          selectTab(document.querySelectorAll("[data-pack-role]"), btn);
           state.packRole = btn.dataset.packRole;
           renderPacks();
         });
@@ -1045,8 +1590,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       // Switch between `35 Packs` and `11 Bundles` cleanly on packs.html
       document.querySelectorAll("[data-hub-tab]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          document.querySelectorAll("[data-hub-tab]").forEach((b) => b.classList.remove("active"));
-          btn.classList.add("active");
+          selectTab(document.querySelectorAll("[data-hub-tab]"), btn);
           const target = btn.dataset.hubTab;
           document.querySelectorAll("[data-hub-pane]").forEach((pane) => {
             pane.style.display = pane.dataset.hubPane === target ? "" : "none";
@@ -1067,6 +1611,13 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
         state.planQuery = e.target.value;
         renderPlan();
       });
+      const shellSelect = document.getElementById("shell-select");
+      shellSelect.value = state.shell;
+      shellSelect.addEventListener("change", () => {
+        state.shell = shellSelect.value;
+        renderPlan();
+        renderUseCases();
+      });
     }
     if (document.getElementById("usecase-grid")) {
       renderUseCases();
@@ -1076,8 +1627,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       });
       document.querySelectorAll("[data-uc-filter]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          document.querySelectorAll("[data-uc-filter]").forEach((b) => b.classList.remove("active"));
-          btn.classList.add("active");
+          selectTab(document.querySelectorAll("[data-uc-filter]"), btn);
           state.ucFilter = btn.dataset.ucFilter;
           renderUseCases();
         });
@@ -1088,24 +1638,15 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     if (document.getElementById("pack-builder-form")) {
       updatePackBuilder();
       document.getElementById("pack-builder-form").addEventListener("input", updatePackBuilder);
-      document.getElementById("pack-builder-form").addEventListener("change", updatePackBuilder);
+      document.getElementById("pack-builder-form").addEventListener("change", (e) => {
+        if (e.target.id === "pb-role") keepRunnerAllowed();
+        updatePackBuilder();
+      });
       document.querySelectorAll("[data-builder-preset]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const pr = BUILDER_PRESETS[btn.dataset.builderPreset];
-          if (!pr) return;
-          document.getElementById("pb-id").value = pr.id;
-          document.getElementById("pb-version").value = pr.version;
-          document.getElementById("pb-role").value = pr.role;
-          document.getElementById("pb-runner").value = pr.runner;
-          document.getElementById("pb-cost").value = pr.cost;
-          document.getElementById("pb-license").value = pr.license;
-          document.getElementById("pb-desc").value = pr.desc;
-          document.getElementById("pb-vocab").value = pr.vocab;
-          document.getElementById("pb-aliases").value = pr.aliases;
-          document.getElementById("pb-weight-url").value = pr.url;
-          document.getElementById("pb-sha").value = pr.sha;
-          document.getElementById("pb-color").value = pr.color;
-          document.getElementById("pb-scale").value = pr.scale;
+          const preset = BUILDER_PRESETS[btn.dataset.builderPreset];
+          if (!preset) return;
+          for (const field of BUILDER_FIELDS) document.getElementById(`pb-${field}`).value = preset[field] ?? "";
           updatePackBuilder();
         });
       });
@@ -1114,8 +1655,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     // 5. Benchmarks page (`benchmarks.html`) tab switcher
     document.querySelectorAll("[data-bench-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll("[data-bench-tab]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
+        selectTab(document.querySelectorAll("[data-bench-tab]"), btn);
         const target = btn.dataset.benchTab;
         document.querySelectorAll("[data-bench-pane]").forEach((pane) => {
           pane.style.display = pane.dataset.benchPane === target ? "" : "none";
@@ -1186,10 +1726,8 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
         const q = planBtn.dataset.plan;
         const localInput = document.getElementById("planner-input");
         if (localInput) {
-          state.planQuery = q;
-          localInput.value = q;
-          renderPlan();
-          document.getElementById("pack-modal")?.classList.remove("open");
+          closePackModal();
+          loadPlan(q, planBtn.dataset.planPacks);
           localInput.scrollIntoView({ behavior: "smooth", block: "center" });
         } else {
           window.location.href = `planner.html?q=${encodeURIComponent(q)}`;
@@ -1209,8 +1747,12 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
         renderInstalledToggles();
         renderPlan();
       } else if (e.target.id === "pack-modal") {
-        e.target.classList.remove("open");
+        closePackModal();
       }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closePackModal();
+      trapModalFocus(e);
     });
 
     document.addEventListener("change", (e) => {
@@ -1224,4 +1766,13 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
   }
 
   document.addEventListener("DOMContentLoaded", init);
+
+  // website/tests load this file with a `module` object; browsers have none.
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+      state, shellQuote, shellChain, tokenizeQuery, parseQuery, formatQuery, adviseQueryClient, resolveTermInPack,
+      vocabOf, registryStats, formatSize, installLines, copyText, renderPacks, renderPlan, renderUseCases,
+      renderRegistryStats, openPackModal, closePackModal, BUILDER_PRESETS, RUNNERS_BY_ROLE, buildPack, isCommercialLicense
+    };
+  }
 })();
