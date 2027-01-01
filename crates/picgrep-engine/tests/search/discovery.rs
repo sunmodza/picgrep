@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use picgrep_engine::{missing_paths, EngineError, SearchInput, SearchOptions, WarningKind};
+use picgrep_engine::{
+    missing_paths, reference_embedding, EngineError, SearchInput, SearchOptions, WarningKind,
+};
 
 use super::{quiet, search, write_photo, Packs};
 
@@ -354,14 +356,16 @@ fn a_cut_jpeg_is_used_and_reported() {
 
     let engine = Packs::default().cats().engine(&tmp.path().join("c.sqlite"));
     let input = || SearchInput::Paths(vec![tmp.path().to_path_buf()]);
-    let (searching, comparing) = (quiet(), quiet());
+    let (searching, comparing, reference) = (quiet(), quiet(), quiet());
+    reference_embedding(&whole, None, &reference.warnings).unwrap();
+    reference_embedding(&half, None, &reference.warnings).unwrap();
     let (found, _) = search(&engine, "-cat", input(), &searching).unwrap();
     assert_eq!(super::names(&found), ["half", "whole"]);
     let (found, ..) = engine
         .execute_similarity_only(&[1.0], input(), &comparing)
         .unwrap();
     assert_eq!(found.len(), 2);
-    for opts in [searching, comparing] {
+    for opts in [searching, comparing, reference] {
         let warnings = opts.warnings.all();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert_eq!(warnings[0].kind, WarningKind::TruncatedImage);

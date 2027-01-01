@@ -42,6 +42,7 @@ pub use rank::{can_rank, rank_records};
 use rayon::prelude::*;
 use result_cache::{FileToSearch, NewStamp, ResultCache, StageKeys, DEFAULT_MAX_MEGAPIXELS};
 use serde::{Deserialize, Serialize, Serializer};
+pub use similar::reference_embedding;
 use source::{PixelPool, SourceImage};
 pub use warnings::{SearchWarning, WarningKind, Warnings};
 

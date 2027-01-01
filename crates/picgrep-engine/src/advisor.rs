@@ -311,7 +311,7 @@ pub fn advise_query_with(
         normalize_expr(&words.join_adjectives(&ast), &catalog)
     };
 
-    let analyze = |together: Vec<String>, usable: &[Manifest]| {
+    let analyze = |expr: &Expr, together: Vec<String>, usable: &[Manifest]| {
         let mut advisor = AdvisorCtx {
             query,
             usable: usable.to_vec(),
@@ -326,13 +326,13 @@ pub fn advise_query_with(
             notes: Vec::new(),
             has_query_fix_issue: false,
         };
-        let checked = advisor.check(&normalized);
+        let checked = advisor.check(expr);
         let is_used =
             |m: &&Manifest| installed_ids.contains(&m.id) || advisor.pack_terms.contains_key(&m.id);
         let used: Vec<Manifest> = catalog.iter().filter(is_used).cloned().collect();
         (advisor, checked, used)
     };
-    let (mut advisor, mut checked, mut used) = analyze(Vec::new(), installed);
+    let (mut advisor, mut checked, mut used) = analyze(&normalized, Vec::new(), installed);
     if advisor.vlm_reqs.is_empty() && !advisor.has_query_fix_issue {
         let collides = compile_query_with(query, &used, prefs)
             .is_err_and(|err| err.diagnostics.iter().any(|d| d.code == "E104"));
@@ -340,7 +340,7 @@ pub fn advise_query_with(
             // Two packs to install know the same word. One pack that knows more of the query may be enough.
             let mut words = Vec::new();
             collect_words(&normalized, &mut words);
-            (advisor, checked, used) = analyze(words, installed);
+            (advisor, checked, used) = analyze(&normalized, words, installed);
         }
     }
     // A pack to install can take over a word that an installed one answers now: `orange{1}` is a fruit for
@@ -350,7 +350,9 @@ pub fn advise_query_with(
         && used.len() > installed.len()
         && compile_query_with(query, &used, prefs).is_ok()
     {
-        (advisor, checked, used) = analyze(Vec::new(), &used);
+        // `orange road` also means something else when none of these packs knows the fruit.
+        let normalized = normalize_expr(&ast, &used);
+        (advisor, checked, used) = analyze(&normalized, Vec::new(), &used);
     }
     let mut hybrid_prefilter_query = None;
     if advisor.vlm_reqs.is_empty() {
@@ -685,14 +687,14 @@ fn shell_quote(query: &str) -> String {
 
 /// Without double quotes in the query, every PowerShell passes it on unchanged. Those of a prompt have to stay, and
 /// Windows PowerShell 5.1 needs a backslash before them, and two for each backslash directly before one.
-/// `shellQuery` in website/app.js does the same.
+/// PowerShell also ends a string at a typographic apostrophe. `shellQuery` in website/app.js does the same.
 fn powershell_quote(query: &str) -> String {
     let mut out = String::from("'");
     let mut backslashes = 0;
     for c in text_literals_to_regex(query).chars() {
         match c {
             '"' => out.push_str(&"\\".repeat(backslashes + 1)),
-            '\'' => out.push('\''),
+            '\'' | '\u{2018}'..='\u{201B}' => out.push(c),
             _ => {}
         }
         backslashes = if c == '\\' { backslashes + 1 } else { 0 };
@@ -2073,6 +2075,8 @@ mod tests {
         for (query, expected) in [
             (r#"text:"Exit sign" sofa"#, "'text:/Exit sign/ sofa'"),
             ("-blur cat", "'-blur cat'"),
+            ("text:\"it’s\"", "'text:/it’’s/'"),
+            ("clip:\"‘a’ ‚b‛\"", "'clip:\\\"‘‘a’’ ‚‚b‛‛\\\"'"),
             (r#"clip:"a dog""#, r#"'clip:\"a dog\"'"#),
             (r#"clip:"a \"b\"""#, r#"'clip:\"a \\\"b\\\"\"'"#),
         ] {
@@ -2084,9 +2088,14 @@ mod tests {
     #[test]
     fn windows_powershell_passes_a_quoted_query_on() {
         // A second PowerShell, started as a program like picgrep, prints the arguments that it receives.
-        let queries = [r#"text:"Exit sign" sofa"#, r#"clip:"a dog" -text:"it's""#];
+        let queries = [
+            r#"text:"Exit sign" sofa"#,
+            r#"clip:"a dog" -text:"it's""#,
+            r#"text:"it’s" clip:"‘a’ ‚b‛""#,
+        ];
         for query in queries {
-            let echo = "foreach ($a in $args) { [Console]::Out.WriteLine($a) }";
+            // As numbers, because the code page of the console does not have every character.
+            let echo = "foreach ($a in $args) { ($a.ToCharArray() | % { [int]$_ }) -join ' ' }";
             let dir = tempfile::tempdir().unwrap();
             let script = dir.path().join("echo.ps1");
             std::fs::write(&script, echo).unwrap();
@@ -2100,7 +2109,9 @@ mod tests {
                 .output()
                 .unwrap();
             let received = String::from_utf8_lossy(&output.stdout);
-            assert_eq!(received.trim(), text_literals_to_regex(query));
+            let sent = text_literals_to_regex(query);
+            let sent: Vec<String> = sent.encode_utf16().map(|c| c.to_string()).collect();
+            assert_eq!(received.trim(), sent.join(" "), "{query}");
         }
     }
 
@@ -2129,6 +2140,23 @@ mod tests {
         assert_eq!(terms, &["orange", "oven"]);
         let is_new = |c: &ClauseAnalysis| c.coverage == ClauseCoverage::AvailableInRegistry;
         assert!(report.clauses.iter().all(is_new), "{report:?}");
+    }
+
+    #[test]
+    fn a_plan_describes_the_query_as_the_packs_to_install_read_it() {
+        // `orange` is an object only for yolo/coco, which this plan does not install.
+        let before = ["core/quality", "core/color"];
+        let report = advise("orange road", &before);
+        assert_eq!(missing(&report), ["seg/segformer"]);
+        let after = advise("orange road", &[&before[..], &["seg/segformer"]].concat());
+        let meaning = |report: &QueryPlanReport| {
+            let packs = report.installed_packs_used.iter();
+            let packs = packs.chain(&report.missing_packs_to_install);
+            let terms = packs.map(|p| (p.id.clone(), p.matched_terms.clone()));
+            terms.collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(meaning(&report), meaning(&after));
+        assert_eq!(meaning(&report)["core/color"], ["orange (attr on road)"]);
     }
 
     #[test]

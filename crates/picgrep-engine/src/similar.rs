@@ -1,11 +1,14 @@
 //! Visual similarity search (`--similar <image>`), ranked by a small colour and layout fingerprint.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use picgrep_cache::{CacheKey, CacheStore, Payload};
 use picgrep_core::{InferenceOutput, PicgrepPaths, PIPELINE_REV};
+use picgrep_runners::decode::{decode_image_bytes_with_limit, jpeg_is_truncated};
 use picgrep_runners::{compute_visual_embedding, cosine_similarity, RunnerError};
 use rayon::prelude::*;
 
@@ -15,7 +18,7 @@ use crate::result_cache::{FileToSearch, NewStamp, ResultCache};
 use crate::source::{PixelPool, SourceImage};
 use crate::{
     warn_skipped, warn_truncated, EngineError, MatchRecord, SearchEngine, SearchInput,
-    SearchOptions,
+    SearchOptions, Warnings,
 };
 
 const PACKAGE_ID: &str = "builtin/similarity";
@@ -38,6 +41,24 @@ pub(crate) fn cache_key(blake3_hash: &str, max_megapixels: Option<f64>) -> Cache
 /// v0.3.6 the megapixel limit was part of their version.
 pub(crate) fn drop_outdated(cache: &ResultCache) {
     cache.drop_other_versions(PACKAGE_ID, &cache_version());
+}
+
+/// The value for [`SearchOptions::similarity_ref`]. A cut JPEG is reported to `warnings`, because a reference that
+/// misses a part changes every score.
+pub fn reference_embedding(
+    path: &Path,
+    max_megapixels: Option<f64>,
+    warnings: &Warnings,
+) -> Result<Vec<f32>, RunnerError> {
+    let bytes = fs::read(path).map_err(|e| RunnerError::ImageDecode {
+        path: path.to_path_buf(),
+        reason: e.to_string(),
+    })?;
+    let image = decode_image_bytes_with_limit(path, &bytes, max_megapixels)?;
+    if jpeg_is_truncated(&bytes) {
+        warn_truncated(warnings, path);
+    }
+    Ok(compute_visual_embedding(&image))
 }
 
 impl SearchEngine {
