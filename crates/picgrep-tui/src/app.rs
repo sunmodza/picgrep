@@ -2,9 +2,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use picgrep_cache::CacheStore;
-use picgrep_core::{Manifest, PicgrepConfig, PicgrepPaths, Role};
+use picgrep_core::{Manifest, PicgrepConfig, PicgrepPaths};
 use picgrep_dsl::{compile_query_with, PackPreferences};
-use picgrep_engine::{SearchEngine, SearchInput, SearchOptions};
+use picgrep_engine::{
+    pack_preferences, SearchEngine, SearchInput, SearchOptions, WarningKind, Warnings,
+};
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -26,7 +28,8 @@ pub struct InteractiveOptions {
     /// Use and suggest only packs whose licence allows commercial use.
     pub commercial_only: bool,
     /// Options for every search. `no_cache` also keeps the cache file closed. `explain`, `similarity_ref` and
-    /// `open_vocab_rank_mode` are ignored, because the match list is neither explained nor ranked.
+    /// `open_vocab_rank_mode` are ignored, because the match list is neither explained nor ranked. So is
+    /// `warnings`: nothing may be printed over the screen, which shows the warnings itself.
     pub search: SearchOptions,
 }
 
@@ -54,6 +57,8 @@ pub struct TuiApp {
     pub match_offset: usize,
     pub total_scanned: u64,
     pub skipped: u64,
+    /// Other problems of the last search, e.g. a folder that does not exist.
+    pub warnings: Vec<String>,
     pub elapsed_ms: u64,
     /// The query that produced `matched_paths`. They are marked as old when it differs from `query`.
     pub results_query: Option<String>,
@@ -86,6 +91,7 @@ impl TuiApp {
             match_offset: 0,
             total_scanned: 0,
             skipped: 0,
+            warnings: Vec::new(),
             elapsed_ms: 0,
             results_query: None,
             search_error: None,
@@ -113,11 +119,7 @@ impl TuiApp {
             manifests.retain(Manifest::is_commercial_friendly);
         }
         let config = PicgrepConfig::load(&paths.config_file()).map_err(|e| e.to_string())?;
-        let preferred = |role| config.preferred_package(role).map(str::to_string);
-        let preferences = PackPreferences {
-            ocr: preferred(Role::Ocr),
-            open_vocab: preferred(Role::OpenVocab),
-        };
+        let preferences = pack_preferences(&config);
         let cache = if options.search.no_cache {
             CacheStore::open_in_memory()
         } else {
@@ -251,6 +253,7 @@ impl TuiApp {
         self.match_offset = 0;
         self.total_scanned = 0;
         self.skipped = 0;
+        self.warnings.clear();
         self.elapsed_ms = 0;
         self.results_query = None;
     }
@@ -264,10 +267,15 @@ impl TuiApp {
             return;
         };
         let mut found = Vec::new();
+        let warnings = Warnings::silent();
+        let options = SearchOptions {
+            warnings: warnings.clone(),
+            ..self.search_options.clone()
+        };
         let result = engine.execute(
             &self.query,
             SearchInput::Paths(self.search_paths.clone()),
-            &self.search_options,
+            &options,
             |rec| found.push(rec.path.clone()),
         );
         self.clear_results();
@@ -276,6 +284,15 @@ impl TuiApp {
                 self.matched_paths = found;
                 self.total_scanned = summary.total_scanned;
                 self.skipped = summary.corrupt_skipped;
+                // The title counts the skipped images, and the scope check already shows the fallback.
+                let mut warnings = warnings.all();
+                warnings.retain(|w| {
+                    !matches!(
+                        w.kind,
+                        WarningKind::SkippedImage | WarningKind::OpenVocabFallback
+                    )
+                });
+                self.warnings = warnings.into_iter().map(|w| w.message).collect();
                 self.elapsed_ms = summary.elapsed_ms;
                 self.results_query = Some(self.query.clone());
                 self.search_error = None;
@@ -351,10 +368,20 @@ impl TuiApp {
                 },
             ) => {
                 let mut msg = format!("OK  Plan: {plan_summary}");
+                let mut color = Color::Green;
+                let is_current = self.results_query.as_ref() == Some(&self.query);
+                if let (true, [first, more @ ..]) = (is_current, &self.warnings[..]) {
+                    let more = match more.len() {
+                        0 => String::new(),
+                        n => format!(" (and {n} more)"),
+                    };
+                    msg.push_str(&format!("\n    warning{more}: {first}"));
+                    color = Color::Yellow;
+                }
                 for n in notes {
                     msg.push_str(&format!("\n    note: {n}"));
                 }
-                (msg, Color::Green)
+                (msg, color)
             }
             (None, DiagnosticState::Invalid(err)) => (err.clone(), Color::Red),
         };
