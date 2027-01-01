@@ -54,6 +54,45 @@ weights:
     size_bytes: 24000000
 ```
 
+#### OCR packs
+An `onnx-ocr` pack needs a text detector, a recogniser (in this order) and the dictionary of the recogniser as an asset. `ocr/rapid` is a working example:
+
+```yaml
+id: ocr/my-language
+version: 1.0.0
+license: Apache-2.0
+commercial_use: true
+description: PP-OCRv4 text detector and recogniser for my language.
+role: ocr
+cost: medium
+runner: onnx-ocr
+default_conf: 0.5
+cache_conf_floor: 0.15
+est_ms: 35.0
+preprocess:
+  color_order: bgr
+  scale: symmetric
+  dict_file: my_dict.txt  # one character per line, must match the name of the asset
+  use_space_char: true
+classes: []
+tags: []
+aliases: {}
+weights:
+  - name: my_det.onnx     # detector first
+    url: https://huggingface.co/<org>/<repo>/resolve/main/my_det.onnx
+    sha256: "<64-char-lowercase-hex-sha256>"
+    size_bytes: 4745517
+  - name: my_rec.onnx     # then the recogniser
+    url: https://huggingface.co/<org>/<repo>/resolve/main/my_rec.onnx
+    sha256: "<64-char-lowercase-hex-sha256>"
+    size_bytes: 10857958
+assets:
+  - name: my_dict.txt
+    url: https://huggingface.co/<org>/<repo>/resolve/main/my_dict.txt
+    sha256: "<64-char-lowercase-hex-sha256>"
+    size_bytes: 26250
+```
+
 ### 3. Embed the pack in the binary
 `picgrep install <id>` only knows packs that are compiled in, so a manifest file alone is not enough:
 
@@ -61,7 +100,7 @@ weights:
 2. Update the pack or bundle count in the test `starter_pack_contains_five_packages_and_validates` in `crates/picgrep-registry/src/lib.rs`.
 3. Regenerate the website copy with `node scripts/sync_catalog.mjs`. Then you can add example queries under `examples` in `website/data/catalog.js`; later runs keep them.
 
-The pack becomes available to users with the next `picgrep` release. To use it before that, install the file directly: `picgrep install ./registry/packages/<namespace>/<name>/manifest.yaml`.
+The pack becomes available to users with the next `picgrep` release. A merged registry change publishes a patch release by itself, unless `Cargo.toml` names a pre-release that is already published. To use it before that, install the file directly: `picgrep install ./registry/packages/<namespace>/<name>/manifest.yaml`.
 
 ### 4. Validate locally (CI runs the same checks)
 ```bash
@@ -76,6 +115,7 @@ node scripts/sync_catalog.mjs --verify-sources   # optional: compares sizes and 
 - **Clear license:** Declare an SPDX license (`MIT`, `Apache-2.0`, `BSD-3-Clause`, etc.) and accurate `commercial_use` flag.
 - **Check the weight file itself:** A license notice inside the file counts, even when the model card says something else. Ultralytics exports carry AGPL-3.0.
 - **Exact class alignment:** Ensure `classes` indices (`0..N-1`) match your model's output tensor order. Use real names, not placeholders.
-- **Aliases:** An alias must point to a class or tag of the same pack and must not repeat the name of one. A term that starts with a digit cannot be typed in a query, so give it an alias (`one_girl: 1girl`).
+- **Input size:** `input_size` must be the size the model was exported with. Leave it out for OCR packs.
+- **Aliases:** An alias must point to a class or tag of the same pack and must not repeat the name of one. Users of v0.3.6 and older cannot type a term that starts with a digit, so give it an alias (`one_girl: 1girl`).
 - **Versions:** Raise `version` whenever classes, tags, weights, preprocessing or a plugin command change. Cached results and trust decisions are tied to it.
 - **Tier-2 plugins:** Must include a `plugin:` block (`transport`, `command`/`endpoint`) so `picgrep trust` protects users before execution. Say in the description where the adapter comes from. The command runs in the folder that the user searches, so it must not load code from there: start Python with `-I`, and use `uv tool run --no-config`, because `uv run` takes packages from a `.venv` in that folder or above it.

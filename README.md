@@ -51,9 +51,16 @@ picgrep update              # update to latest release (or `picgrep update --che
 brew tap sunmodza/picgrep https://github.com/sunmodza/picgrep
 brew install sunmodza/picgrep/picgrep
 scoop install https://raw.githubusercontent.com/sunmodza/picgrep/main/packaging/scoop/picgrep.json
-cargo binstall picgrep-cli   # or: cargo install --git https://github.com/sunmodza/picgrep picgrep-cli
-docker run -i --rm -v "$PWD:/data:ro" ghcr.io/sunmodza/picgrep:latest
+cargo install --git https://github.com/sunmodza/picgrep picgrep-cli   # needs Rust 1.92+
+
+# Docker: search the current folder, or start the MCP server over stdio
+docker run --rm -v "$PWD:/data:ro" ghcr.io/sunmodza/picgrep:latest -r "-blur" /data
+docker run -i --rm -v "$PWD:/data:ro" -v picgrep-cache:/var/cache/picgrep ghcr.io/sunmodza/picgrep:latest
 ```
+
+- **Linux:** the prebuilt binary needs x86_64 and glibc 2.28 or newer.
+- **Cargo:** brings no ONNX Runtime. Put the library into `~/.picgrep/runtime` or point `ORT_DYLIB_PATH` to it before you use model queries.
+- **Docker:** paths start with `/data`. The `picgrep-cache` volume keeps downloaded models. `/data` is read-only here, so write contact sheets to another mounted folder.
 
 </details>
 
@@ -90,6 +97,7 @@ picgrep -r --limit 16 --contact-sheet review.jpg '-blur person text:"1042"' ./ra
 - **Detectors make mistakes.** Add `--explain` to see the count and confidence threshold behind each result, or `--contact-sheet review.jpg` to see the boxes drawn on the matches.
 - **Too many false positives?** Raise the threshold: `cat~0.7{2}` counts only cats detected with at least 70% confidence.
 - **Missing a photo?** Lower the threshold of the object that is hard to recognize: `cat{2} on sofa~0.2 -dog`. In close-ups the sofa is often just a patch of fabric, which scores below the default of 0.35.
+- **Long screenshots:** `@top`, `@bottom` and boxes are relative to the whole image, not to the visible screen. Small text in long pages is read in tiles, so a very long page takes several seconds the first time.
 
 ---
 
@@ -126,7 +134,7 @@ pi install git:github.com/sunmodza/picgrep                    # Pi Coding Agent
 
 **Option 2 — MCP Server (best for apps without a terminal: Claude Desktop, Cursor, Windsurf, Cline):**
 
-Published on the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sunmodza/picgrep)** (`io.github.sunmodza/picgrep`) and listed on **[Glama MCP](https://glama.ai/mcp/servers/sunmodza/picgrep)** (browse tools, check server score, or test with [MCP Inspector](https://glama.ai/mcp/inspector)). Exposes 9 typed tools (`picgrep_search`, `picgrep_contact_sheet`, `picgrep_packs`, `picgrep_install`, `picgrep_add_pack`, `picgrep_plan`, `picgrep_explain`, `picgrep_models`, `picgrep_vocab`) over local stdio:
+Published on the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sunmodza/picgrep)** (`io.github.sunmodza/picgrep`) and listed on **[Glama MCP](https://glama.ai/mcp/servers/sunmodza/picgrep)** (browse tools, check server score, or test with [MCP Inspector](https://glama.ai/mcp/inspector)). Exposes 9 typed tools (`picgrep_search`, `picgrep_contact_sheet`, `picgrep_packs`, `picgrep_install`, `picgrep_add_pack`, `picgrep_plan`, `picgrep_explain`, `picgrep_models`, `picgrep_vocab`) over local stdio. `picgrep_install` takes pack and bundle names only, never external plugins:
 
 ```json
 {
@@ -136,7 +144,7 @@ Published on the **[Official MCP Registry](https://registry.modelcontextprotocol
 }
 ```
 
-<sub>**Using an offline sandbox?** Run `picgrep setup --with-clip` once outside the sandbox to preload verified models, then pass `--no-auto-install` for offline execution with zero network calls.</sub>
+<sub>**Using an offline sandbox?** Run `picgrep setup --with-clip` once outside the sandbox to preload verified models, then set `PICGREP_OFFLINE=1` to stop every download. `--no-auto-install` stops only the automatic install on first use.</sub>
 
 ---
 
@@ -179,7 +187,7 @@ Tested on CPU-only **Intel Core Ultra 7 270K Plus**: head-to-head comparison vs 
 | **UI Screenshot OCR + Position** (`-dark text:/Error 500/ @top`) | **F1 `1.000`** · `54 ms` cached | F1 `0.500` · `244 ms` | — | **F1 `1.000`** (ignores `@bottom` decoys) |
 | **Invoice Regex + Object QA** (`-blur person text:/INV-\d+/`) | **F1 `1.000`** · `54 ms` cached | F1 `0.417` · `243 ms` | — | **2.4× higher F1** (skips 50% YOLO & 75% OCR) |
 | **Similar / Near-Duplicate Photos** (`--similar`) | **F1 `1.000`** · `55 ms` (`29 MB`) | F1 `0.833` · `1.16 s` (`414 MB`) | F1 `0.800` · `137 ms` | **21× faster & 14× less RAM** than `rclip` |
-| **Open-Concept CLIP** (`clip:"wild animals..."`) | **F1 `1.000`** · `3.09 s` (`259 MB`) | F1 `0.909` · `2.97 s` (`492 MB`) | — | **1.9× less RAM**; `rclip` is faster on warm CLIP (`240 ms` vs `508 ms`) |
+| **Open-Concept CLIP** (`clip:"wild animals..."`) | **F1 `1.000`** · `3.09 s` (`259 MB`) | F1 `0.909` · `2.97 s` (`492 MB`) | — | **1.9× less RAM**; `rclip` is faster on warm CLIP (`240 ms` vs `499 ms`) |
 | **1,000 Images (CLIP vs CLIP)** | `15.54 s` cold (**`263 MB`**) | **`14.41 s`** cold (`490 MB`) | — | `rclip` ~7% faster cold; `picgrep` uses **1.9× less RAM** |
 | **1,000 Images (Fast Pre-Filter / YOLO-Nano)** | **`336 ms`** blur/dark · **`14.36 s`** YOLO-Nano (**`76 MB`**) | `14.41 s` (`490 MB`) | `340 ms` (`50 MB`) | **6.5× less RAM** than `rclip` at same 1K speed |
 | **5,000 Images (Cached Re-Query)** | **`174 ms`** (`28,700 img/s`, **`18 MB`** RAM) | — | — | Constant low memory + corrupt files skipped safely |
@@ -196,19 +204,21 @@ Tested on CPU-only **Intel Core Ultra 7 270K Plus**: head-to-head comparison vs 
 | **Frame regions** | `@top` · `@bottom` · `@left` · `@right` · `@center` · `@top-left` · `@bottom-right` |
 | **Quality & color** | `-blur` · `-dark` · `overexposed` · `landscape` · `hd` · `red mug` |
 | **OCR text & regex** | `text:"Error 500"` · `text:/INV-\d+/` · `text:"Sale" @top-right` |
-| **Segmentation, Pose & Depth** | `sky~0.3` · `hands_up` · `smiling:person` · `shallow_depth` · `high_quality~0.8` |
-| **Open-vocab CLIP / SigLIP 2** | `clip:"wild animals in nature"` · `clip:"แมวสองตัวนอนบนโซฟา"` (100+ languages) |
+| **Segmentation, Pose & Depth** | `sky~0.3` · `hands_up` · `smiling:person` · `shallow_depth` · `high_quality~0.8` (each needs its pack) |
+| **Open-vocab CLIP / SigLIP 2** | `clip:"wild animals in nature"` · `clip:"แมวสองตัวนอนบนโซฟา"` (other languages need `clip/siglip2`) |
 | **Model & confidence** | `yolo:orange` · `factory:box` · `person~0.75` |
 
-**Everyday CLI flags:** `-r` (recursive) · `-l` (paths only) · `-0` (`xargs -0`) · `-c` (count) · `-v` (invert) · `--json` / `--jsonl` · `--limit N` · `--top N` · `--similar <img.jpg>` · `--contact-sheet out.jpg` · `--explain` (dry-run plan) · `-p` (terminal image preview) · `-i` (interactive TUI) · Exit codes: `0` found, `1` none, `2` error.
+`-` excludes only the next word: write `-(red car)` to exclude red cars. If both `clip/open` (English only) and `clip/siglip2` are installed, `clip:` uses `clip/open`; set `preferred_open_vocab = "clip/siglip2"` in `~/.picgrep/config.toml` to change that (`preferred_ocr` does the same for OCR packs).
 
-**Supported formats:** JPEG, PNG, WebP, BMP, TIFF, GIF, PNM, HEIC/HEIF, plus **16 Camera RAW formats** (`DNG`, `CR2`, `CR3`, `NEF`, `ARW`, `ORF`, `RAF`, `RW2`, etc.).
+**Everyday CLI flags:** `-r` (recursive) · `-l` (paths only) · `-0` (`xargs -0`) · `-c` (count) · `-v` (invert) · `--json` / `--jsonl` · `--limit N` · `--top N` · `--similar <img.jpg>` · `--contact-sheet out.jpg` · `--explain` (plan, cache hits and per-image reasons while searching; `picgrep plan "<query>"` only plans) · `-p` (terminal image preview) · `-i` (interactive TUI in a terminal: `Tab` completes, `Enter` searches, `PgUp`/`PgDn` scroll, `Esc` quits) · Exit codes: `0` found, `1` none, `2` error.
+
+**Supported formats:** JPEG, PNG, WebP, BMP, TIFF, GIF (first frame), PNM, HEIC/HEIF (through `sips` on macOS, or `heif-convert` from libheif on PATH on Linux and Windows), plus **16 Camera RAW formats** through their embedded JPEG preview (`DNG`, `CR2`, `CR3`, `NEF`, `ARW`, `ORF`, `RAF`, `RW2`, etc.).
 
 ---
 
 ## Model Packs & Custom Models
 
-`picgrep` ships with **35 verified packs and 11 curated bundles** across **11 native Rust ONNX runners** — browse them in **[docs/PACKS.md](docs/PACKS.md)** (full license & commercial-safety matrix), the **[Pack Hub](https://sunmodza.github.io/picgrep/packs.html)**, or via `picgrep pack list` / `picgrep pack info <id>`:
+`picgrep` ships with **31 runnable packs, 4 templates for external models, and 11 curated bundles** across **11 native Rust ONNX runners** — browse them in **[docs/PACKS.md](docs/PACKS.md)** (full license & commercial-safety matrix), the **[Pack Hub](https://sunmodza.github.io/picgrep/packs.html)**, or via `picgrep pack list` / `picgrep pack info <id>`:
 
 | Category | Included Packs |
 |----------|----------------|
@@ -216,11 +226,11 @@ Tested on CPU-only **Intel Core Ultra 7 270K Plus**: head-to-head comparison vs 
 | **Object Detection (YOLO & DETR)** | `yolo/coco-nano` (3.5 MB) to `yolo/coco-l`, `detr/rtdetr-v2` (RT-DETR v2), `detr/rfdetr` (RF-DETR) |
 | **Segmentation & MediaPipe** | `seg/mediapipe-selfie` (462 KB, Apache-2.0), `seg/segformer` (150 ADE20K classes, `sky~0.3`, NVIDIA-NonCommercial) |
 | **Pose, Face & Attributes** | `pose/movenet` (8.9 MB, Apache-2.0, `hands_up`/`standing`), `pose/yolo` (AGPL-3.0), `face/yolo` (AGPL-3.0), `face/emotion` (`smiling:person`), `face/arcface` (Research-Only) |
-| **Specialized Detection & OCR** | `plate/anpr` (MIT), `doc/layout` (Apache-2.0), `safety/fire-smoke` (AGPL-3.0), `ocr/english`, `ocr/rapid`, `ocr/server` |
+| **Specialized Detection & OCR** | `plate/anpr`, `doc/layout`, `safety/fire-smoke` (all AGPL-3.0), `ocr/english`, `ocr/rapid`, `ocr/server` |
 | **Quality, Depth & Taggers** | `depth/anything-v2` (`shallow_depth`, `close_subject`, `deep_scene`), `score/image-quality` (`high_quality~0.8`), `tags/wd14`, `embed/dinov2` |
 | **Moderation & Forensics** | `safety/nsfw`, `forensics/ai-detect`, `forensics/deepfake` |
-| **Open-Vocab & VLM Bridges** | `clip/open` (CLIP ViT-B/32, MIT), `clip/siglip2` (Multilingual SigLIP 2: Thai/EN/ZH/JA/KO, Apache-2.0), `grounding/dino`, `ollama/vision`, `vllm/*` |
-| **11 One-Command Bundles** | Commercial-safe (MIT/Apache-2.0): `@bundle/starter`, `@bundle/lite`, `@bundle/qa`, `@bundle/ecommerce`, `@bundle/docs`, `@bundle/multilingual` · With AGPL/Non-Commercial packs: `@bundle/cctv`, `@bundle/moderation`, `@bundle/portraits`, `@bundle/pro`, `@bundle/vision-pro` |
+| **Open-Vocab & VLM Templates** | `clip/open` (CLIP ViT-B/32, MIT), `clip/siglip2` (Multilingual SigLIP 2: Thai/EN/ZH/JA/KO, Apache-2.0); `grounding/dino`, `ollama/vision`, `vllm/*` are protocol templates that need your own adapter |
+| **11 One-Command Bundles** | Commercial-safe (MIT/Apache-2.0): `@bundle/starter`, `@bundle/lite`, `@bundle/qa`, `@bundle/ecommerce`, `@bundle/multilingual` · With AGPL/Non-Commercial packs: `@bundle/docs`, `@bundle/cctv`, `@bundle/moderation`, `@bundle/portraits`, `@bundle/pro`, `@bundle/vision-pro` |
 
 > **License & Commercial Safety:** `picgrep pack list` and `picgrep pack info <id>` display explicit `[COMMERCIAL-SAFE]` / `[NON-COMMERCIAL/RESTRICTED]` badges for every pack and bundle. Pass `--commercial-only` to enforce MIT/Apache-2.0 models only. See **[docs/PACKS.md](docs/PACKS.md)** for full details (including `face/arcface` alignment notes).
 
@@ -233,7 +243,7 @@ picgrep pack add my/helmet --from hf://owner/repo/helmet.onnx --role detector --
 picgrep pack add factory/defect --from ./defect.onnx --role detector --classes scratch,dent
 picgrep pack validate --all
 ```
-- Supports private Hugging Face repos via `HF_TOKEN`, custom Python/PyTorch/VLM plugins over JSON-RPC (`picgrep trust <pkg>`), and community submissions via the **[Web Pack Builder](https://sunmodza.github.io/picgrep/submit.html)** ([`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md)).
+- Supports private Hugging Face repos via `HF_TOKEN`, custom Python/PyTorch/VLM plugins over JSON-RPC (approved with `picgrep trust <pkg>`, asked again when the version or command changes), and community submissions via the **[Web Pack Builder](https://sunmodza.github.io/picgrep/submit.html)** ([`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md)).
 - Missing a model? **[Request a pack](https://github.com/sunmodza/picgrep/issues/new?template=pack-request.yml)**. Want to help? Start with a **[good first issue](https://github.com/sunmodza/picgrep/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**.
 
 ---
