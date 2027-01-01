@@ -11,3 +11,4 @@ Thumbs.db
 benchmarks/agentic/pi-runtime/
 benchmarks/agentic/agent-venv/
 benchmarks/agentic/results/
+__pycache__/

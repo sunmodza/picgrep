@@ -2,7 +2,10 @@
 name = "picgrep-engine"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "Cost-based query planner, bounded-memory concurrent pipeline, explainability, and contact sheet renderer"
 
 [dependencies]

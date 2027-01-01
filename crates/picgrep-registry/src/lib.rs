@@ -2,23 +2,29 @@
 
 pub mod custom;
 pub mod starter;
+mod store;
+mod sync;
 
 pub use custom::{
     fetch_hf_labels, normalize_label_token, parse_hf_id2label, resolve_model_source_url,
-    CustomPackReport, CustomPackSpec, ResolvedSource, TIER1_ONNX_RUNNERS,
+    CustomPackReport, CustomPackSpec, PackAddition, ResolvedSource, TIER1_ONNX_RUNNERS,
 };
+pub use store::sha256_file;
+pub use sync::redact_url;
 
-use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use picgrep_core::{
-    BundleManifest, CoreError, CostTier, Manifest, PicgrepConfig, PicgrepPaths, RegistrySource,
-    Role, WeightSource,
+    validate_package_id, BundleManifest, CoreError, CostTier, Manifest, PicgrepConfig,
+    PicgrepPaths, Role, WeightSource,
 };
+use picgrep_dsl::narrow_candidates;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 /// Names of built-in starter packages shipped with `picgrep`.
@@ -29,6 +35,13 @@ pub const STARTER_PACKAGES: &[&str] = &[
     "ocr/rapid",
     "clip/open",
 ];
+
+/// Starts the first line of an installed manifest that did not come from the official registry. A
+/// comment, because the manifest format must stay the one that released versions know.
+const SOURCE_COMMENT: &str = "# picgrep source: ";
+
+/// Runners without a model file.
+const BUILTIN_RUNNERS: &[&str] = &["builtin/quality", "builtin/color"];
 
 #[derive(Debug, Error)]
 pub enum RegistryError {
@@ -54,6 +67,10 @@ pub enum RegistryError {
         expected: String,
         actual: String,
     },
+    #[error("package `{0}` runs external code (Tier-2 plugin) and is refused here; install it in a terminal with `picgrep install {0}` and approve it with `picgrep trust {0}`")]
+    Tier2Refused(String),
+    #[error("`{id}` is an official package, but registry `{registry}` has another one with the same name; choose with `--registry official` or `--registry {registry}`")]
+    RegistryConflict { id: String, registry: String },
     #[error("registry error: {0}")]
     Registry(String),
 }
@@ -79,6 +96,90 @@ pub struct InstallReport {
     pub cost: CostTier,
     pub weights_verified: usize,
     pub weights_reused_from_store: usize,
+    /// Where the manifest came from.
+    pub source: PackageSource,
+}
+
+/// Where a manifest comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageSource {
+    /// The official registry, which is compiled into picgrep.
+    BuiltIn,
+    /// A registry added with `picgrep registry add <name> ...`.
+    Registry(String),
+    /// A manifest file or `picgrep pack add`.
+    Local,
+}
+
+impl PackageSource {
+    /// The source that a user means by a registry name. `official` is the built-in registry.
+    pub fn from_registry_name(name: &str) -> Self {
+        if name.eq_ignore_ascii_case(sync::OFFICIAL_REGISTRY) {
+            Self::BuiltIn
+        } else {
+            Self::Registry(name.to_string())
+        }
+    }
+}
+
+impl fmt::Display for PackageSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BuiltIn => f.write_str("official (built in)"),
+            Self::Registry(name) => write!(f, "registry `{name}`"),
+            Self::Local => f.write_str("local"),
+        }
+    }
+}
+
+/// A package that can be installed, and the registry that offers it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AvailablePackage {
+    pub manifest: Manifest,
+    pub source: PackageSource,
+}
+
+/// An installed package whose `manifest.yaml` cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokenPackage {
+    /// The folder below `packages/`. Not always a valid id.
+    pub package_id: String,
+    pub manifest_path: PathBuf,
+    pub problem: String,
+    /// What the user can do about it, as a sentence.
+    pub repair: String,
+}
+
+/// An installed manifest as it is on disk.
+struct InstalledManifest {
+    manifest: Manifest,
+    /// The user installed it from a file or another registry, so official corrections do not apply.
+    is_own_choice: bool,
+}
+
+impl InstalledManifest {
+    /// The official manifest that is built into this version, if it is newer than this one.
+    /// External plugins stay as the user approved them.
+    fn newer_official(&self) -> Option<Manifest> {
+        let installed = &self.manifest;
+        if self.is_own_choice || installed.is_tier2() {
+            return None;
+        }
+        starter::embedded_manifest(&installed.id).filter(|official| {
+            is_newer(&official.version, &installed.version)
+                && official.runner == installed.runner
+                && !official.is_tier2()
+        })
+    }
+}
+
+/// An installed official package for which this picgrep version knows newer files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackUpdate {
+    pub package_id: String,
+    pub installed_version: String,
+    pub available_version: String,
 }
 
 /// Entry returned by `picgrep vocab`.
@@ -101,71 +202,151 @@ pub struct VocabProvider {
 /// Model Package Manager operating on `~/.picgrep/`.
 pub struct PackageManager {
     paths: PicgrepPaths,
+    refuse_tier2: bool,
 }
 
 impl PackageManager {
     pub fn new(paths: PicgrepPaths) -> Result<Self, RegistryError> {
         paths.ensure_dirs()?;
-        Ok(Self { paths })
+        Ok(Self {
+            paths,
+            refuse_tier2: false,
+        })
+    }
+
+    /// Makes every install through this manager refuse packages that run external code, no matter
+    /// whether they come from a registry, a bundle or a file. For callers that act for an AI agent.
+    pub fn refuse_tier2(mut self) -> Self {
+        self.refuse_tier2 = true;
+        self
     }
 
     pub fn paths(&self) -> &PicgrepPaths {
         &self.paths
     }
 
-    /// Loads `config.toml`.
+    /// Loads `config.toml`. Registry URLs come without the credentials that older releases stored.
     pub fn load_config(&self) -> Result<PicgrepConfig, RegistryError> {
-        Ok(PicgrepConfig::load(&self.paths.config_file())?)
-    }
-
-    /// Saves `config.toml`.
-    pub fn save_config(&self, cfg: &PicgrepConfig) -> Result<(), RegistryError> {
-        Ok(cfg.save(&self.paths.config_file())?)
-    }
-
-    /// Lists all available packages from embedded starter pack + synced local/private registries.
-    pub fn available_manifests(&self) -> Result<Vec<Manifest>, RegistryError> {
-        let mut by_id: BTreeMap<String, Manifest> = BTreeMap::new();
-        for m in starter::load_embedded_manifests() {
-            by_id.insert(m.id.clone(), m);
+        let mut cfg = PicgrepConfig::load(&self.paths.config_file())?;
+        for registry in &mut cfg.registries {
+            registry.url = redact_url(&registry.url);
         }
-        // Overlay manifests found in ~/.picgrep/registry/
-        for path in find_yaml_files(&self.paths.registry_dir(), "manifest.yaml")? {
-            if let Ok(raw) = fs::read_to_string(&path) {
-                if let Ok(m) = Manifest::from_yaml(&raw) {
-                    by_id.insert(m.id.clone(), m);
+        Ok(cfg)
+    }
+
+    /// Saves `config.toml`. An interrupted write keeps the old file.
+    pub fn save_config(&self, cfg: &PicgrepConfig) -> Result<(), RegistryError> {
+        let temp = store::TempDir::create_in(self.paths.root())?;
+        let draft = temp.path.join("config.toml");
+        cfg.save(&draft)?;
+        // The file itself may be a link to one the user keeps elsewhere.
+        let config_file = self.paths.config_file();
+        let dest = fs::canonicalize(&config_file).unwrap_or(config_file);
+        Ok(store::write_atomically(&dest, &fs::read(&draft)?)?)
+    }
+
+    /// Lists every installable package with its source: the official ones first, then those of each
+    /// added registry. An id can occur more than once.
+    pub fn available_packages(&self) -> Result<Vec<AvailablePackage>, RegistryError> {
+        let mut official: Vec<Manifest> = starter::load_embedded_manifests();
+        let mut others = Vec::new();
+        let urls = self.registry_urls();
+        for (name, path) in self.registry_files(sync::is_manifest_file)? {
+            let Ok(mut manifest) = sync::read_manifest(&path) else {
+                continue;
+            };
+            let folder = path.parent().unwrap_or(&path);
+            sync::resolve_relative_sources(&mut manifest, folder)?;
+            // A copy of the official registry is not a competitor: whichever is newer counts.
+            if urls
+                .get(&name)
+                .is_some_and(|url| sync::is_official_url(url))
+            {
+                if let Some(built_in) = official.iter_mut().find(|m| m.id == manifest.id) {
+                    if is_newer(&manifest.version, &built_in.version) {
+                        *built_in = manifest;
+                    }
+                    continue;
                 }
             }
+            others.push(AvailablePackage {
+                manifest,
+                source: PackageSource::Registry(name),
+            });
         }
-        Ok(by_id.into_values().collect())
+        let official = official.into_iter().map(|manifest| AvailablePackage {
+            manifest,
+            source: PackageSource::BuiltIn,
+        });
+        Ok(official.chain(others).collect())
     }
 
-    /// Lists all available bundles (`@bundle/<name>`) from embedded + synced registries.
+    /// Lists all available packages from the built-in registry and the added ones, one per id.
+    /// Other registries cannot replace an official package here, see [`Self::install_from`].
+    pub fn available_manifests(&self) -> Result<Vec<Manifest>, RegistryError> {
+        let mut by_id: BTreeMap<String, AvailablePackage> = BTreeMap::new();
+        for package in self.available_packages()? {
+            let taken_by = by_id.get(&package.manifest.id).map(|p| &p.source);
+            if taken_by != Some(&PackageSource::BuiltIn) {
+                by_id.insert(package.manifest.id.clone(), package);
+            }
+        }
+        Ok(by_id.into_values().map(|p| p.manifest).collect())
+    }
+
+    /// Lists all available bundles (`@bundle/<name>`), one per name. Official ones win.
     pub fn available_bundles(&self) -> Result<Vec<BundleManifest>, RegistryError> {
         let mut by_name: BTreeMap<String, BundleManifest> = BTreeMap::new();
-        for b in starter::load_embedded_bundles() {
-            by_name.insert(b.name.clone(), b);
-        }
-        let reg_dir = self.paths.registry_dir();
-        if reg_dir.exists() {
-            for entry in fs::read_dir(&reg_dir)? {
-                let entry = entry?;
-                let bundles_dir = entry.path().join("bundles");
-                if bundles_dir.is_dir() {
-                    for f in fs::read_dir(bundles_dir)? {
-                        let f = f?;
-                        if f.path().extension().and_then(|e| e.to_str()) == Some("yaml") {
-                            if let Ok(raw) = fs::read_to_string(f.path()) {
-                                if let Ok(b) = serde_yaml::from_str::<BundleManifest>(&raw) {
-                                    by_name.insert(b.name.clone(), b);
-                                }
-                            }
-                        }
-                    }
-                }
+        for (bundle, source) in self.all_bundles()? {
+            if source == PackageSource::BuiltIn || !starter::has_embedded_bundle(&bundle.name) {
+                by_name.insert(bundle.name.clone(), bundle);
             }
         }
         Ok(by_name.into_values().collect())
+    }
+
+    fn all_bundles(&self) -> Result<Vec<(BundleManifest, PackageSource)>, RegistryError> {
+        let mut bundles: Vec<_> = starter::load_embedded_bundles()
+            .into_iter()
+            .map(|b| (b, PackageSource::BuiltIn))
+            .collect();
+        let urls = self.registry_urls();
+        for (name, path) in self.registry_files(sync::is_bundle_file)? {
+            let Some(bundle) = sync::read_bundle(&path) else {
+                continue;
+            };
+            // Bundles have no version, so a copy of the official registry only adds new ones.
+            let is_official_copy = urls
+                .get(&name)
+                .is_some_and(|url| sync::is_official_url(url));
+            if !(is_official_copy && starter::has_embedded_bundle(&bundle.name)) {
+                bundles.push((bundle, PackageSource::Registry(name)));
+            }
+        }
+        Ok(bundles)
+    }
+
+    /// Files in the added registries, each with the name of its registry.
+    fn registry_files(
+        &self,
+        accept: impl Fn(&Path) -> bool,
+    ) -> Result<Vec<(String, PathBuf)>, RegistryError> {
+        let root = self.paths.registry_dir();
+        let files = sync::find_files(&root, 1, accept)?;
+        let with_name = |path: PathBuf| {
+            let first = path.strip_prefix(&root).ok()?.components().next()?;
+            Some((first.as_os_str().to_string_lossy().into_owned(), path))
+        };
+        Ok(files.into_iter().filter_map(with_name).collect())
+    }
+
+    /// Where each added registry came from, as far as the configuration says.
+    fn registry_urls(&self) -> BTreeMap<String, String> {
+        let cfg = self.load_config().unwrap_or_default();
+        cfg.registries
+            .into_iter()
+            .map(|r| (r.name, r.url))
+            .collect()
     }
 
     /// Searches available packages by substring match across id, description, role, classes, tags, and aliases.
@@ -174,30 +355,27 @@ impl PackageManager {
         query: &str,
         commercial_only: bool,
     ) -> Result<Vec<Manifest>, RegistryError> {
-        let q = query.trim().to_ascii_lowercase();
-        let all = self.available_manifests()?;
-        Ok(all
-            .into_iter()
-            .filter(|m| !commercial_only || m.is_commercial_friendly())
-            .filter(|m| {
-                if q.is_empty() {
-                    return true;
-                }
-                m.id.to_ascii_lowercase().contains(&q)
-                    || m.description.to_ascii_lowercase().contains(&q)
-                    || m.role.as_str().contains(&q)
-                    || m.classes
-                        .iter()
-                        .any(|c| c.to_ascii_lowercase().contains(&q))
-                    || m.tags.iter().any(|t| t.to_ascii_lowercase().contains(&q))
-                    || m.aliases
-                        .keys()
-                        .any(|a| a.to_ascii_lowercase().contains(&q))
-            })
-            .collect())
+        let mut found = self.available_manifests()?;
+        found.retain(|m| matches_search(m, query, commercial_only));
+        Ok(found)
+    }
+
+    /// Like [`Self::search`], but lists the offers of every registry and names their source.
+    pub fn search_packages(
+        &self,
+        query: &str,
+        commercial_only: bool,
+    ) -> Result<Vec<AvailablePackage>, RegistryError> {
+        let mut found = self.available_packages()?;
+        found.retain(|p| matches_search(&p.manifest, query, commercial_only));
+        found.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+        Ok(found)
     }
 
     /// Installs a single package (`yolo/coco`), a bundle (`@bundle/starter`), or a local `manifest.yaml` file.
+    ///
+    /// Fails with [`RegistryError::RegistryConflict`] when an added registry has another package
+    /// under an official id. The caller then has to name the source, see [`Self::install_from`].
     pub fn install(
         &self,
         spec: &str,
@@ -212,22 +390,69 @@ impl PackageManager {
         {
             return Ok(vec![self.install_from_yaml_file(as_path, opts)?]);
         }
+        self.install_resolved(None, spec, opts)
+    }
 
-        if let Some(bundle_name) = spec.strip_prefix("@bundle/") {
-            let bundles = self.available_bundles()?;
-            let bundle = bundles
-                .into_iter()
-                .find(|b| b.name == bundle_name)
-                .ok_or_else(|| RegistryError::BundleNotFound(format!("bundle/{bundle_name}")))?;
+    /// Installs a package or bundle as one registry offers it. Automatic installs must use
+    /// [`PackageSource::BuiltIn`], so that an added registry cannot slip in another model.
+    /// Members of a bundle that its registry lacks come from wherever they are available.
+    pub fn install_from(
+        &self,
+        source: &PackageSource,
+        spec: &str,
+        opts: &InstallOptions,
+    ) -> Result<Vec<InstallReport>, RegistryError> {
+        self.install_resolved(Some(source), spec, opts)
+    }
 
-            let mut reports = Vec::new();
-            for pkg_id in &bundle.packages {
-                reports.push(self.install_single(pkg_id, opts)?);
-            }
-            return Ok(reports);
+    fn install_resolved(
+        &self,
+        source: Option<&PackageSource>,
+        spec: &str,
+        opts: &InstallOptions,
+    ) -> Result<Vec<InstallReport>, RegistryError> {
+        let available = self.available_packages()?;
+        let packages = match spec.strip_prefix("@bundle/") {
+            Some(name) => self.resolve_bundle(&available, source, name)?,
+            None => vec![resolve_package(&available, source, spec)?
+                .ok_or_else(|| not_offered(source, spec))?],
+        };
+        // Everything is checked first, so that a refused member leaves no half-installed bundle.
+        for (manifest, source) in &packages {
+            self.check_installable(manifest, opts)?;
+            self.check_sources(manifest, source)?;
         }
+        packages
+            .into_iter()
+            .map(|(manifest, source)| self.store_package(manifest, opts, source.clone()))
+            .collect()
+    }
 
-        Ok(vec![self.install_single(spec, opts)?])
+    fn resolve_bundle<'a>(
+        &self,
+        available: &'a [AvailablePackage],
+        source: Option<&PackageSource>,
+        name: &str,
+    ) -> Result<Vec<Offer<'a, Manifest>>, RegistryError> {
+        let bundles = self.all_bundles()?;
+        let offers = bundles
+            .iter()
+            .filter(|(bundle, _)| bundle.name == name)
+            .map(|(bundle, source)| (bundle, source))
+            .collect();
+        let (bundle, bundle_source) = pick_offer(offers, source, &format!("@bundle/{name}"))?
+            .ok_or_else(|| RegistryError::BundleNotFound(format!("bundle/{name}")))?;
+        // An official bundle means the official packages.
+        let member_source = match bundle_source {
+            PackageSource::BuiltIn => Some(bundle_source),
+            _ => source,
+        };
+        let resolve_member = |id: &String| match resolve_package(available, member_source, id)? {
+            Some(offer) => Ok(offer),
+            None => resolve_package(available, None, id)?
+                .ok_or_else(|| RegistryError::PackageNotFound(id.clone())),
+        };
+        bundle.packages.iter().map(resolve_member).collect()
     }
 
     /// Installs a single package by ID from available registries, verifying license & weight SHA-256 digests.
@@ -236,76 +461,122 @@ impl PackageManager {
         package_id: &str,
         opts: &InstallOptions,
     ) -> Result<InstallReport, RegistryError> {
-        let manifest = self
-            .available_manifests()?
-            .into_iter()
-            .find(|m| m.id == package_id)
-            .ok_or_else(|| RegistryError::PackageNotFound(package_id.to_string()))?;
-
-        self.install_manifest(&manifest, opts)
+        let available = self.available_packages()?;
+        let (manifest, source) = resolve_package(&available, None, package_id)?
+            .ok_or_else(|| not_offered(None, package_id))?;
+        self.check_installable(manifest, opts)?;
+        self.check_sources(manifest, source)?;
+        self.store_package(manifest, opts, source.clone())
     }
 
     /// Installs directly from an already-parsed `Manifest` (useful for custom local manifests and tests).
+    ///
+    /// An installed package with the same id stays as it is until all files are complete.
     pub fn install_manifest(
         &self,
         manifest: &Manifest,
         opts: &InstallOptions,
     ) -> Result<InstallReport, RegistryError> {
-        manifest.validate()?;
+        self.check_installable(manifest, opts)?;
+        self.store_package(manifest, opts, PackageSource::Local)
+    }
 
+    /// Refuses a package before anything is downloaded or written.
+    fn check_installable(
+        &self,
+        manifest: &Manifest,
+        opts: &InstallOptions,
+    ) -> Result<(), RegistryError> {
+        manifest.validate()?;
+        if self.refuse_tier2 && manifest.is_tier2() {
+            return Err(RegistryError::Tier2Refused(manifest.id.clone()));
+        }
         if opts.commercial_only && !manifest.is_commercial_friendly() {
             return Err(RegistryError::LicenseNotCommercial {
                 id: manifest.id.clone(),
                 license: manifest.license.clone(),
             });
         }
+        // Such a package would install, but then no query could use it.
+        let runner = manifest.runner.as_str();
+        let is_onnx = TIER1_ONNX_RUNNERS.contains(&runner);
+        let problem = if manifest.is_tier2() || BUILTIN_RUNNERS.contains(&runner) {
+            return Ok(());
+        } else if !is_onnx {
+            format!("this picgrep version has no runner `{runner}`; a newer one may have it (`picgrep update`)")
+        } else if manifest.weights.is_empty() {
+            format!("runner `{runner}` needs at least one entry in `weights`")
+        } else {
+            return Ok(());
+        };
+        Err(RegistryError::Registry(format!(
+            "package `{}` cannot be installed: {problem}",
+            manifest.id
+        )))
+    }
 
-        let mut weights_verified = 0usize;
-        let mut weights_reused = 0usize;
+    /// Registries that were downloaded must not make picgrep open files outside of them.
+    fn check_sources(
+        &self,
+        manifest: &Manifest,
+        source: &PackageSource,
+    ) -> Result<(), RegistryError> {
+        let PackageSource::Registry(name) = source else {
+            return Ok(());
+        };
+        // Without a configuration entry, nothing shows that the user chose a local folder.
+        match self.registry_urls().get(name) {
+            Some(url) if !sync::is_git_url(url) => Ok(()),
+            _ => sync::check_downloaded_sources(manifest, &self.paths.registry_dir().join(name)),
+        }
+    }
 
+    /// Downloads what is missing, then puts all files in place. The manifest comes last, so that an
+    /// error before that leaves an already installed version in use.
+    fn store_package(
+        &self,
+        manifest: &Manifest,
+        opts: &InstallOptions,
+        source: PackageSource,
+    ) -> Result<InstallReport, RegistryError> {
+        let mut downloaded = 0usize;
+        let mut reused = 0usize;
+        let package_dir = PackageDir::create(self.paths.checked_package_dir(&manifest.id)?)?;
+
+        let mut new_assets = Vec::new();
         if !opts.manifest_only {
+            store::remove_stale_temp_files(&self.paths.weights_dir());
+            store::remove_stale_temp_files(&package_dir.path);
             for weight in &manifest.weights {
                 let target = self.paths.weight_file(&weight.sha256);
-                if target.exists() && !opts.force {
-                    // Re-verify existing file integrity!
-                    let actual = sha256_file(&target)?;
-                    if actual.eq_ignore_ascii_case(&weight.sha256) {
-                        weights_reused += 1;
-                        weights_verified += 1;
-                        continue;
-                    }
-                    // Corrupted cached weight -> re-download
-                    let _ = fs::remove_file(&target);
+                if !opts.force && store::has_sha256(&target, &weight.sha256)? {
+                    reused += 1;
+                    continue;
                 }
-
-                download_and_verify_weight(weight, &target)?;
-                weights_verified += 1;
+                store::fetch_verified(weight, &target)?.store_as(&target, &weight.sha256)?;
+                downloaded += 1;
             }
-        }
-
-        let pkg_dir = self.paths.package_dir(&manifest.id);
-        fs::create_dir_all(&pkg_dir)?;
-
-        if !opts.manifest_only {
             for asset in &manifest.assets {
-                let target = pkg_dir.join(&asset.name);
-                if target.exists() && !opts.force {
-                    let actual = sha256_file(&target)?;
-                    if actual.eq_ignore_ascii_case(&asset.sha256) {
-                        weights_reused += 1;
-                        weights_verified += 1;
-                        continue;
-                    }
-                    let _ = fs::remove_file(&target);
+                let target = package_dir.path.join(&asset.name);
+                if !opts.force && store::has_sha256(&target, &asset.sha256)? {
+                    reused += 1;
+                    continue;
                 }
-
-                download_and_verify_weight(asset, &target)?;
-                weights_verified += 1;
+                let file = store::fetch_verified(asset, &target)?;
+                new_assets.push((file, target, &asset.sha256));
+                downloaded += 1;
             }
         }
-
-        let yaml = serde_yaml::to_string(manifest)?;
-        fs::write(pkg_dir.join("manifest.yaml"), yaml)?;
+        let mut yaml = serde_yaml::to_string(manifest)?;
+        if source != PackageSource::BuiltIn {
+            let source = source.to_string();
+            yaml = format!("{SOURCE_COMMENT}{}\n{yaml}", source.escape_debug());
+        }
+        for (file, target, sha256) in new_assets {
+            file.store_as(&target, sha256)?;
+        }
+        store::write_atomically(&package_dir.path.join("manifest.yaml"), yaml.as_bytes())?;
+        package_dir.keep();
 
         Ok(InstallReport {
             package_id: manifest.id.clone(),
@@ -315,31 +586,128 @@ impl PackageManager {
             is_tier2: manifest.is_tier2(),
             role: manifest.role,
             cost: manifest.cost,
-            weights_verified,
-            weights_reused_from_store: weights_reused,
+            weights_verified: downloaded + reused,
+            weights_reused_from_store: reused,
+            source,
         })
     }
 
-    /// Removes an installed package manifest (and Tier-2 directory if any).
+    /// Removes an installed package with all its files, and withdraws the trust in its plugin.
+    /// Works for packages with a broken manifest, too.
     pub fn remove(&self, package_id: &str) -> Result<(), RegistryError> {
-        let pkg_dir = self.paths.package_dir(package_id);
+        let pkg_dir = self.paths.removable_package_dir(package_id)?;
         if !pkg_dir.join("manifest.yaml").exists() {
             return Err(RegistryError::NotInstalled(package_id.to_string()));
+        }
+        // First, so that an error cannot leave trust behind for a package that is gone.
+        let mut cfg = self.load_config()?;
+        if cfg.untrust(package_id) {
+            self.save_config(&cfg)?;
         }
         fs::remove_dir_all(&pkg_dir)?;
         Ok(())
     }
 
     /// Lists all installed package manifests sorted by `(cost, id)`.
+    ///
+    /// A manifest that cannot be used is skipped with a warning on stderr, once per process. Official
+    /// packages get the corrections of this picgrep version without a new download. Packages that the
+    /// user installed from a file or another registry stay as they are.
     pub fn list_installed(&self) -> Result<Vec<Manifest>, RegistryError> {
-        let mut manifests = Vec::new();
-        for path in find_yaml_files(&self.paths.packages_dir(), "manifest.yaml")? {
-            let raw = fs::read_to_string(&path)?;
-            let m = Manifest::from_yaml(&raw)?;
-            manifests.push(m);
+        static WARNED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+        let (installed, broken) = self.scan_installed()?;
+        for package in broken {
+            let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+            if warned.insert(package.manifest_path.clone()) {
+                eprintln!(
+                    "picgrep: warning: skipping an installed package, its manifest cannot be used: {}: {}. {}",
+                    package.manifest_path.display(),
+                    package.problem,
+                    package.repair,
+                );
+            }
         }
+        let corrected = |installed: InstalledManifest| {
+            let official = installed.newer_official();
+            official
+                .filter(|official| has_same_files(&installed.manifest, official))
+                .unwrap_or(installed.manifest)
+        };
+        let mut manifests: Vec<Manifest> = installed.into_iter().map(corrected).collect();
         manifests.sort_by(|a, b| a.cost.cmp(&b.cost).then_with(|| a.id.cmp(&b.id)));
         Ok(manifests)
+    }
+
+    /// Installed packages that [`Self::list_installed`] has to skip.
+    pub fn broken_packages(&self) -> Result<Vec<BrokenPackage>, RegistryError> {
+        Ok(self.scan_installed()?.1)
+    }
+
+    /// Installed official packages that need `picgrep install <id>` to get newer files. Corrections
+    /// that need no download are already part of [`Self::list_installed`].
+    pub fn pack_updates(&self) -> Result<Vec<PackUpdate>, RegistryError> {
+        let (installed, _) = self.scan_installed()?;
+        let updates = installed.into_iter().filter_map(|installed| {
+            let official = installed.newer_official()?;
+            let installed = installed.manifest;
+            (!has_same_files(&installed, &official)).then_some(PackUpdate {
+                package_id: installed.id,
+                installed_version: installed.version,
+                available_version: official.version,
+            })
+        });
+        Ok(updates.collect())
+    }
+
+    fn scan_installed(
+        &self,
+    ) -> Result<(Vec<InstalledManifest>, Vec<BrokenPackage>), RegistryError> {
+        let root = self.paths.packages_dir();
+        let read = |path: &Path| -> Result<InstalledManifest, RegistryError> {
+            let yaml = fs::read_to_string(path)?;
+            Ok(InstalledManifest {
+                manifest: Manifest::from_yaml(&yaml)?,
+                is_own_choice: yaml.lines().any(|line| line.starts_with(SOURCE_COMMENT)),
+            })
+        };
+        let mut manifests = Vec::new();
+        let mut broken = Vec::new();
+        for path in sync::find_files(&root, 2, sync::is_manifest_file)? {
+            match read(&path) {
+                Ok(manifest) => manifests.push(manifest),
+                // Another process has just removed it.
+                Err(RegistryError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    let folder = path.parent().and_then(|p| p.strip_prefix(&root).ok());
+                    let package_id = folder.unwrap_or(&path).to_string_lossy();
+                    let package_id = package_id.replace(std::path::MAIN_SEPARATOR, "/");
+                    broken.push(BrokenPackage {
+                        repair: self.repair_advice(&package_id, &path),
+                        package_id,
+                        problem: e.to_string(),
+                        manifest_path: path,
+                    });
+                }
+            }
+        }
+        Ok((manifests, broken))
+    }
+
+    fn repair_advice(&self, package_id: &str, manifest_path: &Path) -> String {
+        let remove = format!("`picgrep remove \"{package_id}\"`");
+        // A file outside of a package folder, or a folder name that no id can express.
+        let can_remove = self
+            .paths
+            .removable_package_dir(package_id)
+            .is_ok_and(|dir| manifest_path.parent() == Some(&dir));
+        if !can_remove {
+            "Delete this file by hand.".into()
+        } else if validate_package_id(package_id).is_ok() {
+            format!("Install or add `{package_id}` again, or delete it with {remove}.")
+        } else {
+            format!("Delete it with {remove}.")
+        }
     }
 
     /// Ensures the zero-weight built-in heuristic packages (`core/quality`, `core/color`) are installed.
@@ -347,7 +715,11 @@ impl PackageManager {
         let installed = self.list_installed()?;
         for builtin_id in ["core/quality", "core/color"] {
             if !installed.iter().any(|m| m.id == builtin_id) {
-                let _ = self.install_single(builtin_id, &InstallOptions::default())?;
+                self.install_from(
+                    &PackageSource::BuiltIn,
+                    builtin_id,
+                    &InstallOptions::default(),
+                )?;
             }
         }
         Ok(())
@@ -392,6 +764,10 @@ impl PackageManager {
             }
 
             for (alias, canonical) in &m.aliases {
+                // An alias that is also a class of its own is not used as an alias.
+                if m.resolve_alias(alias) != canonical {
+                    continue;
+                }
                 if let Some(entry) = map.get_mut(canonical) {
                     if !entry.aliases.contains(alias) {
                         entry.aliases.push(alias.clone());
@@ -402,217 +778,139 @@ impl PackageManager {
 
         for entry in map.values_mut() {
             entry.aliases.sort();
-            // Packs sharing a namespace and role (`yolo/coco` + `yolo/coco-nano`) are size variants, not a
-            // collision: the query compiler picks one of them.
-            entry.collision = entry.providers.iter().any(|p| {
-                p.namespace != entry.providers[0].namespace || p.role != entry.providers[0].role
-            });
+            // The same rule as in the query compiler, so that the flag means `E104`. Tags of
+            // open-vocabulary packs are only example prompts that all of them can score.
+            let declaring: Vec<&Manifest> = installed
+                .iter()
+                .filter(|m| m.supports_term(&entry.term))
+                .collect();
+            entry.collision = declaring.iter().any(|m| m.role != Role::OpenVocab)
+                && narrow_candidates(&declaring).len() > 1;
         }
 
         Ok(map.into_values().collect())
     }
-
-    /// Registers a private or third-party registry (local directory path, `file://`, or remote URL)
-    /// and syncs any local manifests into `~/.picgrep/registry/<name>/`.
-    pub fn add_registry(&self, name: &str, url_or_path: &str) -> Result<usize, RegistryError> {
-        if name.trim().is_empty() || name.contains('/') || name.contains('\\') {
-            return Err(RegistryError::Registry(format!(
-                "invalid registry name `{name}`"
-            )));
-        }
-        let mut cfg = self.load_config()?;
-        cfg.registries.retain(|r| r.name != name);
-        cfg.registries.push(RegistrySource {
-            name: name.to_string(),
-            url: url_or_path.to_string(),
-        });
-        self.save_config(&cfg)?;
-
-        let dest = self.paths.registry_dir().join(name);
-        if dest.exists() {
-            fs::remove_dir_all(&dest)?;
-        }
-        fs::create_dir_all(&dest)?;
-
-        // If the source is a local filesystem directory (or `file://`), copy its manifests & bundles directly.
-        let local_path = url_or_path.strip_prefix("file://").unwrap_or(url_or_path);
-        let src_path = Path::new(local_path);
-        if src_path.is_dir() {
-            let count = sync_local_registry_dir(src_path, &dest)?;
-            return Ok(count);
-        }
-
-        // For remote Git URLs, attempt a shallow `git clone --depth 1` if `git` is available.
-        if url_or_path.starts_with("http://")
-            || url_or_path.starts_with("https://")
-            || url_or_path.starts_with("git@")
-        {
-            let status = std::process::Command::new("git")
-                .args(["clone", "--depth", "1", url_or_path])
-                .arg(&dest)
-                .status();
-            if let Ok(st) = status {
-                if st.success() {
-                    let count = find_yaml_files(&dest, "manifest.yaml")?.len();
-                    return Ok(count);
-                }
-            }
-        }
-
-        Ok(0)
-    }
 }
 
-fn sync_local_registry_dir(src: &Path, dest: &Path) -> Result<usize, RegistryError> {
-    let mut synced = 0usize;
-    for manifest_path in find_yaml_files(src, "manifest.yaml")? {
-        let raw = fs::read_to_string(&manifest_path)?;
-        let manifest = Manifest::from_yaml(&raw)?;
-        let rel = manifest_path.strip_prefix(src).unwrap_or(&manifest_path);
-        let out_path = dest.join(rel);
-        if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&out_path, serde_yaml::to_string(&manifest)?)?;
-        synced += 1;
-    }
+/// Something that a registry offers, and where.
+type Offer<'a, T> = (&'a T, &'a PackageSource);
 
-    let bundles_src = src.join("bundles");
-    if bundles_src.is_dir() {
-        let bundles_dest = dest.join("bundles");
-        fs::create_dir_all(&bundles_dest)?;
-        for entry in fs::read_dir(&bundles_src)? {
-            let entry = entry?;
-            if entry.path().extension().and_then(|e| e.to_str()) == Some("yaml") {
-                fs::copy(entry.path(), bundles_dest.join(entry.file_name()))?;
+fn resolve_package<'a>(
+    available: &'a [AvailablePackage],
+    source: Option<&PackageSource>,
+    id: &str,
+) -> Result<Option<Offer<'a, Manifest>>, RegistryError> {
+    let offers = available
+        .iter()
+        .filter(|p| p.manifest.id == id)
+        .map(|p| (&p.manifest, &p.source))
+        .collect();
+    pick_offer(offers, source, id)
+}
+
+/// Picks one of the offers for `id`. Without a wanted source, an official offer that differs from
+/// another one needs a decision by the user.
+fn pick_offer<'a, T: PartialEq>(
+    offers: Vec<Offer<'a, T>>,
+    wanted: Option<&PackageSource>,
+    id: &str,
+) -> Result<Option<Offer<'a, T>>, RegistryError> {
+    if let Some(wanted) = wanted {
+        return Ok(offers.into_iter().find(|(_, source)| *source == wanted));
+    }
+    let is_official = |offer: &&Offer<'a, T>| *offer.1 == PackageSource::BuiltIn;
+    let Some(official) = offers.iter().find(is_official).copied() else {
+        return Ok(offers.last().copied());
+    };
+    for (offer, source) in &offers {
+        if let PackageSource::Registry(registry) = source {
+            if *offer != official.0 {
+                return Err(RegistryError::RegistryConflict {
+                    id: id.to_string(),
+                    registry: registry.clone(),
+                });
             }
         }
     }
-    Ok(synced)
+    Ok(Some(official))
 }
 
-fn find_yaml_files(root: &Path, filename: &str) -> Result<Vec<PathBuf>, RegistryError> {
-    let mut out = Vec::new();
-    if !root.exists() {
-        return Ok(out);
+fn not_offered(source: Option<&PackageSource>, id: &str) -> RegistryError {
+    match source {
+        Some(source) => RegistryError::Registry(format!("package `{id}` not found in {source}")),
+        None => RegistryError::PackageNotFound(id.to_string()),
     }
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.file_name().and_then(|n| n.to_str()) == Some(filename) {
-                out.push(path);
+}
+
+/// The folder of a package that is being installed. Dropping it removes the folder again if this
+/// install created it and left it empty.
+struct PackageDir {
+    path: PathBuf,
+    is_new: bool,
+}
+
+impl PackageDir {
+    fn create(path: PathBuf) -> io::Result<Self> {
+        let is_new = !path.exists();
+        fs::create_dir_all(&path)?;
+        Ok(Self { path, is_new })
+    }
+
+    fn keep(mut self) {
+        self.is_new = false;
+    }
+}
+
+impl Drop for PackageDir {
+    fn drop(&mut self) {
+        if self.is_new {
+            // Both calls fail on a folder that is not empty.
+            let _ = fs::remove_dir(&self.path);
+            if let Some(namespace) = self.path.parent() {
+                let _ = fs::remove_dir(namespace);
             }
         }
     }
-    out.sort();
-    Ok(out)
 }
 
-/// Computes lowercase hex SHA-256 of a file using streaming I/O.
-pub fn sha256_file(path: &Path) -> Result<String, io::Error> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
+/// Returns `true` if both manifests can use the same downloaded files.
+fn has_same_files(a: &Manifest, b: &Manifest) -> bool {
+    let weights =
+        |m: &Manifest| -> Vec<String> { m.weights.iter().map(|w| w.sha256.clone()).collect() };
+    let assets = |m: &Manifest| -> Vec<(String, String)> {
+        let pair = |a: &WeightSource| (a.name.clone(), a.sha256.clone());
+        m.assets.iter().map(pair).collect()
+    };
+    weights(a) == weights(b) && assets(a) == assets(b)
+}
+
+fn matches_search(m: &Manifest, query: &str, commercial_only: bool) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    let contains = |text: &String| text.to_ascii_lowercase().contains(&q);
+    (!commercial_only || m.is_commercial_friendly())
+        && (contains(&m.id)
+            || contains(&m.description)
+            || m.role.as_str().contains(&q)
+            || m.classes.iter().any(contains)
+            || m.tags.iter().any(contains)
+            || m.aliases.keys().any(contains))
+}
+
+/// Compares plain versions such as `1.0.1` by number. Anything else, such as `1.0.0+custom` or
+/// `2.0.0-rc.1`, is never newer or older.
+fn is_newer(candidate: &str, current: &str) -> bool {
+    let parts = |version: &str| -> Option<Vec<u64>> {
+        let mut parts = version
+            .trim()
+            .split('.')
+            .map(|part| part.parse().ok())
+            .collect::<Option<Vec<u64>>>()?;
+        while parts.last() == Some(&0) {
+            parts.pop();
         }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex::encode(hasher.finalize()))
-}
-
-fn download_and_verify_weight(weight: &WeightSource, dest: &Path) -> Result<(), RegistryError> {
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp_path = dest.with_extension("part");
-    let mut hasher = Sha256::new();
-    let mut out_file = File::create(&tmp_path)?;
-
-    let copy_res: Result<(), RegistryError> =
-        if let Some(local) = weight.url.strip_prefix("file://") {
-            let mut src = File::open(local).map_err(|e| RegistryError::DownloadFailed {
-                url: weight.url.clone(),
-                reason: e.to_string(),
-            })?;
-            stream_and_hash(&mut src, &mut out_file, &mut hasher).map_err(RegistryError::Io)
-        } else if weight.url.starts_with("http://") || weight.url.starts_with("https://") {
-            let size_hint = weight
-                .size_bytes
-                .map(|b| format!(" ({:.1} MB)", b as f64 / (1024.0 * 1024.0)))
-                .unwrap_or_default();
-            eprintln!("  Downloading {}{} ...", weight.name, size_hint);
-            let agent = ureq::AgentBuilder::new()
-                .user_agent(concat!("picgrep/", env!("CARGO_PKG_VERSION")))
-                .timeout_connect(std::time::Duration::from_secs(30))
-                .timeout_read(std::time::Duration::from_secs(300))
-                .build();
-            let mut req = agent.get(&weight.url);
-            if weight.url.starts_with("https://huggingface.co/") {
-                if let Some(tok) = custom::hf_token_from_env() {
-                    req = req.set("Authorization", &format!("Bearer {tok}"));
-                }
-            }
-            let resp = req.call().map_err(|e| RegistryError::DownloadFailed {
-                url: weight.url.clone(),
-                reason: e.to_string(),
-            })?;
-            let mut reader = resp.into_reader();
-            stream_and_hash(&mut reader, &mut out_file, &mut hasher).map_err(RegistryError::Io)
-        } else {
-            // Allow direct local filesystem paths in private registries.
-            let mut src = File::open(&weight.url).map_err(|e| RegistryError::DownloadFailed {
-                url: weight.url.clone(),
-                reason: e.to_string(),
-            })?;
-            stream_and_hash(&mut src, &mut out_file, &mut hasher).map_err(RegistryError::Io)
-        };
-
-    if let Err(err) = copy_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    out_file.flush()?;
-    drop(out_file);
-
-    let actual = hex::encode(hasher.finalize());
-    if !actual.eq_ignore_ascii_case(&weight.sha256) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(RegistryError::ChecksumMismatch {
-            weight: weight.name.clone(),
-            expected: weight.sha256.clone(),
-            actual,
-        });
-    }
-
-    if dest.exists() {
-        let _ = fs::remove_file(dest);
-    }
-    fs::rename(&tmp_path, dest)?;
-    Ok(())
-}
-
-fn stream_and_hash<R: Read, W: Write>(
-    reader: &mut R,
-    writer: &mut W,
-    hasher: &mut Sha256,
-) -> io::Result<()> {
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        writer.write_all(&buf[..n])?;
-    }
-    Ok(())
+        Some(parts)
+    };
+    matches!((parts(candidate), parts(current)), (Some(new), Some(old)) if new > old)
 }
 
 #[cfg(test)]
@@ -634,57 +932,63 @@ mod tests {
         assert_eq!(bundles.len(), 11);
     }
 
+    /// Clients only get what is compiled in, so a pack that is missing in starter.rs would never ship.
     #[test]
     fn all_repo_registry_manifests_and_bundles_validate() {
-        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-        let packages_root = workspace_root.join("registry").join("packages");
-        let bundles_root = workspace_root.join("registry").join("bundles");
+        let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry");
+        let read = |path: &PathBuf| fs::read_to_string(path).unwrap();
 
-        let manifest_files = find_yaml_files(&packages_root, "manifest.yaml").unwrap();
+        let packages = registry.join("packages");
+        let mut on_disk = BTreeMap::new();
+        for path in sync::find_files(&packages, 0, sync::is_manifest_file).unwrap() {
+            let manifest = sync::read_manifest(&path)
+                .unwrap_or_else(|e| panic!("invalid manifest {}: {e}", path.display()));
+            let folder = path.parent().unwrap().strip_prefix(&packages).unwrap();
+            let folder = folder.to_string_lossy().replace('\\', "/");
+            assert_eq!(folder, manifest.id, "the folder must be named like the id");
+            on_disk.insert(manifest.id, read(&path));
+        }
+        let embedded: BTreeMap<String, String> = starter::EMBEDDED_MANIFESTS
+            .iter()
+            .map(|(id, raw)| (id.to_string(), raw.to_string()))
+            .collect();
         assert!(
-            manifest_files.len() >= 5,
-            "expected at least 5 registry manifests"
+            on_disk.keys().eq(embedded.keys()),
+            "EMBEDDED_MANIFESTS in crates/picgrep-registry/src/starter.rs must list exactly the packs in \
+             registry/packages: {:?} are on disk, {:?} are listed",
+            on_disk.keys(),
+            embedded.keys()
+        );
+        assert!(
+            on_disk == embedded,
+            "a pack in starter.rs includes the file of another pack"
         );
 
-        let mut known_ids = std::collections::BTreeSet::new();
-        for path in manifest_files {
-            let raw = fs::read_to_string(&path).unwrap();
-            let manifest = Manifest::from_yaml(&raw)
-                .unwrap_or_else(|e| panic!("invalid manifest {}: {e}", path.display()));
-
-            // Enforce directory path `<ns>/<name>/manifest.yaml` matches `manifest.id`
-            let rel = path
-                .strip_prefix(&packages_root)
-                .unwrap()
-                .parent()
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+        let mut on_disk = BTreeMap::new();
+        for path in sync::find_files(&registry, 0, sync::is_bundle_file).unwrap() {
+            let bundle: BundleManifest = serde_yaml::from_str(&read(&path))
+                .unwrap_or_else(|e| panic!("invalid bundle {}: {e}", path.display()));
             assert_eq!(
-                rel, manifest.id,
-                "registry path `{rel}` must match manifest id `{}`",
-                manifest.id
+                path.file_stem().unwrap().to_str(),
+                Some(bundle.name.as_str())
             );
-            known_ids.insert(manifest.id);
-        }
-
-        if bundles_root.is_dir() {
-            for entry in fs::read_dir(&bundles_root).unwrap() {
-                let path = entry.unwrap().path();
-                if path.extension().and_then(|e| e.to_str()) == Some("yaml") {
-                    let raw = fs::read_to_string(&path).unwrap();
-                    let bundle: BundleManifest = serde_yaml::from_str(&raw)
-                        .unwrap_or_else(|e| panic!("invalid bundle {}: {e}", path.display()));
-                    for pkg in &bundle.packages {
-                        assert!(
-                            known_ids.contains(pkg),
-                            "bundle `{}` references unknown package `{pkg}`",
-                            bundle.name
-                        );
-                    }
-                }
+            for id in &bundle.packages {
+                assert!(
+                    embedded.contains_key(id),
+                    "bundle `{}` references unknown package `{id}`",
+                    bundle.name
+                );
             }
+            on_disk.insert(bundle.name, read(&path));
         }
+        let embedded: BTreeMap<String, String> = starter::EMBEDDED_BUNDLES
+            .iter()
+            .map(|(name, raw)| (name.to_string(), raw.to_string()))
+            .collect();
+        assert!(
+            on_disk == embedded,
+            "EMBEDDED_BUNDLES in crates/picgrep-registry/src/starter.rs must list exactly the files in registry/bundles"
+        );
     }
 
     #[test]
@@ -759,6 +1063,40 @@ mod tests {
         // `orange` is still a color and a fruit.
         let orange = vocab.iter().find(|v| v.term == "orange").unwrap();
         assert!(orange.collision);
+    }
+
+    #[test]
+    fn vocab_follows_the_query_compiler() {
+        let (_tmp, pm) = temp_pm();
+        let opts = InstallOptions {
+            manifest_only: true,
+            ..Default::default()
+        };
+        for id in ["yolo/coco", "pose/movenet", "seg/segformer"] {
+            pm.install(id, &opts).unwrap();
+        }
+        let vocab = pm.vocab().unwrap();
+        let entry = |term: &str| vocab.iter().find(|v| v.term == term).unwrap();
+        // The only real object detector answers a bare `person`.
+        assert_eq!(entry("person").providers.len(), 3);
+        assert!(!entry("person").collision);
+        assert!(picgrep_dsl::compile_query("person", &pm.list_installed().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn versions_are_compared_by_number() {
+        for (new, old) in [("1.0.1", "1.0.0"), ("1.10.0", "1.9.9"), ("2", "1.9")] {
+            assert!(is_newer(new, old), "{new} > {old}");
+            assert!(!is_newer(old, new), "{old} < {new}");
+        }
+        for (a, b) in [
+            ("1.0", "1.0.0"),
+            ("1.0.1", "1.0.0+custom"),
+            ("2.0.0-rc.1", "1.0.0"),
+            ("", "1.0.0"),
+        ] {
+            assert!(!is_newer(a, b) && !is_newer(b, a), "{a} {b}");
+        }
     }
 
     #[test]

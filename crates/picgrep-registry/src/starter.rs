@@ -197,6 +197,23 @@ pub fn load_embedded_manifests() -> Vec<Manifest> {
         .collect()
 }
 
+/// Parses only this one, because `list_installed` asks for every installed package.
+pub(crate) fn embedded_manifest(package_id: &str) -> Option<Manifest> {
+    let (id, raw) = EMBEDDED_MANIFESTS
+        .iter()
+        .find(|(id, _)| *id == package_id)?;
+    Some(
+        Manifest::from_yaml(raw)
+            .unwrap_or_else(|e| panic!("embedded manifest `{id}` failed validation: {e}")),
+    )
+}
+
+pub(crate) fn has_embedded_bundle(bundle_name: &str) -> bool {
+    EMBEDDED_BUNDLES
+        .iter()
+        .any(|(name, _)| *name == bundle_name)
+}
+
 pub fn load_embedded_bundles() -> Vec<BundleManifest> {
     EMBEDDED_BUNDLES
         .iter()
