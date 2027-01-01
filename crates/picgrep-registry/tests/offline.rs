@@ -79,6 +79,10 @@ fn use_the_network() {
         let message = error.unwrap_err().to_string();
         assert!(message.contains("PICGREP_OFFLINE"), "{message}");
     }
+    let error = pm.add_registry("corp", &format!("{base}/r.git"));
+    let message = error.unwrap_err().to_string();
+    assert!(message.contains(&format!("{base}/r.git")), "{message}");
+    assert!(!message.contains("weight"), "{message}");
 
     // What needs no download still works.
     pm.install("core/quality", &opts).unwrap();

@@ -539,6 +539,116 @@ fn another_registry_cannot_take_over_an_official_pack() {
     assert!(home.pm.install("@bundle/lite", &opts).is_ok());
 }
 
+/// `YOLO/Coco` and `yolo/coco` are one folder on Windows and macOS.
+#[test]
+fn another_spelling_of_an_official_id_is_a_conflict_too() {
+    let home = Home::new();
+    let source = home.write_registry("reg", "YOLO/Coco", "other model");
+    home.write("reg/bundles/kit.yaml", "name: kit\npackages: [YOLO/Coco]\n");
+    let opts = manifest_only();
+    home.pm.install("yolo/coco", &opts).unwrap();
+    home.pm.add_registry("acme", &source).unwrap();
+    let before = home.files();
+    for spec in ["YOLO/Coco", "yolo/coco", "@bundle/kit"] {
+        let error = home.pm.install(spec, &opts).unwrap_err();
+        assert!(
+            matches!(&error, RegistryError::RegistryConflict { registry, .. } if registry == "acme"),
+            "{spec}: {error}"
+        );
+    }
+    assert_eq!(home.files(), before);
+    let available = home.pm.available_manifests().unwrap();
+    let is_coco = |id: &str| id.eq_ignore_ascii_case("yolo/coco");
+    let coco: Vec<_> = available.iter().filter(|m| is_coco(&m.id)).collect();
+    // Callers look up bundle members by their exact id, for example to check the licence.
+    let ids: Vec<_> = coco.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["YOLO/Coco", "yolo/coco"]);
+    assert_ne!(coco[0].weights, coco[1].weights);
+    let official = picgrep_registry::starter::load_embedded_manifests();
+    assert!(official.contains(coco[1]));
+
+    let acme = PackageSource::from_registry_name("acme");
+    let report = home.pm.install_from(&acme, "YOLO/Coco", &opts).unwrap();
+    assert_eq!(report[0].package_id, "YOLO/Coco");
+}
+
+#[test]
+fn a_registry_with_two_versions_always_gives_the_same_one() {
+    let home = Home::new();
+    for (folder, version) in [("a/one", "1.0.0"), ("b/two", "2.0.0")] {
+        let source = home.write_registry("reg", folder, "model");
+        let path = format!("reg/packages/{folder}/manifest.yaml");
+        let yaml = fs::read_to_string(home.path(&path)).unwrap();
+        let yaml = yaml
+            .replace(&format!("id: {folder}"), "id: acme/box")
+            .replace("version: 1.0.0", &format!("version: {version}"));
+        home.write(&path, &yaml);
+        home.pm.add_registry("corp", &source).unwrap();
+    }
+    let corp = PackageSource::from_registry_name("corp");
+    let opts = manifest_only();
+    let plain = home.pm.install("acme/box", &opts).unwrap();
+    let named = home.pm.install_from(&corp, "acme/box", &opts).unwrap();
+    assert_eq!(plain[0].version, "2.0.0");
+    assert_eq!(named[0].version, "2.0.0");
+    let available = home.pm.available_manifests().unwrap();
+    let listed = available.iter().find(|m| m.id == "acme/box").unwrap();
+    assert_eq!(listed.version, "2.0.0");
+}
+
+/// The user approved the command of a plugin, so a new one is only announced.
+#[test]
+fn updates_of_external_plugins_are_listed_but_not_applied() {
+    let home = Home::new();
+    home.pm.install("grounding/dino", &manifest_only()).unwrap();
+    assert!(home.pm.pack_updates().unwrap().is_empty());
+    let mut old = home.pm.list_installed().unwrap().remove(0);
+    let official_version = old.version.clone();
+    old.version = "0.1.0".into();
+    let plugin = old.plugin.as_mut().unwrap();
+    plugin.command = vec!["uv".into(), "run".into(), "python".into()];
+    // v0.3.6 wrote no comment about the source.
+    let yaml = serde_yaml::to_string(&old).unwrap();
+    home.write("a/home/packages/grounding/dino/manifest.yaml", &yaml);
+
+    assert_eq!(home.pm.list_installed().unwrap(), [old]);
+    let updates = home.pm.pack_updates().unwrap();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].package_id, "grounding/dino");
+    assert_eq!(updates[0].installed_version, "0.1.0");
+    assert_eq!(updates[0].available_version, official_version);
+}
+
+/// For example in a read-only container. No folder can be created below a file on any system.
+#[test]
+fn a_home_that_cannot_be_created_still_allows_reading() {
+    let home = Home::new();
+    let file = home.write("file", "x");
+    for root in [file.clone(), file.join("home")] {
+        let pm = PackageManager::new(PicgrepPaths::from_root(&root)).unwrap();
+        assert!(pm.list_installed().unwrap().is_empty());
+        assert!(pm.broken_packages().unwrap().is_empty());
+        assert!(!pm.available_manifests().unwrap().is_empty());
+        assert!(!pm.available_bundles().unwrap().is_empty());
+        assert!(pm.vocab().unwrap().iter().any(|v| v.term == "red"));
+        pm.load_config().unwrap();
+
+        // Whoever writes says which folder is the problem.
+        let model = home.write("m.onnx", "model");
+        let source = home.write_registry("reg", "acme/box", "model");
+        for error in [
+            pm.set_up_new_home(),
+            pm.install("core/color", &manifest_only()).map(|_| ()),
+            pm.add_custom_pack(&detector("my/pack", &model)).map(|_| ()),
+            pm.add_registry("corp", &source).map(|_| ()),
+            pm.save_config(&Default::default()),
+        ] {
+            let message = error.unwrap_err().to_string();
+            assert!(message.contains(&root.display().to_string()), "{message}");
+        }
+    }
+}
+
 #[test]
 fn a_bundle_can_be_named_without_the_word_bundle() {
     let home = Home::new();

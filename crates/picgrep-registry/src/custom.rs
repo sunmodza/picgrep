@@ -132,20 +132,23 @@ pub fn resolve_model_source_url(raw: &str) -> Result<ResolvedSource, RegistryErr
 
     // 1. Hugging Face shorthand: `hf://owner/repo/path/to/model.onnx` or `hf://owner/repo@rev/path/to/model.onnx`
     if let Some(rest) = trimmed.strip_prefix("hf://") {
-        let mut parts = rest.splitn(3, '/');
+        // A query can hold a token, which must not become part of the file name.
+        let (path, query) = rest.split_at(rest.find(['?', '#']).unwrap_or(rest.len()));
+        let mut parts = path.splitn(3, '/');
         let owner = parts.next().unwrap_or("");
         let repo_and_rev = parts.next().unwrap_or("");
         let file_path = parts.next().unwrap_or("").trim_start_matches('/');
         if owner.is_empty() || repo_and_rev.is_empty() || file_path.is_empty() {
             return Err(RegistryError::Registry(format!(
-                "invalid Hugging Face URI `{trimmed}`: expected `hf://<owner>/<repo>/<path/to/model.onnx>` (or `hf://<owner>/<repo>@<rev>/<file.onnx>`)"
+                "invalid Hugging Face URI `{}`: expected `hf://<owner>/<repo>/<path/to/model.onnx>` (or `hf://<owner>/<repo>@<rev>/<file.onnx>`)",
+                sync::redact_url(trimmed)
             )));
         }
         let (repo, rev) = match repo_and_rev.split_once('@') {
             Some((r, rv)) if !rv.is_empty() => (r, rv),
             _ => (repo_and_rev, "main"),
         };
-        let url = format!("https://huggingface.co/{owner}/{repo}/resolve/{rev}/{file_path}");
+        let url = format!("https://huggingface.co/{owner}/{repo}/resolve/{rev}/{file_path}{query}");
         let hf_config_url = Some(format!(
             "https://huggingface.co/{owner}/{repo}/resolve/{rev}/config.json"
         ));
@@ -203,8 +206,7 @@ pub fn resolve_model_source_url(raw: &str) -> Result<ResolvedSource, RegistryErr
     }
 
     // 3. Local filesystem path (with optional `file://` prefix).
-    let local_str = trimmed.strip_prefix("file://").unwrap_or(trimmed);
-    let path = PathBuf::from(local_str);
+    let path = store::local_path(trimmed).to_path_buf();
     let filename = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -454,6 +456,7 @@ impl PackageManager {
         let labels_auto_discovered =
             discover_missing_labels(&mut manifest, hf_config_url.as_deref())?;
 
+        self.paths.ensure_dirs()?;
         store::remove_stale_temp_files(&self.paths.weights_dir());
         let weight = &mut manifest.weights[0];
         let fetched = store::fetch(
@@ -646,6 +649,93 @@ mod tests {
                 ),
             }
         );
+    }
+
+    #[test]
+    fn a_query_is_not_part_of_an_hf_file_name() {
+        for query in ["?token=SECRET", "?token=SEC/RET", "#SECRET"] {
+            let source = format!("hf://org/model@v2/onnx/m.onnx{query}");
+            assert_eq!(
+                resolve_model_source_url(&source).unwrap(),
+                ResolvedSource::Remote {
+                    url: format!("https://huggingface.co/org/model/resolve/v2/onnx/m.onnx{query}"),
+                    filename: "m.onnx".into(),
+                    hf_config_url: Some(
+                        "https://huggingface.co/org/model/resolve/v2/config.json".into()
+                    ),
+                }
+            );
+        }
+        // The path to the model is missing.
+        for source in [
+            "hf://org/m.onnx?token=SECRET",
+            "hf://org/model?token=SEC/RET",
+        ] {
+            let error = resolve_model_source_url(source).unwrap_err().to_string();
+            assert!(error.contains("hf://org/m"), "{error}");
+            assert!(!error.contains("SEC"), "{error}");
+        }
+    }
+
+    fn helmet_spec(from: String) -> CustomPackSpec {
+        CustomPackSpec {
+            id: "my/helmet".into(),
+            from,
+            role: Role::Detector,
+            runner: None,
+            classes: vec!["helmet".into()],
+            tags: Vec::new(),
+            sha256: None,
+            license: None,
+            description: None,
+            default_conf: None,
+            input_size: None,
+            cost: None,
+            preprocess: PreprocessSpec::default(),
+            commercial_only: false,
+        }
+    }
+
+    #[test]
+    fn file_urls_with_three_slashes_name_local_models() {
+        let path_of = |url: &str| match resolve_model_source_url(url).unwrap() {
+            ResolvedSource::Local { path, filename } => {
+                assert_eq!(filename, "w.onnx");
+                path
+            }
+            remote => panic!("{remote:?}"),
+        };
+        assert_eq!(path_of("file:///m/w.onnx"), Path::new("/m/w.onnx"));
+        let drive = if cfg!(windows) { "C:/m" } else { "/C:/m" };
+        assert_eq!(
+            path_of("file:///C:/m/w.onnx"),
+            Path::new(drive).join("w.onnx")
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pm = PackageManager::new(PicgrepPaths::from_root(tmp.path().join("home"))).unwrap();
+        let model = tmp.path().join("w.onnx");
+        fs::write(&model, "model").unwrap();
+        let path = model.display().to_string().replace('\\', "/");
+        let url = format!("file:///{}", path.trim_start_matches('/'));
+        pm.add_custom_pack(&helmet_spec(url)).unwrap();
+    }
+
+    #[test]
+    fn a_token_in_the_query_is_stored_but_not_shown() {
+        let (port, _requests) = store::tests::serve(|_| store::tests::http_ok(b"model"));
+        let tmp = tempfile::tempdir().unwrap();
+        let pm = PackageManager::new(PicgrepPaths::from_root(tmp.path().join("home"))).unwrap();
+        let base = format!("http://127.0.0.1:{port}/m.onnx");
+        let url = format!("{base}?token=SECRET");
+        let report = pm.add_custom_pack(&helmet_spec(url.clone())).unwrap();
+        assert_eq!(report.resolved_url, format!("{base}?..."));
+
+        let mut manifest = pm.list_installed().unwrap().remove(0);
+        assert_eq!(manifest.weights[0].url, url);
+        assert_eq!(manifest.weights[0].name, "m.onnx");
+        sync::redact_manifest(&mut manifest);
+        assert!(!serde_yaml::to_string(&manifest).unwrap().contains("SECRET"));
     }
 
     #[test]

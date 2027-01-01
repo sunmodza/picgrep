@@ -262,6 +262,41 @@ fn movenet_runs_on_uint8_input() {
     assert_eq!(out.detections.len(), 1);
     assert!(out.detections[0].attrs.iter().any(|a| a == "hands_up"));
     assert!((out.detections[0].bbox.x1 - 0.35).abs() < 1e-4);
+    // In a fixed order, so that two runs can be compared.
+    for _ in 0..8 {
+        let tags = infer(&home, &m, &red_blue_image(200, 100), &[]).scene_tags;
+        let tags: Vec<_> = tags.iter().map(|t| t.tag.as_str()).collect();
+        assert!(tags.len() >= 3 && tags.is_sorted(), "{tags:?}");
+    }
+}
+
+#[test]
+fn classifiers_and_enrichers_accept_the_same_output_shapes() {
+    if !ort_available() {
+        return;
+    }
+    let img = red_blue_image(64, 64);
+    for shape in [&[1, 3][..], &[1, 1, 3], &[1, 1, 1, 3], &[3], &[1, 3, 1, 1]] {
+        let mut home = Home::new();
+        let model = Onnx::new()
+            .input("images", FLOAT, &[1, 3, 64, 64])
+            .const_output("scores", shape, &[0.0, 9.0, 0.0]);
+        let labels = ["foo", "bar", "baz"];
+        let mut m = manifest("onnx-classifier", Role::Classifier, [64, 64], &labels);
+        m.weights = vec![home.weight("model.onnx", model)];
+        let rep = validate(&home, &m);
+        assert!(rep.supported, "{shape:?}: {:?}", rep.errors);
+        let tags = infer(&home, &m, &img, &[]).scene_tags;
+        assert_eq!(tags.len(), 1, "{shape:?}: {tags:?}");
+        assert_eq!(tags[0].tag, "bar");
+
+        m.runner = "onnx-enricher".into();
+        m.role = Role::Enricher;
+        let runner = build_runner(&m, &home.paths, &home.config).unwrap();
+        let mut dets = [detection(0.1, 0.4)];
+        runner.enrich_detections(&img, &mut dets, 0.15).unwrap();
+        assert_eq!(dets[0].attrs, ["bar"], "{shape:?}");
+    }
 }
 
 fn score_pack(home: &mut Home, raw: f32) -> Manifest {
