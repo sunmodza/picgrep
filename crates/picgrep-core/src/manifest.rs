@@ -2,8 +2,18 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::error::CoreError;
+use crate::names::{validate_file_name, validate_package_id};
+
+/// Part of every cache key. Raise it whenever the same model would give another result for the same
+/// file (image decoding, resizing, built-in inference) or the stored form of
+/// [`InferenceOutput`](crate::InferenceOutput) changes.
+pub const PIPELINE_REV: u32 = 1;
+
+/// Largest accepted model input side. The largest official pack uses 1024.
+const MAX_INPUT_SIDE: u32 = 8192;
 
 /// Capability role declared in a package `manifest.yaml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -95,6 +105,29 @@ pub struct PluginSpec {
     pub endpoint: Option<String>,
     #[serde(default)]
     pub env_type: Option<String>,
+}
+
+impl PluginSpec {
+    /// SHA-256 over everything that decides which code runs or which server is called.
+    pub fn trust_digest(&self) -> String {
+        sha256_of_json(&(self.transport, &self.command, &self.endpoint))
+    }
+
+    /// What the user approves when trusting this plugin, such as `command: ["python", "run.py"]`.
+    pub fn target(&self) -> String {
+        match self.transport {
+            PluginTransport::Stdio => format!("command: {:?}", self.command),
+            PluginTransport::UnixSocket | PluginTransport::Http => {
+                format!("endpoint: {:?}", self.endpoint.as_deref().unwrap_or(""))
+            }
+        }
+    }
+}
+
+/// JSON keeps the parts apart, so `["a b"]` and `["a", "b"]` get different digests.
+fn sha256_of_json(value: &impl Serialize) -> String {
+    let json = serde_json::to_vec(value).expect("plain data always serializes");
+    format!("{:x}", Sha256::digest(json))
 }
 
 /// Channel ordering expected by an ONNX vision model.
@@ -262,12 +295,7 @@ impl Manifest {
 
     /// Validates manifest schema invariants.
     pub fn validate(&self) -> Result<(), CoreError> {
-        if self.id.trim().is_empty() || !self.id.contains('/') {
-            return Err(CoreError::InvalidManifest(format!(
-                "package id '{}' must be formatted as '<namespace>/<name>'",
-                self.id
-            )));
-        }
+        validate_package_id(&self.id).map_err(|e| CoreError::InvalidManifest(e.to_string()))?;
         if self.version.trim().is_empty() {
             return Err(CoreError::InvalidManifest(format!(
                 "package '{}' must declare a non-empty version",
@@ -292,7 +320,9 @@ impl Manifest {
                 self.id
             )));
         }
+        self.validate_numbers()?;
         for w in &self.weights {
+            self.validate_file("weight", &w.name)?;
             if w.sha256.len() != 64 || !w.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Err(CoreError::InvalidManifest(format!(
                     "weight '{}' in package '{}' must have a 64-char hex sha256",
@@ -301,13 +331,10 @@ impl Manifest {
             }
         }
         for a in &self.assets {
-            if a.name.trim().is_empty()
-                || a.name.contains('/')
-                || a.name.contains('\\')
-                || a.name.contains("..")
-            {
+            self.validate_file("asset", &a.name)?;
+            if a.name.eq_ignore_ascii_case("manifest.yaml") {
                 return Err(CoreError::InvalidManifest(format!(
-                    "asset '{}' in package '{}' must be a safe single filename",
+                    "asset '{}' in package '{}' would replace the manifest",
                     a.name, self.id
                 )));
             }
@@ -318,6 +345,15 @@ impl Manifest {
                 )));
             }
         }
+        let preprocess = &self.preprocess;
+        for (field, name) in [
+            ("dict_file", &preprocess.dict_file),
+            ("tokenizer_file", &preprocess.tokenizer_file),
+        ] {
+            if let Some(name) = name {
+                self.validate_file(field, name)?;
+            }
+        }
         if self.is_tier2() && self.plugin.is_none() {
             return Err(CoreError::InvalidManifest(format!(
                 "Tier-2 plugin package '{}' must include a `plugin` configuration block",
@@ -325,6 +361,77 @@ impl Manifest {
             )));
         }
         Ok(())
+    }
+
+    fn validate_file(&self, field: &str, name: &str) -> Result<(), CoreError> {
+        validate_file_name(name).map_err(|e| {
+            CoreError::InvalidManifest(format!("{field} in package '{}': {e}", self.id))
+        })
+    }
+
+    /// Rejects numbers that would make a runner panic or divide by zero.
+    fn validate_numbers(&self) -> Result<(), CoreError> {
+        let usable_divisor = |v: &f32| v.is_finite() && *v != 0.0;
+        let pre = &self.preprocess;
+        let problem = if self
+            .input_size
+            .is_some_and(|size| size.iter().any(|side| !(1..=MAX_INPUT_SIDE).contains(side)))
+        {
+            format!("input_size must be within [1, {MAX_INPUT_SIDE}] on both sides")
+        } else if self
+            .cache_conf_floor
+            .is_some_and(|v| !(0.0..=1.0).contains(&v))
+        {
+            "cache_conf_floor must be within [0.0, 1.0]".to_string()
+        } else if self.est_ms.is_some_and(|v| !(v.is_finite() && v >= 0.0)) {
+            "est_ms must be a number that is not negative".to_string()
+        } else if pre.mean.is_some_and(|m| !m.iter().all(|v| v.is_finite())) {
+            "preprocess.mean must contain only finite numbers".to_string()
+        } else if pre.std.is_some_and(|s| !s.iter().all(usable_divisor)) {
+            "preprocess.std must contain only finite numbers other than 0".to_string()
+        } else if pre.score_scale.is_some_and(|v| !usable_divisor(&v)) {
+            "preprocess.score_scale must be a finite number other than 0".to_string()
+        } else {
+            return Ok(());
+        };
+        Err(CoreError::InvalidManifest(format!(
+            "package '{}': {problem}",
+            self.id
+        )))
+    }
+
+    /// Short hash of everything that decides what the model returns for an image. Changes when a pack
+    /// is published or added again under the same version with other weights, classes or settings.
+    pub fn inference_revision(&self) -> String {
+        // The name counts because some runners use it to tell the weights of a pack apart.
+        fn files(files: &[WeightSource]) -> Vec<(&str, String)> {
+            files
+                .iter()
+                .map(|f| match f.sha256.as_str() {
+                    "" => (f.name.as_str(), f.url.clone()),
+                    sha256 => (f.name.as_str(), sha256.to_ascii_lowercase()),
+                })
+                .collect()
+        }
+        let mut revision = sha256_of_json(&(
+            PIPELINE_REV,
+            self.role,
+            &self.runner,
+            files(&self.weights),
+            files(&self.assets),
+            self.input_size,
+            &self.preprocess,
+            &self.classes,
+            &self.tags,
+            &self.plugin,
+        ));
+        revision.truncate(12);
+        revision
+    }
+
+    /// The version to use in cache keys and timing rows: `<version>+<inference_revision>`.
+    pub fn cache_version(&self) -> String {
+        format!("{}+{}", self.version, self.inference_revision())
     }
 
     /// Returns `true` if this package executes external code (Tier-2 plugin).
@@ -337,22 +444,32 @@ impl Manifest {
         if let Some(flag) = self.commercial_use {
             return flag;
         }
-        let lic = self.license.to_ascii_lowercase();
-        let non_commercial_markers = ["nc", "agpl", "non-commercial", "noncommercial", "research"];
-        if non_commercial_markers.iter().any(|m| lic.contains(m)) {
+        // Whole words only: "Limited" contains "mit" and "Licence" contains "nc".
+        let lic = self.license.to_lowercase();
+        let words = || {
+            lic.split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+        };
+        let restricted = |word: &str| {
+            matches!(word, "nc" | "limited" | "evaluation")
+                || word.starts_with("gpl")
+                || word.starts_with("agpl")
+        };
+        // Joined, so that "non-commercial" and "non commercial" read the same.
+        let joined: String = words().collect();
+        if joined.contains("noncommercial")
+            || joined.contains("research")
+            || words().any(restricted)
+        {
             return false;
         }
-        let permissive = [
-            "mit",
-            "apache",
-            "bsd",
-            "isc",
-            "mpl",
-            "cc0",
-            "unlicense",
-            "zlib",
-        ];
-        permissive.iter().any(|p| lic.contains(p))
+        words().any(|word| {
+            let family = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            matches!(
+                word,
+                "mit" | "isc" | "zlib" | "ncsa" | "unlicense" | "cc0" | "0bsd"
+            ) || matches!(family, "apache" | "bsd" | "mpl")
+        })
     }
 
     /// Returns the short namespace prefix (e.g., `"yolo"` for `"yolo/coco"` or `"factory"` for `"factory/box-det"`).
@@ -486,5 +603,262 @@ runner: builtin/quality
 "#;
         let m2 = Manifest::from_yaml(yaml_mit).unwrap();
         assert!(m2.is_commercial_friendly());
+    }
+
+    const BASE: &str = r#"
+id: my/det
+version: 1.0.0
+license: MIT
+role: detector
+cost: low
+runner: onnx-yolo
+classes: [cat, dog]
+"#;
+
+    fn base() -> Manifest {
+        Manifest::from_yaml(BASE).unwrap()
+    }
+
+    fn file(name: &str) -> WeightSource {
+        WeightSource {
+            name: name.into(),
+            url: "https://example.com/a".into(),
+            sha256: "a".repeat(64),
+            size_bytes: None,
+        }
+    }
+
+    fn assert_invalid(manifest: &Manifest, what: &str) {
+        let result = manifest.validate();
+        assert!(
+            matches!(result, Err(CoreError::InvalidManifest(_))),
+            "{what}: {result:?}"
+        );
+    }
+
+    #[test]
+    fn unsafe_ids_are_rejected_when_parsing() {
+        for id in ["../..", "../../x", "a/../b", "a/b/c", "C:/x", "a//b", "/a"] {
+            let yaml = BASE.replace("my/det", id);
+            assert!(Manifest::from_yaml(&yaml).is_err(), "{id}");
+        }
+    }
+
+    #[test]
+    fn every_official_manifest_is_valid() {
+        let registry = concat!(env!("CARGO_MANIFEST_DIR"), "/../../registry/packages");
+        let mut checked = 0;
+        for namespace in std::fs::read_dir(registry).unwrap() {
+            for package in std::fs::read_dir(namespace.unwrap().path()).unwrap() {
+                let path = package.unwrap().path().join("manifest.yaml");
+                let yaml = std::fs::read_to_string(&path).unwrap();
+                if let Err(e) = Manifest::from_yaml(&yaml) {
+                    panic!("{}: {e}", path.display());
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 35, "{checked}");
+    }
+
+    #[test]
+    fn pack_files_must_be_plain_file_names() {
+        for name in [
+            "C:x",
+            "a:b",
+            ".",
+            "..",
+            "",
+            "a/b",
+            "a\\b",
+            "../../x",
+            "/etc/passwd",
+        ] {
+            let mut m = base();
+            m.assets = vec![file(name)];
+            assert_invalid(&m, name);
+            m.assets.clear();
+            m.weights = vec![file(name)];
+            assert_invalid(&m, name);
+            m.weights.clear();
+            m.preprocess.dict_file = Some(name.into());
+            assert_invalid(&m, name);
+            m.preprocess.dict_file = None;
+            m.preprocess.tokenizer_file = Some(name.into());
+            assert_invalid(&m, name);
+        }
+        let mut m = base();
+        m.assets = vec![file("Manifest.YAML")];
+        assert_invalid(&m, "manifest.yaml");
+        m.assets = vec![file("keys v1.txt")];
+        m.preprocess.dict_file = Some("keys v1.txt".into());
+        m.validate().unwrap();
+    }
+
+    #[test]
+    fn numbers_that_break_a_runner_are_rejected() {
+        type Change = fn(&mut Manifest);
+        let bad: [(&str, Change); 11] = [
+            ("zero width", |m| m.input_size = Some([0, 640])),
+            ("zero height", |m| m.input_size = Some([640, 0])),
+            ("huge input", |m| m.input_size = Some([1_000_000; 2])),
+            ("zero std", |m| m.preprocess.std = Some([0.0, 1.0, 1.0])),
+            ("nan std", |m| m.preprocess.std = Some([1.0, 1.0, f32::NAN])),
+            ("infinite mean", |m| {
+                m.preprocess.mean = Some([f32::INFINITY, 0.0, 0.0]);
+            }),
+            ("zero score_scale", |m| m.preprocess.score_scale = Some(0.0)),
+            ("high floor", |m| m.cache_conf_floor = Some(2.0)),
+            ("nan floor", |m| m.cache_conf_floor = Some(f32::NAN)),
+            ("negative est_ms", |m| m.est_ms = Some(-1.0)),
+            ("nan est_ms", |m| m.est_ms = Some(f32::NAN)),
+        ];
+        for (what, change) in bad {
+            let mut m = base();
+            change(&mut m);
+            assert_invalid(&m, what);
+        }
+        let mut m = base();
+        m.input_size = Some([1, MAX_INPUT_SIDE]);
+        m.cache_conf_floor = Some(0.0);
+        m.est_ms = Some(0.0);
+        m.validate().unwrap();
+    }
+
+    #[test]
+    fn revision_follows_what_changes_the_result() {
+        let mut m = base();
+        m.weights = vec![file("m.onnx")];
+        let revision = m.inference_revision();
+        assert_eq!(m.cache_version(), format!("1.0.0+{revision}"));
+
+        let same: [fn(&mut Manifest); 8] = [
+            |m| m.description = "other".into(),
+            |m| m.license = "ISC".into(),
+            |m| m.commercial_use = Some(false),
+            |m| m.default_conf = 0.9,
+            |m| m.est_ms = Some(3.0),
+            |m| drop(m.aliases.insert("kitty".into(), "cat".into())),
+            |m| m.weights[0].url = "https://mirror.example.com/a".into(),
+            |m| m.weights[0].sha256 = "A".repeat(64),
+        ];
+        for (i, change) in same.iter().enumerate() {
+            let mut changed = m.clone();
+            change(&mut changed);
+            assert_eq!(changed.inference_revision(), revision, "{i}");
+        }
+
+        let different: [fn(&mut Manifest); 9] = [
+            |m| m.weights[0].sha256 = "b".repeat(64),
+            |m| m.assets.push(file("keys.txt")),
+            |m| m.classes.reverse(),
+            |m| m.tags.push("x".into()),
+            |m| m.input_size = Some([320, 320]),
+            |m| m.preprocess.scale = InputScale::Symmetric,
+            |m| m.runner = "onnx-detr".into(),
+            |m| m.role = Role::Classifier,
+            |m| {
+                m.plugin = Some(PluginSpec {
+                    transport: PluginTransport::Http,
+                    command: vec![],
+                    endpoint: Some("http://127.0.0.1:1".into()),
+                    env_type: None,
+                });
+            },
+        ];
+        for (i, change) in different.iter().enumerate() {
+            let mut changed = m.clone();
+            change(&mut changed);
+            assert_ne!(changed.inference_revision(), revision, "{i}");
+        }
+
+        // Without a checksum, the address is all there is to tell two files apart.
+        m.weights[0].sha256.clear();
+        let without_sha = m.inference_revision();
+        m.weights[0].url.push('2');
+        assert_ne!(m.inference_revision(), without_sha);
+    }
+
+    #[test]
+    fn trust_digest_covers_transport_command_and_endpoint() {
+        let spec = PluginSpec {
+            transport: PluginTransport::Stdio,
+            command: vec!["a b".into()],
+            endpoint: None,
+            env_type: None,
+        };
+        let digest = spec.trust_digest();
+        assert_eq!(digest.len(), 64);
+        let mut env_only = spec.clone();
+        env_only.env_type = Some("uv".into());
+        assert_eq!(env_only.trust_digest(), digest);
+
+        let mut split = spec.clone();
+        split.command = vec!["a".into(), "b".into()];
+        let mut http = spec.clone();
+        http.transport = PluginTransport::Http;
+        let mut endpoint = spec.clone();
+        endpoint.endpoint = Some("x".into());
+        for other in [split, http, endpoint] {
+            assert_ne!(other.trust_digest(), digest);
+        }
+        assert_eq!(spec.target(), r#"command: ["a b"]"#);
+    }
+
+    #[test]
+    fn license_guess_compares_whole_words() {
+        let guess = |license: &str| {
+            let mut m = base();
+            m.license = license.into();
+            m.is_commercial_friendly()
+        };
+        for license in [
+            "MIT",
+            "MIT-0",
+            "MIT Licence",
+            "MIT OR Apache-2.0",
+            "Apache-2.0",
+            "Apache2",
+            "Apache2.0",
+            "BSD-3-Clause",
+            "BSD3",
+            "0BSD",
+            "ISC",
+            "MPL-2.0",
+            "MPL2.0",
+            "CC0-1.0",
+            "Unlicense",
+            "Zlib",
+            "NCSA",
+        ] {
+            assert!(guess(license), "{license}");
+        }
+        for license in [
+            "Limited",
+            "Limited-Use",
+            "Limited evaluation only, no redistribution",
+            "Evaluation permitted",
+            "sample license",
+            "UNLICENSED",
+            "Permitted-Research",
+            "Research-Only",
+            "GPL-3.0",
+            "GPLv3",
+            "GPL-3.0 AND MIT",
+            "AGPL-3.0",
+            "AGPL-3.0-only",
+            "CC-BY-NC-4.0",
+            "NVIDIA-NonCommercial",
+            "MIT, non-commercial use",
+            "MIT, non commercial use",
+            "custom",
+        ] {
+            assert!(!guess(license), "{license}");
+        }
+
+        let mut m = base();
+        m.license = "custom".into();
+        m.commercial_use = Some(true);
+        assert!(m.is_commercial_friendly());
     }
 }
