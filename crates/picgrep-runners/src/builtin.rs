@@ -315,3 +315,58 @@ fn rgb_to_color_bucket(r: u8, g: u8, b: u8) -> usize {
         _ => 7,                                // pink
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// The name given to an image filled with one color.
+    fn name_of(rgb: [u8; 3]) -> String {
+        let img = DecodedImage {
+            path: PathBuf::from("solid.png"),
+            width: 1,
+            height: 1,
+            rgb: rgb.to_vec(),
+        };
+        let mut tags = ColorRunner::new("core/color").classify_colors(&img, 0.5);
+        assert_eq!(tags.len(), 1, "{rgb:?} should get exactly one name");
+        tags.remove(0).tag
+    }
+
+    #[test]
+    fn every_color_gets_the_name_people_expect() {
+        let cases = [
+            // Plain colors
+            ([220, 20, 20], "red"),
+            ([255, 140, 0], "orange"),
+            ([255, 220, 0], "yellow"),
+            ([30, 160, 50], "green"),
+            ([0, 200, 220], "cyan"),
+            ([30, 80, 220], "blue"),
+            ([130, 40, 200], "purple"),
+            ([255, 105, 180], "pink"),
+            ([250, 250, 250], "white"),
+            ([128, 128, 128], "gray"),
+            ([10, 10, 10], "black"),
+            ([130, 70, 20], "brown"),
+            // The same hue gets another name when it is darker
+            ([250, 135, 40], "orange"),
+            ([125, 67, 20], "brown"),
+            ([0, 0, 128], "blue"),
+            ([0, 0, 30], "black"),
+            // ... or paler
+            ([255, 30, 30], "red"),
+            ([255, 160, 160], "pink"),
+            ([235, 240, 250], "white"),
+            ([100, 105, 110], "gray"),
+            // Reds on both sides of hue 0
+            ([220, 20, 60], "red"),
+            ([220, 50, 20], "red"),
+        ];
+        for (rgb, expected) in cases {
+            assert_eq!(name_of(rgb), expected, "{rgb:?}");
+        }
+    }
+}
