@@ -13,7 +13,10 @@ use crate::discover::{self, Chunks};
 use crate::rank::rank_records;
 use crate::result_cache::{FileToSearch, NewStamp, ResultCache};
 use crate::source::{PixelPool, SourceImage};
-use crate::{warn_skipped, EngineError, MatchRecord, SearchEngine, SearchInput, SearchOptions};
+use crate::{
+    warn_skipped, warn_truncated, EngineError, MatchRecord, SearchEngine, SearchInput,
+    SearchOptions,
+};
 
 const PACKAGE_ID: &str = "builtin/similarity";
 
@@ -125,6 +128,9 @@ fn score_file(
     let embedding = visual_embedding(cache, &mut source, &fetched, max_megapixels)
         .map_err(|err| warn_skipped(&opts.warnings, path, &err))
         .ok()?;
+    if source.is_truncated() {
+        warn_truncated(&opts.warnings, path);
+    }
     let record = MatchRecord {
         path: path.to_path_buf(),
         blake3: source.blake3().to_string(),

@@ -491,7 +491,6 @@ impl SearchEngine {
                 stage,
                 floor,
                 rescores,
-                is_open_vocab,
                 keys: StageKeys::new(stage, floor, rescores, opts),
             }
         });
@@ -514,7 +513,6 @@ struct StageRun<'a> {
     floor: f32,
     /// A cached image embedding is compared with the prompts of this query.
     rescores: bool,
-    is_open_vocab: bool,
     keys: StageKeys,
 }
 
@@ -573,10 +571,11 @@ impl Run<'_> {
             let stage = run.stage;
             let (stage_fetched, rest) = fetched.split_at(run.keys.count().min(fetched.len()));
             fetched = rest;
-            // Cost-based short-circuiting! A ranked match still needs the scores of the remaining prompts.
+            // Cost-based short-circuiting! The score of a ranked match depends on every branch of an OR, and the
+            // stages run in an order that changes with the measured times.
             let is_decided = match verdict {
                 TriBool::Unknown => false,
-                TriBool::True => !(self.ranks && run.is_open_vocab),
+                TriBool::True => !self.ranks,
                 TriBool::False => true,
             };
             if is_decided {
@@ -643,6 +642,9 @@ impl Run<'_> {
             matched_boxes: eval.matched_boxes,
             outputs: ctx.outputs,
         });
+        if source.is_truncated() {
+            warn_truncated(&self.opts.warnings, path);
+        }
 
         Ok(Some(ImageOutcome {
             matched_record,
@@ -712,6 +714,14 @@ fn runner_error(package_id: &str, err: RunnerError) -> EngineError {
 fn warn_skipped(warnings: &Warnings, path: &Path, err: &dyn std::fmt::Display) {
     let message = format!("skipping `{}`: {err}", path.display());
     warnings.add(WarningKind::SkippedImage, Some(path), message);
+}
+
+fn warn_truncated(warnings: &Warnings, path: &Path) {
+    let message = format!(
+        "image `{}` is truncated; results may be wrong",
+        path.display()
+    );
+    warnings.add(WarningKind::TruncatedImage, Some(path), message);
 }
 
 struct ImageOutcome {

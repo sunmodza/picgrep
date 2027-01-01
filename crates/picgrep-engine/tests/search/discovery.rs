@@ -259,6 +259,26 @@ fn missing_paths_are_reported_and_the_others_are_still_searched() {
 }
 
 #[test]
+fn a_name_that_no_file_can_have_is_a_missing_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let photo = write_photo(tmp.path(), "a.jpg");
+    // Windows does not even look for the first two, and Unix not for the third.
+    let odd = [
+        tmp.path().join("*.jpg"),
+        PathBuf::from("file:///C:/photos/a.jpg"),
+        photo.join("b.jpg"),
+    ];
+    assert_eq!(missing_paths(&odd), odd);
+
+    let opts = quiet();
+    let paths = odd.iter().cloned().chain([photo]).collect();
+    let found = searched(tmp.path(), SearchInput::Paths(paths), &opts);
+    assert_eq!(found.unwrap(), ["a.jpg"]);
+    assert_eq!(opts.warnings.missing_paths(), odd);
+    assert_eq!(opts.warnings.total(), 3, "{:?}", opts.warnings.all());
+}
+
+#[test]
 fn a_folder_on_stdin_is_named_as_such() {
     let tmp = tempfile::tempdir().unwrap();
     write_photo(tmp.path(), "sub/a.jpg");
@@ -293,6 +313,102 @@ fn an_unreadable_folder_is_reported() {
     assert_eq!(warnings.len(), 1);
     assert_eq!(warnings[0].kind, WarningKind::UnreadableFolder);
     assert_eq!(warnings[0].path.as_deref(), Some(locked.as_path()));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_earlier_contact_sheet_is_recognised_behind_a_link_with_another_name() {
+    use picgrep_engine::{generate_contact_sheet, ContactSheetOptions};
+    let tmp = tempfile::tempdir().unwrap();
+    let (photos, elsewhere) = (tmp.path().join("photos"), tmp.path().join("elsewhere"));
+    write_photo(&photos, "a.jpg");
+    fs::create_dir(&elsewhere).unwrap();
+    let engine = Packs::default().cats().engine(&tmp.path().join("c.sqlite"));
+    let link = photos.join("latest.png");
+    std::os::unix::fs::symlink(elsewhere.join("sheet.png"), &link).unwrap();
+    for _ in 0..2 {
+        let opts = SearchOptions {
+            output_path: Some(link.clone()),
+            ..quiet()
+        };
+        let input = SearchInput::Paths(vec![photos.clone()]);
+        let (found, _) = search(&engine, "-cat", input, &opts).unwrap();
+        assert_eq!(super::names(&found), ["a"]);
+        let target = elsewhere.join("sheet.png");
+        generate_contact_sheet(&found, &target, &ContactSheetOptions::default()).unwrap();
+        generate_contact_sheet(&found, &link, &ContactSheetOptions::default()).unwrap();
+    }
+}
+
+#[test]
+fn a_cut_jpeg_is_used_and_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let whole = tmp.path().join("whole.jpg");
+    let noise = |x: u32, y: u32| image::Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8]);
+    image::RgbImage::from_fn(64, 64, noise)
+        .save(&whole)
+        .unwrap();
+    let bytes = fs::read(&whole).unwrap();
+    let half = tmp.path().join("half.jpg");
+    fs::write(&half, &bytes[..bytes.len() * 3 / 4]).unwrap();
+
+    let engine = Packs::default().cats().engine(&tmp.path().join("c.sqlite"));
+    let input = || SearchInput::Paths(vec![tmp.path().to_path_buf()]);
+    let (searching, comparing) = (quiet(), quiet());
+    let (found, _) = search(&engine, "-cat", input(), &searching).unwrap();
+    assert_eq!(super::names(&found), ["half", "whole"]);
+    let (found, ..) = engine
+        .execute_similarity_only(&[1.0], input(), &comparing)
+        .unwrap();
+    assert_eq!(found.len(), 2);
+    for opts in [searching, comparing] {
+        let warnings = opts.warnings.all();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].kind, WarningKind::TruncatedImage);
+        assert_eq!(warnings[0].path.as_deref(), Some(half.as_path()));
+        assert!(warnings[0].message.contains("results may be wrong"));
+    }
+}
+
+/// Runs this test again as a program whose stderr nobody reads.
+#[test]
+fn a_closed_stderr_does_not_stop_the_search() {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    const IS_CHILD: &str = "PICGREP_TEST_CLOSED_STDERR";
+    if std::env::var_os(IS_CHILD).is_some() {
+        // The parent closes stdin once stderr is closed.
+        std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        write_photo(tmp.path(), "good.png");
+        fs::write(tmp.path().join("bad.jpg"), "no image").unwrap();
+        // A damaged cache gives a warning of its own.
+        let db = tmp.path().join("damaged.sqlite");
+        fs::write(&db, "no database".repeat(100)).unwrap();
+        picgrep_cache::CacheStore::open_or_recreate(&db).unwrap();
+        let opts = SearchOptions {
+            warnings: Default::default(),
+            ..quiet()
+        };
+        let input = SearchInput::Paths(vec![tmp.path().to_path_buf()]);
+        assert_eq!(searched(tmp.path(), input, &opts).unwrap(), ["good.png"]);
+        return;
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--nocapture"])
+        .arg("discovery::a_closed_stderr_does_not_stop_the_search")
+        .env(IS_CHILD, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stderr.take());
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
 }
 
 #[test]

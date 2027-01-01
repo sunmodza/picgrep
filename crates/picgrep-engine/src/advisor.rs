@@ -15,9 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use picgrep_core::{BundleManifest, CostTier, Manifest, Role};
 use picgrep_dsl::{
     check_scope_with, compile_query_with, known_spelling, narrow_candidates, normalize_expr,
-    parse_query, AndSeparator, Diagnostic, DslError, Expr, OcrExpr, PackPreferences, Quantifier,
-    ResolvedExpr, ResolvedQuery, ResolvedSpatialOperand, ResolvedTerm, ScopeNote, ScopeNoteKind,
-    SpatialOperand, TermExpr,
+    parse_query, text_literals_to_regex, AndSeparator, Diagnostic, DslError, Expr, OcrExpr,
+    PackPreferences, Quantifier, ResolvedExpr, ResolvedQuery, ResolvedSpatialOperand, ResolvedTerm,
+    ScopeNote, ScopeNoteKind, SpatialOperand, TermExpr,
 };
 use picgrep_registry::starter::built_in_packs;
 use picgrep_runners::check_manifest;
@@ -179,8 +179,14 @@ impl QueryPlanReport {
             }
             if !self.recommended_install_commands.is_empty() {
                 out.push_str("\nInstall Command:\n");
-                for cmd in &self.recommended_install_commands {
-                    out.push_str(&format!("  $ {cmd}\n"));
+                for (i, commands) in self.recommended_install_commands.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str("  or one by one:\n");
+                    }
+                    // Windows PowerShell 5.1 does not know `&&`.
+                    for cmd in commands.split(" && ") {
+                        out.push_str(&format!("  $ {cmd}\n"));
+                    }
                 }
             }
         }
@@ -198,11 +204,17 @@ impl QueryPlanReport {
                 out.push_str(&format!("         How: {}\n", req.recommendation));
             }
             if let Some(prefilter) = &self.hybrid_prefilter_query {
+                let quoted = shell_quote(prefilter);
                 out.push_str("\nRecommended Hybrid Workflow (picgrep Pre-Filter -> vLLM):\n");
                 out.push_str(&format!(
                     "  1. Filter fast with picgrep:\n     $ picgrep -r --jsonl --contact-sheet candidates.jpg {} ./images\n",
-                    shell_quote(prefilter)
+                    quoted
                 ));
+                if cfg!(windows) && quoted.contains(r#"\""#) {
+                    out.push_str(
+                        "     (for Windows PowerShell 5.1; in PowerShell 7.3 or later and in Git Bash write \" instead of \\\")\n",
+                    );
+                }
                 let vlm_terms: Vec<&str> = self
                     .vlm_requirements
                     .iter()
@@ -299,10 +311,10 @@ pub fn advise_query_with(
         normalize_expr(&words.join_adjectives(&ast), &catalog)
     };
 
-    let analyze = |together: Vec<String>| {
+    let analyze = |together: Vec<String>, usable: &[Manifest]| {
         let mut advisor = AdvisorCtx {
             query,
-            installed,
+            usable: usable.to_vec(),
             installed_ids: &installed_ids,
             catalog: &catalog,
             prefs,
@@ -320,7 +332,7 @@ pub fn advise_query_with(
         let used: Vec<Manifest> = catalog.iter().filter(is_used).cloned().collect();
         (advisor, checked, used)
     };
-    let (mut advisor, mut checked, mut used) = analyze(Vec::new());
+    let (mut advisor, mut checked, mut used) = analyze(Vec::new(), installed);
     if advisor.vlm_reqs.is_empty() && !advisor.has_query_fix_issue {
         let collides = compile_query_with(query, &used, prefs)
             .is_err_and(|err| err.diagnostics.iter().any(|d| d.code == "E104"));
@@ -328,8 +340,17 @@ pub fn advise_query_with(
             // Two packs to install know the same word. One pack that knows more of the query may be enough.
             let mut words = Vec::new();
             collect_words(&normalized, &mut words);
-            (advisor, checked, used) = analyze(words);
+            (advisor, checked, used) = analyze(words, installed);
         }
+    }
+    // A pack to install can take over a word that an installed one answers now: `orange{1}` is a fruit for
+    // `yolo/coco`. The plan shows what a search does after the installation.
+    if advisor.vlm_reqs.is_empty()
+        && !advisor.has_query_fix_issue
+        && used.len() > installed.len()
+        && compile_query_with(query, &used, prefs).is_ok()
+    {
+        (advisor, checked, used) = analyze(Vec::new(), &used);
     }
     let mut hybrid_prefilter_query = None;
     if advisor.vlm_reqs.is_empty() {
@@ -653,10 +674,32 @@ fn describe(problem: Option<&Diagnostic>) -> String {
     format!("{}{middle}; {help}", problem.message)
 }
 
-/// Quotes `text` for the shell of this system, PowerShell or a POSIX shell.
-fn shell_quote(text: &str) -> String {
-    let quote = if cfg!(windows) { "''" } else { r"'\''" };
-    format!("'{}'", text.replace('\'', quote))
+/// Quotes a query for the shell of this system, PowerShell or a POSIX shell.
+fn shell_quote(query: &str) -> String {
+    if cfg!(windows) {
+        powershell_quote(query)
+    } else {
+        format!("'{}'", query.replace('\'', r"'\''"))
+    }
+}
+
+/// Without double quotes in the query, every PowerShell passes it on unchanged. Those of a prompt have to stay, and
+/// Windows PowerShell 5.1 needs a backslash before them, and two for each backslash directly before one.
+/// `shellQuery` in website/app.js does the same.
+fn powershell_quote(query: &str) -> String {
+    let mut out = String::from("'");
+    let mut backslashes = 0;
+    for c in text_literals_to_regex(query).chars() {
+        match c {
+            '"' => out.push_str(&"\\".repeat(backslashes + 1)),
+            '\'' => out.push('\''),
+            _ => {}
+        }
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+        out.push(c);
+    }
+    out.push('\'');
+    out
 }
 
 fn total_download_bytes(m: &Manifest) -> u64 {
@@ -817,7 +860,8 @@ enum Place {
 
 struct AdvisorCtx<'a> {
     query: &'a str,
-    installed: &'a [Manifest],
+    /// The packs that answer a term if they can: the installed ones, and in a second pass also those to install.
+    usable: Vec<Manifest>,
     installed_ids: &'a BTreeSet<String>,
     /// Every installed or available pack, the installed ones first.
     catalog: &'a [Manifest],
@@ -889,8 +933,9 @@ impl<'a> AdvisorCtx<'a> {
 
     fn check_ocr(&mut self, ocr: &OcrExpr) -> Checked {
         let text = format_ocr(ocr);
-        let installed = picgrep_dsl::choose_ocr_pack(self.installed, self.prefs);
-        let pack = installed.map(|choice| choice.chosen).or_else(|| {
+        let chosen = picgrep_dsl::choose_ocr_pack(&self.usable, self.prefs)
+            .map(|choice| choice.chosen.id.clone());
+        let pack = chosen.and_then(|id| self.pack(&id)).or_else(|| {
             let packs = self.catalog.iter().filter(|m| m.role == Role::Ocr);
             packs.min_by_key(|m| {
                 (
@@ -938,7 +983,7 @@ impl<'a> AdvisorCtx<'a> {
         let unusable = || leaf(Expr::Term(term.clone()), false, None);
 
         // 1. What the installed packs say. A guess by an open-vocabulary model is not an answer here.
-        let now = self.resolve(term, place, self.installed);
+        let now = self.resolve(term, place, &self.usable);
         if let Ok(resolved) = &now {
             if !falls_back(resolved) {
                 return self.accept(term, resolved, None);
@@ -986,7 +1031,7 @@ impl<'a> AdvisorCtx<'a> {
         for attr in &attrs {
             let is_attribute = |m: &Manifest| matches!(m.role, Role::Enricher | Role::Classifier);
             let is_enricher = |m: &Manifest| m.role == Role::Enricher;
-            if known_spelling(self.installed, attr, is_attribute).is_some() {
+            if known_spelling(&self.usable, attr, is_attribute).is_some() {
                 continue;
             }
             let pack = best_pack(self.catalog, attr, &self.together, is_enricher)
@@ -1009,7 +1054,7 @@ impl<'a> AdvisorCtx<'a> {
             || term.quantifier.is_some_and(|q| q.min >= 2);
         let name = &term.name;
         let knows = |accepts: &dyn Fn(&Manifest) -> bool| {
-            known_spelling(self.installed, name, accepts).is_some()
+            known_spelling(&self.usable, name, accepts).is_some()
         };
         let detector =
             best_pack(self.catalog, name, &self.together, is_detector).filter(|_| needs_object);
@@ -1050,7 +1095,7 @@ impl<'a> AdvisorCtx<'a> {
         without_attrs: Option<(TermExpr, Vec<String>)>,
     ) -> Checked {
         let missing = missing.iter().copied().cloned();
-        let packs: Vec<Manifest> = self.installed.iter().cloned().chain(missing).collect();
+        let packs: Vec<Manifest> = self.usable.iter().cloned().chain(missing).collect();
         let (checked, place) = match (&without_attrs, place) {
             // An object with an attribute needs boxes, also after the attribute is dropped.
             (Some((object, _)), Place::Alone) => {
@@ -2004,15 +2049,86 @@ mod tests {
     fn a_printed_command_survives_the_shell() {
         let report = advise(r#"text:"it's" unicorn"#, &STARTER_PACKS);
         let quoted = if cfg!(windows) {
-            r#"'text:"it''s"'"#
+            "'text:/it''s/'"
         } else {
             r#"'text:"it'\''s"'"#
         };
-        assert!(
-            report.format_human().contains(quoted),
-            "{}",
-            report.format_human()
+        let printed = report.format_human();
+        assert!(printed.contains(quoted), "{printed}");
+        assert_eq!(
+            report.hybrid_prefilter_query.as_deref(),
+            Some(r#"text:"it's""#)
         );
+        let clip = [&STARTER_PACKS[..], &["clip/open"]].concat();
+        let printed = advise(r#"clip:"a dog", forklift near sofa"#, &clip).format_human();
+        assert_eq!(
+            printed.contains("(for Windows PowerShell 5.1;"),
+            cfg!(windows),
+            "{printed}"
+        );
+    }
+
+    #[test]
+    fn a_query_is_quoted_for_every_powershell_where_possible() {
+        for (query, expected) in [
+            (r#"text:"Exit sign" sofa"#, "'text:/Exit sign/ sofa'"),
+            ("-blur cat", "'-blur cat'"),
+            (r#"clip:"a dog""#, r#"'clip:\"a dog\"'"#),
+            (r#"clip:"a \"b\"""#, r#"'clip:\"a \\\"b\\\"\"'"#),
+        ] {
+            assert_eq!(powershell_quote(query), expected);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_powershell_passes_a_quoted_query_on() {
+        // A second PowerShell, started as a program like picgrep, prints the arguments that it receives.
+        let queries = [r#"text:"Exit sign" sofa"#, r#"clip:"a dog" -text:"it's""#];
+        for query in queries {
+            let echo = "foreach ($a in $args) { [Console]::Out.WriteLine($a) }";
+            let dir = tempfile::tempdir().unwrap();
+            let script = dir.path().join("echo.ps1");
+            std::fs::write(&script, echo).unwrap();
+            let command = format!(
+                "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{}' {}",
+                script.display(),
+                shell_quote(query)
+            );
+            let output = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &command])
+                .output()
+                .unwrap();
+            let received = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(received.trim(), text_literals_to_regex(query));
+        }
+    }
+
+    #[test]
+    fn several_install_commands_are_printed_one_per_line() {
+        let report = advise("hands_up road", &STARTER_PACKS);
+        let printed = report.format_human();
+        assert!(report.missing_packs_to_install.len() > 1, "{printed}");
+        assert!(!printed.contains("&&"), "{printed}");
+        for pack in &report.missing_packs_to_install {
+            let line = format!("  $ picgrep install {}\n", pack.id);
+            assert!(printed.contains(&line), "{printed}");
+        }
+        // Scripts read the JSON, which stays as it was.
+        let json = report.recommended_install_commands;
+        assert!(json.iter().any(|cmd| cmd.contains(" && ")), "{json:?}");
+    }
+
+    #[test]
+    fn a_word_is_listed_under_the_pack_that_answers_it_after_the_installation() {
+        let report = advise("oven orange{1}", &["core/quality", "core/color"]);
+        assert_eq!(missing(&report), ["yolo/coco"]);
+        assert!(report.installed_packs_used.is_empty(), "{report:?}");
+        assert_eq!(report.readiness, PlanReadiness::InstallRequired);
+        let terms = &report.missing_packs_to_install[0].matched_terms;
+        assert_eq!(terms, &["orange", "oven"]);
+        let is_new = |c: &ClauseAnalysis| c.coverage == ClauseCoverage::AvailableInRegistry;
+        assert!(report.clauses.iter().all(is_new), "{report:?}");
     }
 
     #[test]
