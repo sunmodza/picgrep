@@ -196,7 +196,7 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use picgrep_cache::CacheStore;
-    use picgrep_core::{InferenceOutput, Manifest, PicgrepConfig};
+    use picgrep_core::{InferenceOutput, Manifest, PicgrepConfig, WeightSource};
     use picgrep_dsl::PackPreferences;
     use picgrep_engine::SearchEngine;
     use picgrep_registry::{InstallOptions, PackageManager};
@@ -640,6 +640,12 @@ mod tests {
         for id in ["ocr/one", "ocr/two"] {
             let mut ocr = pack(id, "onnx-ocr", &[]);
             ocr.role = Role::Ocr;
+            ocr.weights = vec![WeightSource {
+                name: "model.onnx".into(),
+                url: "https://example.com/model.onnx".into(),
+                sha256: "0".repeat(64),
+                size_bytes: Some(1),
+            }];
             let manifest_only = InstallOptions {
                 manifest_only: true,
                 ..Default::default()
