@@ -62,7 +62,7 @@ fn is_wanted_prompt(term: &ResolvedTerm) -> bool {
 }
 
 fn is_positive_group(quantifier: Option<Quantifier>) -> bool {
-    quantifier.map_or(true, asks_for_presence)
+    quantifier.is_none_or(asks_for_presence)
 }
 
 fn has_wanted_prompt(expr: &ResolvedExpr) -> bool {

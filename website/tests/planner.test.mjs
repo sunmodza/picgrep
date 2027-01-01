@@ -1,8 +1,12 @@
 // The query planner has to say what `picgrep plan` says: same syntax errors, packs, readiness and pre-filter.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { loadSite, readSite, attrValues, plain } from "./load.mjs";
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { loadSite, readSite, attrValues, plain, SITE } from "./load.mjs";
 
 const { app, catalog } = loadSite();
 const CORE = ["core/quality", "core/color"];
@@ -212,7 +216,20 @@ test("the pre-filter keeps every image that the full query could match", () => {
     "(cat | dog) unicorn -blur": "(cat | dog) -blur",
     'text:"a\\"b" unicorn': 'text:"a\\"b"',
     "text:/a\\/b/ unicorn": "text:/a\\/b/",
-    "(cat unicorn) @top": "cat @top"
+    "(cat unicorn) @top": "cat @top",
+    // A word that no pack knows may be the object of an adjective, or an adjective itself.
+    "red forklift": null,
+    "red, forklift": "red",
+    "red forklift on sofa": "sofa",
+    "cat on red forklift": "cat",
+    "red dancing:person": "red person",
+    "-blur gray red forklift cat": "-blur cat",
+    "dancing cat": "cat",
+    "dancing cat{0}": null,
+    "dancing cat{1,2}": "cat+",
+    "red dancing cat{1}": "cat+",
+    "dancing cat on sofa{2}": "cat sofa{2,}",
+    "cat on dancing sofa{2}": "cat sofa{2,}"
   };
   for (const [query, expected] of Object.entries(cases)) {
     const report = plan(query, STARTER);
@@ -250,7 +267,7 @@ test("the pre-filter is a valid superset for random queries and images", () => {
   let seed = 7;
   const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
   const objects = ["cat", "orange", "unicorn", "pallet", "person"];
-  const term = () => ["", "", "", "red ", "red:", "dancing:"][random(6)] + objects[random(objects.length)] + ["", "", "", "{0}", "{1,2}", "{2,}", "?"][random(7)];
+  const term = () => ["", "", "", "red ", "red:", "dancing:", "dancing "][random(7)] + objects[random(objects.length)] + ["", "", "", "{0}", "{1,2}", "{2,}", "?"][random(7)];
   const query = (depth) => {
     const pick = random(depth > 2 ? 4 : 9);
     if (pick < 2) return term();
@@ -271,7 +288,8 @@ test("the pre-filter is a valid superset for random queries and images", () => {
     if (plan(text, later).readiness === "fix") continue;
     const again = plan(prefilter, later);
     assert.equal(again.readiness, "ready", `${text} -> ${prefilter}: ${again.warnings} ${again.error?.message}`);
-    const [full, loose] = [read(text), read(prefilter)];
+    // `red unicorn` and `dancing cat` mean an object, although no pack knows one of the words.
+    const [full, loose] = [read(text.replace(/\b(red|dancing) (?=\w)/g, "$1:")), read(prefilter)];
     for (let j = 0; j < 20; j++) {
       const image = {
         tags: ["sharp", "red"].filter(() => random(2)),
@@ -329,17 +347,101 @@ test("bundles and install commands name existing packs", () => {
   }
 });
 
-// Optional: PICGREP_BIN=<picgrep> and PICGREP_HOME=<home with only the two core packs> compare with a real binary.
-test("plans agree with the picgrep binary", { skip: !process.env.PICGREP_BIN && "set PICGREP_BIN to run" }, () => {
-  const readiness = { ready: "ready", install_required: "install", vlm_assisted: "vlm", needs_query_fix: "fix" };
-  const queries = [...presets, ...catalog.useCases.map((u) => u.query), ...catalog.packs.flatMap((p) => p.examples)];
-  const differences = [];
-  for (const query of new Set(queries.filter((q) => !/(^|\s)--/.test(q)))) {
-    const cli = JSON.parse(execFileSync(process.env.PICGREP_BIN, ["plan", "--json", "--", query], { encoding: "utf8" }));
-    const web = plan(query);
-    const a = [readiness[cli.readiness], cli.deterministic_coverage_pct, cli.missing_packs_to_install.map((p) => p.id).join(), cli.hybrid_prefilter_query ?? null];
-    const b = [web.readiness, web.coveragePct, web.missingPacks.map((p) => p.id).join(), web.prefilter];
-    if (JSON.stringify(a) !== JSON.stringify(b)) differences.push({ query, cli: a, web: b });
+// A query of random terms: known and unknown words, adjectives, prefixes, counts, anchors, relations and groups.
+function randomQuery(random) {
+  const pick = (list) => list[random(list.length)];
+  const adjective = () => pick(["red", "gray", "smiling", "angry", "dancing", "rusty", "orange", "sitting", "Red"]);
+  const vocabulary = catalog.packs.flatMap((p) => [...p.classes, ...p.tags, ...Object.keys(p.aliases)]).filter((w) => /^[a-z]\w*$/.test(w));
+  const noun = () => random(4) === 0 ? pick(vocabulary) : pick(["cat", "sofa", "person", "orange", "face", "Cat", "forklift", "unicorn", "helmet", "sky", "sharp", "car", "table", "license_plate", "outdoors", "hands_up"]);
+  const prefix = () => pick(["red:", "dancing:", "yolo:", "core:", "orange:", "pose:", "seg:", "foo:"]);
+  const suffix = () => pick(["", "", "", "", "", "{0}", "{1}", "{2}", "{1,2}", "{2,}", "+", "?", "*", "~0.7", " @top"]);
+  const term = () => {
+    const kind = random(20);
+    if (kind === 0) return pick(['clip:"a dog"', 'clip:"แมว"', "semantic:dog", 'vllm:"a crack"', 'text:"x"', "text:/a b/{2}"]);
+    const words = Array.from({ length: pick([0, 0, 0, 1, 1, 2]) }, adjective);
+    return [...words, (kind < 4 ? prefix() : "") + noun() + suffix()].join(" ");
+  };
+  const query = (depth) => {
+    const kind = random(depth > 1 ? 8 : 12);
+    if (kind < 4) return term();
+    if (kind < 6) return `${term()} ${pick(["on", "near", "left-of"])} ${term()}`;
+    if (kind === 6) return `-${term()}`;
+    if (kind === 7) return adjective();
+    if (kind === 8) return `${pick(["", "-"])}(${query(depth + 1)})${pick(["", "", "{2}", "?", " @top"])}`;
+    return query(depth + 1) + pick([" ", " ", ", ", " | "]) + query(depth + 1);
+  };
+  return query(0);
+}
+
+// Optional: PICGREP_BIN=<picgrep> compares with a real binary, for several sets of installed packs.
+test("plans agree with the picgrep binary", { skip: !process.env.PICGREP_BIN && "set PICGREP_BIN to run" }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "picgrep-plan-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const homes = {
+    core: CORE,
+    starter: STARTER,
+    portraits: [...CORE, "yolo/coco", "face/yolo", "face/emotion", "pose/yolo", "clip/open"],
+    variants: [...CORE, "yolo/coco-nano", "seg/segformer", "ocr/english", "clip/siglip2"],
+    colliding: [...STARTER, "detr/rfdetr", "tags/wd14", "clip/open", "clip/siglip2"],
+    // The slower of the two comes first in the list of installed packs.
+    plugins: [...STARTER, "ollama/vision", "vllm/gemma3-vision"]
+  };
+  for (const [name, packs] of Object.entries(homes)) {
+    for (const id of packs) {
+      const folder = path.join(root, name, "packages", id);
+      fs.mkdirSync(folder, { recursive: true });
+      fs.copyFileSync(path.join(SITE, "..", "registry", "packages", id, "manifest.yaml"), path.join(folder, "manifest.yaml"));
+    }
   }
-  assert.deepEqual(differences, []);
+
+  let seed = Number(process.env.PICGREP_TEST_SEED || 11);
+  const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
+  const known = [...presets, ...catalog.useCases.map((u) => u.query), ...catalog.packs.flatMap((p) => p.examples)];
+  const jobs = [...new Set(known.filter((q) => !/(^|\s)--/.test(q)))].map((query) => ({ home: "core", query }));
+  const count = Number(process.env.PICGREP_TEST_QUERIES || 600);
+  for (let i = 0; i < count; i++) jobs.push({ home: Object.keys(homes)[i % Object.keys(homes).length], query: randomQuery(random) });
+
+  const readiness = { ready: "ready", install_required: "install", vlm_assisted: "vlm", needs_query_fix: "fix" };
+  const coverage = { installed: "installed", available_in_registry: "registry", needs_vlm: "vlm", needs_query_fix: "fix" };
+  const packs = (list, terms) => list.map((p) => `${p.id}: ${p[terms].join(", ")}`);
+  const ofCli = (r) => ({
+    readiness: readiness[r.readiness],
+    percent: r.deterministic_coverage_pct,
+    installed: packs(r.installed_packs_used, "matched_terms"),
+    missing: packs(r.missing_packs_to_install, "matched_terms"),
+    commands: r.recommended_install_commands,
+    vlm: r.vlm_requirements.map((v) => [v.term, v.needs_bounding_boxes]),
+    prefilter: r.hybrid_prefilter_query ?? null,
+    stages: r.stages.map((s) => [s.status, s.handles]),
+    clauses: r.clauses.map((c) => [c.expression, coverage[c.coverage]])
+  });
+  const ofSite = (r) => plain({
+    readiness: r.readiness,
+    percent: r.coveragePct,
+    installed: packs(r.usedInstalled, "matchedTerms"),
+    missing: packs(r.missingPacks, "matchedTerms"),
+    commands: r.installCmds,
+    vlm: r.vlmList.map((v) => [v.term, v.needsBoxes]),
+    prefilter: r.prefilter,
+    stages: r.stages.map((s) => [s.status, s.handles]),
+    // The page shows the minus of an excluded term.
+    clauses: r.clauses.map((c) => [c.expr.replace(/^-/, ""), c.coverage])
+  });
+
+  const run = promisify(execFile);
+  const seen = {};
+  const differences = [];
+  await Promise.all(Array.from({ length: os.availableParallelism() }, async () => {
+    for (let job = jobs.pop(); job; job = jobs.pop()) {
+      const { home, query } = job;
+      const env = { ...process.env, PICGREP_HOME: path.join(root, home) };
+      const { stdout } = await run(process.env.PICGREP_BIN, ["plan", "--json", "--", query], { encoding: "utf8", env });
+      const [cli, site] = [ofCli(JSON.parse(stdout)), ofSite(plan(query, homes[home]))];
+      seen[cli.readiness] = (seen[cli.readiness] || 0) + 1;
+      const parts = Object.keys(cli).filter((k) => JSON.stringify(cli[k]) !== JSON.stringify(site[k]));
+      if (parts.length) differences.push({ home, query, ...Object.fromEntries(parts.map((k) => [k, JSON.stringify({ cli: cli[k], site: site[k] })])) });
+    }
+  }));
+  assert.deepEqual(differences.slice(0, 20), [], `${differences.length} plans differ`);
+  for (const kind of Object.values(readiness)) assert.ok(seen[kind] > count / 40, `${kind}: ${seen[kind]}`);
 });

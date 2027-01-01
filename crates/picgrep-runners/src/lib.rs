@@ -90,12 +90,40 @@ pub trait Runner: Send + Sync {
     }
 }
 
+/// Why [`build_runner`] would refuse `manifest`, without touching any file.
+pub fn check_manifest(manifest: &Manifest) -> Result<(), RunnerError> {
+    let runner = manifest.runner.as_str();
+    if manifest.is_tier2() {
+        return match manifest.plugin {
+            Some(_) => Ok(()),
+            None => Err(RunnerError::PluginRpc(format!(
+                "package `{}` is missing `plugin` specification",
+                manifest.id
+            ))),
+        };
+    }
+    if matches!(runner, "builtin/quality" | "builtin/color") {
+        return Ok(());
+    }
+    if !SUPPORTED_ONNX_RUNNERS.contains(&runner) {
+        return Err(RunnerError::UnsupportedRunner(runner.to_string()));
+    }
+    if manifest.weights.is_empty() {
+        return Err(RunnerError::Onnx(format!(
+            "package `{}` declares no ONNX weight",
+            manifest.id
+        )));
+    }
+    Ok(())
+}
+
 /// Builds the appropriate `Runner` implementation from an installed package `Manifest`.
 pub fn build_runner(
     manifest: &Manifest,
     paths: &PicgrepPaths,
     config: &PicgrepConfig,
 ) -> Result<Arc<dyn Runner>, RunnerError> {
+    check_manifest(manifest)?;
     if manifest.is_tier2() {
         return Ok(Arc::new(PluginRunner::new(manifest.clone(), config)?));
     }

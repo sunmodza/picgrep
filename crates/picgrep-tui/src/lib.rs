@@ -142,7 +142,7 @@ fn event_loop(
                         app.run_live_search();
                         // The engine survives a panic in its file walker, but the panic hook has left the screen.
                         screen.enter()?;
-                        // Warnings that the search wrote to stderr are on the screen now.
+                        // A library may have written to stderr, and so over the screen.
                         terminal.clear().map_err(|e| e.to_string())?;
                     }
                     KeyAction::Quit => return Ok(None),
@@ -523,6 +523,95 @@ mod tests {
         assert!(app.matched_paths.is_empty() && app.results_query.is_none());
     }
 
+    /// Runs inside the process that the next test starts, because only there stderr can be read.
+    #[test]
+    fn warnings_child() {
+        let Some(root) = std::env::var_os(CHILD_ROOT) else {
+            return;
+        };
+        let root = Path::new(&root);
+        write_flat_and_sharp(root);
+        std::fs::write(root.join("broken.png"), b"not an image").unwrap();
+        let options = InteractiveOptions {
+            query: Some("blur".into()),
+            paths: [".", "nowhere", "neither"].map(|p| root.join(p)).into(),
+            ..Default::default()
+        };
+        let home = PicgrepPaths::from_root(root.join("home"));
+        let mut app = TuiApp::from_paths(home, options).unwrap();
+        for _ in 0..2 {
+            app.run_live_search();
+            assert_eq!((app.matched_paths.len(), app.skipped), (1, 1));
+            assert_eq!(app.warnings.len(), 2);
+        }
+        let screen = draw(&app, 200, 24).0;
+        assert!(screen.contains("warning (and 1 more): "), "{screen}");
+        assert!(
+            screen.contains("nowhere: No such file or directory"),
+            "{screen}"
+        );
+        // They belong to the search, not to the next query.
+        app.insert_char('x');
+        assert!(!draw(&app, 200, 24).0.contains("warning"));
+        app.clear_query();
+        assert!(app.warnings.is_empty());
+    }
+
+    #[test]
+    fn warnings_of_a_search_are_shown_on_the_screen_and_not_printed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, stderr) = run_child_with_stderr("tests::warnings_child", dir.path());
+        assert_eq!(stderr, "");
+    }
+
+    #[test]
+    fn a_warning_hides_neither_the_plan_nor_the_fallback_note() {
+        let mut manifests = test_manifests();
+        let mut clip = pack("clip/open", "onnx-clip", &[]);
+        clip.role = Role::OpenVocab;
+        manifests.push(clip);
+        let mut app = app_with(manifests, "unicorn");
+        let before = draw(&app, 80, 24).0;
+        assert!(before.contains("OK  Plan: clip/open"), "{before}");
+        assert!(before.contains("note: term `unicorn` not in"), "{before}");
+
+        app.results_query = Some("unicorn".into());
+        let folder = "C:/Users/User/Pictures/holiday-2024/originals";
+        app.warnings = vec![format!("{folder}: No such file or directory"), "x".into()];
+        let after = draw(&app, 80, 24).0;
+        for line in before.lines().skip(3).take(4) {
+            assert!(after.contains(line), "{line}\n{after}");
+        }
+        for part in ["warning (and 1 more): ", folder, "directory"] {
+            assert!(after.contains(part), "{after}");
+        }
+    }
+
+    #[test]
+    fn a_pack_that_cannot_be_used_is_shown_before_the_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifests = vec![
+            pack("core/quality", "builtin/quality", &["blur"]),
+            pack("my/bad", "onnx-from-the-future", &["widget"]),
+        ];
+        let paths = PicgrepPaths::from_root(dir.path());
+        let cache = Arc::new(CacheStore::open_in_memory().unwrap());
+        let config = PicgrepConfig::default();
+        let engine = SearchEngine::from_installed(manifests.clone(), &paths, &config, cache);
+        let mut app = app_with(manifests, "blur");
+        app.engine = Some(engine.unwrap());
+        app.clear_query();
+        type_text(&mut app, "widget");
+        let screen = draw(&app, 100, 24).0;
+        assert!(
+            screen.contains("package `my/bad` cannot be used"),
+            "{screen}"
+        );
+        app.clear_query();
+        type_text(&mut app, "blur");
+        assert!(draw(&app, 100, 24).0.contains("OK  Plan"));
+    }
+
     #[test]
     fn a_failed_search_shows_the_reason_instead_of_old_matches() {
         let dir = tempfile::tempdir().unwrap();
@@ -669,6 +758,10 @@ mod tests {
 
     /// Runs one test of this file in its own process and returns what it wrote to stdout.
     fn run_child(test: &str, root: &Path) -> String {
+        run_child_with_stderr(test, root).0
+    }
+
+    fn run_child_with_stderr(test: &str, root: &Path) -> (String, String) {
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture"])
             .env(CHILD_ROOT, root)
@@ -677,9 +770,10 @@ mod tests {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        assert!(output.status.success(), "{stdout}");
-        stdout
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+        assert!(output.status.success(), "{stdout}{stderr}");
+        (stdout, stderr)
     }
 
     /// Runs inside the process that the next test starts, because the panic hook is shared by all tests.

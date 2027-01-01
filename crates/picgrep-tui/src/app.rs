@@ -2,9 +2,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use picgrep_cache::CacheStore;
-use picgrep_core::{Manifest, PicgrepConfig, PicgrepPaths, Role};
+use picgrep_core::{Manifest, PicgrepConfig, PicgrepPaths};
 use picgrep_dsl::{compile_query_with, PackPreferences};
-use picgrep_engine::{SearchEngine, SearchInput, SearchOptions};
+use picgrep_engine::{
+    pack_preferences, SearchEngine, SearchInput, SearchOptions, WarningKind, Warnings,
+};
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -16,6 +18,9 @@ use crate::autocomplete::{apply_suggestion, suggest_with, Suggestion};
 /// Rows that PageUp and PageDown move the match list.
 const MATCH_SCROLL_ROWS: usize = 10;
 
+/// Lines for a warning in the scope box. Two hold a long path on an 80 column terminal.
+const WARNING_LINES: u16 = 2;
+
 /// What `picgrep -i` starts with.
 #[derive(Debug, Clone, Default)]
 pub struct InteractiveOptions {
@@ -26,7 +31,8 @@ pub struct InteractiveOptions {
     /// Use and suggest only packs whose licence allows commercial use.
     pub commercial_only: bool,
     /// Options for every search. `no_cache` also keeps the cache file closed. `explain`, `similarity_ref` and
-    /// `open_vocab_rank_mode` are ignored, because the match list is neither explained nor ranked.
+    /// `open_vocab_rank_mode` are ignored, because the match list is neither explained nor ranked. So is
+    /// `warnings`: nothing may be printed over the screen, which shows the warnings itself.
     pub search: SearchOptions,
 }
 
@@ -54,6 +60,8 @@ pub struct TuiApp {
     pub match_offset: usize,
     pub total_scanned: u64,
     pub skipped: u64,
+    /// Other problems of the last search, e.g. a folder that does not exist.
+    pub warnings: Vec<String>,
     pub elapsed_ms: u64,
     /// The query that produced `matched_paths`. They are marked as old when it differs from `query`.
     pub results_query: Option<String>,
@@ -86,6 +94,7 @@ impl TuiApp {
             match_offset: 0,
             total_scanned: 0,
             skipped: 0,
+            warnings: Vec::new(),
             elapsed_ms: 0,
             results_query: None,
             search_error: None,
@@ -113,11 +122,7 @@ impl TuiApp {
             manifests.retain(Manifest::is_commercial_friendly);
         }
         let config = PicgrepConfig::load(&paths.config_file()).map_err(|e| e.to_string())?;
-        let preferred = |role| config.preferred_package(role).map(str::to_string);
-        let preferences = PackPreferences {
-            ocr: preferred(Role::Ocr),
-            open_vocab: preferred(Role::OpenVocab),
-        };
+        let preferences = pack_preferences(&config);
         let cache = if options.search.no_cache {
             CacheStore::open_in_memory()
         } else {
@@ -226,6 +231,14 @@ impl TuiApp {
         }
         match compile_query_with(&self.query, &self.manifests, &self.preferences) {
             Ok(mut rq) => {
+                let usable = self
+                    .engine
+                    .as_ref()
+                    .map(|engine| engine.check_packages(&rq));
+                if let Some(Err(err)) = usable {
+                    self.diagnostic = DiagnosticState::Invalid(err.to_string());
+                    return;
+                }
                 // The box has few lines, so the notes that matter on every run come first.
                 rq.notes.sort_by_key(|n| !n.kind.always_shown());
                 let stages = rq
@@ -251,6 +264,7 @@ impl TuiApp {
         self.match_offset = 0;
         self.total_scanned = 0;
         self.skipped = 0;
+        self.warnings.clear();
         self.elapsed_ms = 0;
         self.results_query = None;
     }
@@ -264,10 +278,15 @@ impl TuiApp {
             return;
         };
         let mut found = Vec::new();
+        let warnings = Warnings::silent();
+        let options = SearchOptions {
+            warnings: warnings.clone(),
+            ..self.search_options.clone()
+        };
         let result = engine.execute(
             &self.query,
             SearchInput::Paths(self.search_paths.clone()),
-            &self.search_options,
+            &options,
             |rec| found.push(rec.path.clone()),
         );
         self.clear_results();
@@ -276,6 +295,15 @@ impl TuiApp {
                 self.matched_paths = found;
                 self.total_scanned = summary.total_scanned;
                 self.skipped = summary.corrupt_skipped;
+                // The title counts the skipped images, and the scope check already shows the fallback.
+                let mut warnings = warnings.all();
+                warnings.retain(|w| {
+                    !matches!(
+                        w.kind,
+                        WarningKind::SkippedImage | WarningKind::OpenVocabFallback
+                    )
+                });
+                self.warnings = warnings.into_iter().map(|w| w.message).collect();
                 self.elapsed_ms = summary.elapsed_ms;
                 self.results_query = Some(self.query.clone());
                 self.search_error = None;
@@ -309,15 +337,31 @@ impl TuiApp {
         }
     }
 
+    /// The first warning of the last search, while its results belong to the current query.
+    fn warning_text(&self) -> Option<String> {
+        if self.results_query.as_ref() != Some(&self.query) {
+            return None;
+        }
+        let (first, more) = self.warnings.split_first()?;
+        let more = match more.len() {
+            0 => String::new(),
+            n => format!(" (and {n} more)"),
+        };
+        Some(format!("    warning{more}: {first}"))
+    }
+
     /// Renders the full TUI layout onto a `ratatui::Frame`.
     pub fn render(&self, f: &mut Frame<'_>) {
+        let warning = self.warning_text();
+        // Extra lines, so that a warning does not push out the plan or a note.
+        let warning_lines = if warning.is_some() { WARNING_LINES } else { 0 };
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3), // Query input bar
-                Constraint::Length(5), // Static scope diagnostic & plan banner
-                Constraint::Min(8),    // Split: Autocomplete | Live matches
-                Constraint::Length(1), // Keybind footer
+                Constraint::Length(3),                 // Query input bar
+                Constraint::Length(5 + warning_lines), // Static scope diagnostic & plan banner
+                Constraint::Min(8),                    // Split: Autocomplete | Live matches
+                Constraint::Length(1),                 // Keybind footer
             ])
             .split(f.area());
 
@@ -358,15 +402,23 @@ impl TuiApp {
             }
             (None, DiagnosticState::Invalid(err)) => (err.clone(), Color::Red),
         };
+        let diag_block = Block::default()
+            .borders(Borders::ALL)
+            .title(" Static Scope Check ");
+        let [diag_area, warning_area] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(warning_lines)])
+                .areas(diag_block.inner(chunks[1]));
+        f.render_widget(diag_block, chunks[1]);
         let diag_widget = Paragraph::new(diag_text)
             .style(Style::default().fg(diag_color))
-            .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" Static Scope Check "),
-            );
-        f.render_widget(diag_widget, chunks[1]);
+            .wrap(Wrap { trim: false });
+        f.render_widget(diag_widget, diag_area);
+        if let Some(warning) = warning {
+            let warning_widget = Paragraph::new(warning)
+                .style(Style::default().fg(Color::Yellow))
+                .wrap(Wrap { trim: false });
+            f.render_widget(warning_widget, warning_area);
+        }
 
         // 3. Middle split: Autocomplete suggestions (left) & Live Matches (right)
         let mid = Layout::default()

@@ -122,6 +122,10 @@ pub(crate) fn spawn(
         // An earlier sheet at the output path is not one of the user's photos.
         let wanted = |path: &Path| !output.as_ref().is_some_and(|o| o.is(path));
         for target in targets {
+            #[cfg(test)]
+            if matches!(&target, Target::File(path) if path.ends_with(PANICS)) {
+                panic!("no more files");
+            }
             let goes_on = match target {
                 Target::File(path) => {
                     if is_folder_from_stdin(&path) {
@@ -146,6 +150,19 @@ pub(crate) fn spawn(
         }
     });
     Ok((rx, walker))
+}
+
+/// A file name that makes the walker of a unit test panic.
+#[cfg(test)]
+pub(crate) const PANICS: &str = "panics.png";
+
+/// Waits for the walker. After a panic in it files are missing from the result, which must not look complete.
+pub(crate) fn finish(walker: JoinHandle<()>) -> Result<(), EngineError> {
+    walker.join().map_err(|panic| {
+        let text = panic.downcast_ref::<&str>().copied();
+        let text = text.or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+        EngineError::WalkFailed(text.unwrap_or("unknown reason").to_string())
+    })
 }
 
 /// Folders named as arguments never get here. Asks the filesystem only if the name is not that of an image.

@@ -91,6 +91,16 @@ jobs:
           # Without this the ONNX test passes silently when it finds no library.
           PICGREP_REQUIRE_ORT: "1"
         run: cargo test --workspace
+      # checks.yml runs the other website tests. This one asks the program for its plans, too.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: runner.os == 'Linux'
+        with:
+          node-version: 22
+      - name: The website planner agrees with the program
+        if: runner.os == 'Linux'
+        env:
+          PICGREP_BIN: ${{ github.workspace }}/target/debug/picgrep
+        run: node --test website/tests/
 
   msrv:
     name: Declared minimum Rust version

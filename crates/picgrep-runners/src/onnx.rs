@@ -1701,7 +1701,7 @@ fn fill_nchw_clip_norm(tensor: &mut Array4<f32>, rgb: &[u8], w: usize, h: usize)
     let out = tensor.as_slice_mut().expect("contiguous NCHW");
     let (r_plane, rest) = out[..3 * hw].split_at_mut(hw);
     let (g_plane, b_plane) = rest.split_at_mut(hw);
-    for (i, px) in rgb.chunks_exact(3).take(hw).enumerate() {
+    for (i, px) in rgb.as_chunks::<3>().0.iter().take(hw).enumerate() {
         r_plane[i] = (f32::from(px[0]) * INV_255 - MEAN[0]) * INV_STD[0];
         g_plane[i] = (f32::from(px[1]) * INV_255 - MEAN[1]) * INV_STD[1];
         b_plane[i] = (f32::from(px[2]) * INV_255 - MEAN[2]) * INV_STD[2];
@@ -1828,14 +1828,14 @@ pub fn fill_nchw_configured(
 
     match scale {
         InputScale::Unit => {
-            for (i, px) in rgb.chunks_exact(3).take(hw).enumerate() {
+            for (i, px) in rgb.as_chunks::<3>().0.iter().take(hw).enumerate() {
                 c0_plane[i] = f32::from(px[i0]) * INV_255;
                 c1_plane[i] = f32::from(px[i1]) * INV_255;
                 c2_plane[i] = f32::from(px[i2]) * INV_255;
             }
         }
         InputScale::Raw255 => {
-            for (i, px) in rgb.chunks_exact(3).take(hw).enumerate() {
+            for (i, px) in rgb.as_chunks::<3>().0.iter().take(hw).enumerate() {
                 c0_plane[i] = f32::from(px[i0]);
                 c1_plane[i] = f32::from(px[i1]);
                 c2_plane[i] = f32::from(px[i2]);
@@ -1844,14 +1844,14 @@ pub fn fill_nchw_configured(
         InputScale::Symmetric => {
             // (pixel / 255.0 - 0.5) / 0.5 == pixel * (2.0 / 255.0) - 1.0
             const TWO_OVER_255: f32 = 2.0 / 255.0;
-            for (i, px) in rgb.chunks_exact(3).take(hw).enumerate() {
+            for (i, px) in rgb.as_chunks::<3>().0.iter().take(hw).enumerate() {
                 c0_plane[i] = f32::from(px[i0]) * TWO_OVER_255 - 1.0;
                 c1_plane[i] = f32::from(px[i1]) * TWO_OVER_255 - 1.0;
                 c2_plane[i] = f32::from(px[i2]) * TWO_OVER_255 - 1.0;
             }
         }
         InputScale::Imagenet => {
-            for (i, px) in rgb.chunks_exact(3).take(hw).enumerate() {
+            for (i, px) in rgb.as_chunks::<3>().0.iter().take(hw).enumerate() {
                 c0_plane[i] =
                     (f32::from(px[i0]) * INV_255 - IMAGENET_MEAN[i0]) * IMAGENET_INV_STD[i0];
                 c1_plane[i] =
@@ -1907,7 +1907,7 @@ fn yolo_layout(
 fn rows_are_end_to_end(slice: &[f32], num_classes: usize, conf_floor: f32) -> bool {
     const MAX_ROWS: usize = 1000;
     slice.len() <= MAX_ROWS * 6
-        && slice.chunks_exact(6).all(|row| {
+        && slice.as_chunks::<6>().0.iter().all(|row| {
             let (score, class_id) = (row[4], row[5]);
             (0.0..=1.0).contains(&score)
                 && class_id.fract() == 0.0

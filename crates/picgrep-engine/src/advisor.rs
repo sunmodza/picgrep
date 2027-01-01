@@ -19,6 +19,7 @@ use picgrep_dsl::{
     ResolvedExpr, ResolvedQuery, ResolvedSpatialOperand, ResolvedTerm, ScopeNoteKind,
     SpatialOperand, TermExpr,
 };
+use picgrep_runners::check_manifest;
 use serde::{Deserialize, Serialize};
 
 use crate::query_text::{format_ocr, format_query, format_term};
@@ -824,6 +825,9 @@ impl<'a> AdvisorCtx<'a> {
             );
             return leaf(Expr::Ocr(ocr.clone()), false, None);
         };
+        if self.refuse_broken_pack(text.clone(), [&pack.id].into_iter()) {
+            return leaf(Expr::Ocr(ocr.clone()), false, None);
+        }
         let note = if self.installed_ids.contains(&pack.id) {
             format!("Handled by installed OCR pack `{}`", pack.id)
         } else {
@@ -907,7 +911,7 @@ impl<'a> AdvisorCtx<'a> {
 
         let in_namespace = |m: &Manifest| {
             m.role != Role::OpenVocab
-                && namespace.map_or(true, |ns| m.namespace() == ns || m.id == ns)
+                && namespace.is_none_or(|ns| m.namespace() == ns || m.id == ns)
         };
         let is_detector = |m: &Manifest| m.role == Role::Detector && in_namespace(m);
         // Boxes are needed here, so a detector wins over a tag of the same name (`orange` the fruit).
@@ -1037,6 +1041,10 @@ impl<'a> AdvisorCtx<'a> {
         let Some(resolved) = resolved_term(&query.expr) else {
             return leaf(Expr::Term(term.clone()), false, None);
         };
+        let attrs = resolved.attrs.iter().map(|attr| &attr.package_id);
+        if self.refuse_broken_pack(format_term(term), attrs.chain([&resolved.package_id])) {
+            return leaf(Expr::Term(term.clone()), false, None);
+        }
         let target = &term.name;
         for attr in &resolved.attrs {
             let Some(pack) = self.pack(&attr.package_id) else {
@@ -1241,9 +1249,34 @@ impl<'a> AdvisorCtx<'a> {
     }
 
     fn add_term_fix(&mut self, term: &TermExpr, problem: Option<Diagnostic>) {
-        let message = describe(problem.as_ref());
+        self.add_clause_fix(format_term(term), describe(problem.as_ref()));
+    }
+
+    /// Reports an installed pack that a search would refuse to use. Returns whether there is one.
+    fn refuse_broken_pack<'p>(
+        &mut self,
+        expression: String,
+        mut pack_ids: impl Iterator<Item = &'p String>,
+    ) -> bool {
+        let message = pack_ids.find_map(|id| {
+            let pack = self.pack(id).filter(|_| self.installed_ids.contains(id))?;
+            let err = check_manifest(pack).err()?;
+            let err = EngineError::UnusablePackage {
+                package_id: id.clone(),
+                reason: err.to_string(),
+            };
+            Some(err.to_string())
+        });
+        let is_broken = message.is_some();
+        if let Some(message) = message {
+            self.add_clause_fix(expression, message);
+        }
+        is_broken
+    }
+
+    fn add_clause_fix(&mut self, expression: String, message: String) {
         self.clauses.push(ClauseAnalysis {
-            expression: format_term(term),
+            expression,
             coverage: ClauseCoverage::NeedsQueryFix,
             package_id: None,
             canonical_term: None,

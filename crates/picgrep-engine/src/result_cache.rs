@@ -106,6 +106,13 @@ impl<'a> ResultCache<'a> {
         }
     }
 
+    /// Removes results of `package_id` that only an older picgrep could use.
+    pub(crate) fn drop_other_versions(&self, package_id: &str, version: &str) {
+        if self.is_writable() {
+            self.check(self.store.drop_other_versions(package_id, version));
+        }
+    }
+
     fn is_writable(&self) -> bool {
         !self.no_cache && !self.write_failed.load(Ordering::Relaxed)
     }
@@ -181,7 +188,7 @@ impl StageKeys {
 
     fn allows_more_than_default(&self) -> bool {
         self.limit
-            .map_or(true, |limit| limit > DEFAULT_MAX_MEGAPIXELS)
+            .is_none_or(|limit| limit > DEFAULT_MAX_MEGAPIXELS)
     }
 
     /// The suffixes belong to the image, because the cache drops results of other versions of a package.

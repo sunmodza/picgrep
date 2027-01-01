@@ -20,6 +20,11 @@ use serde::{Deserialize, Serialize};
 pub use stamp::FileStamp;
 use thiserror::Error;
 
+/// The image of a row without the megapixel limit that the engine appends to some hashes (`:max50mp`, `:nomax`).
+/// A result saved under two limits is one result for the user, so statistics count it once.
+const IMAGE: &str = "substr(blake3_hash, 1, min(
+    instr(blake3_hash || ':max', ':max'), instr(blake3_hash || ':nomax', ':nomax')) - 1)";
+
 /// How long a write waits for another program that is writing to the cache.
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -78,6 +83,7 @@ impl CacheKey {
 pub struct PackageCacheStats {
     pub package_id: String,
     pub package_version: String,
+    /// Cached results: one per image, and one per set of prompts for a model that cannot score them later.
     pub entries: u64,
     pub payload_bytes: u64,
 }
@@ -178,18 +184,12 @@ impl CacheStore {
 
     fn read_stats(&self) -> Result<CacheStats, CacheError> {
         let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
-        let (total_entries, total_payload_bytes): (i64, i64) = conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(LENGTH(payload)), 0) FROM inference_cache",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-
-        let mut stmt = conn.prepare(
-            "SELECT package_id, package_version, COUNT(*), COALESCE(SUM(LENGTH(payload)), 0)
+        let mut stmt = conn.prepare(&format!(
+            "SELECT package_id, package_version, COUNT(DISTINCT {IMAGE}), SUM(LENGTH(payload))
              FROM inference_cache
              GROUP BY package_id, package_version
              ORDER BY package_id ASC, package_version ASC",
-        )?;
+        ))?;
         let rows = stmt.query_map([], |row| {
             Ok(PackageCacheStats {
                 package_id: row.get(0)?,
@@ -214,20 +214,18 @@ impl CacheStore {
         Ok(CacheStats {
             db_path: self.db_path.clone(),
             db_file_bytes,
-            total_entries: total_entries as u64,
-            total_payload_bytes: total_payload_bytes as u64,
+            total_entries: packages.iter().map(|p| p.entries).sum(),
+            total_payload_bytes: packages.iter().map(|p| p.payload_bytes).sum(),
             packages,
         })
     }
 
-    /// Clears all entries from the cache and returns the number of deleted rows.
+    /// Clears all entries from the cache and returns how many there were.
     /// A damaged file is replaced, and a damaged copy kept by [`Self::open_or_recreate`] is deleted.
     /// For `picgrep cache clear` use [`Self::clear_file`], which also handles a file that does not open.
     pub fn clear_all(&self) -> Result<u64, CacheError> {
         let mut conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM inference_cache", [], |row| row.get(0))
-            .unwrap_or(0);
+        let count = count_entries(&conn, None).unwrap_or(0);
         match (delete_all_rows(&conn), &self.db_path) {
             (Err(err), Some(path)) if err.is_damaged() => recover::start_over(&mut conn, path)?,
             (result, _) => result?,
@@ -235,18 +233,43 @@ impl CacheStore {
         if let Some(path) = &self.db_path {
             recover::remove_set_aside_copy(path);
         }
-        Ok(count as u64)
+        Ok(count)
     }
 
-    /// Clears cached entries belonging to a specific `package_id` and returns deleted rows.
+    /// Clears cached entries belonging to a specific `package_id` and returns how many there were.
     pub fn clear_package(&self, package_id: &str) -> Result<u64, CacheError> {
         let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
-        conn.execute(
-            "DELETE FROM inference_cache WHERE package_id = ?1",
-            params![package_id],
-        )
-        .map(|deleted| deleted as u64)
-        .map_err(|e| self.explain_damage(e.into()))
+        let clear = || {
+            let count = count_entries(&conn, Some(package_id))?;
+            conn.execute(
+                "DELETE FROM inference_cache WHERE package_id = ?1",
+                params![package_id],
+            )?;
+            Ok(count)
+        };
+        clear().map_err(|e| self.explain_damage(e))
+    }
+
+    /// Deletes the results of `package_id` that were saved under another version than `version`, for a
+    /// package where those can never be used again. Does nothing while another program is writing.
+    pub fn drop_other_versions(&self, package_id: &str, version: &str) -> Result<(), CacheError> {
+        // Two ranges, because the index cannot find `<>`.
+        const OTHERS: &str = "FROM inference_cache
+             WHERE package_id = ?1 AND (package_version < ?2 OR package_version > ?2)";
+        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+        let params = params![package_id, version];
+        // A DELETE locks the file even when it finds nothing.
+        let has_others: bool = conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 {OTHERS})"),
+            params,
+            |row| row.get(0),
+        )?;
+        if has_others {
+            conn.busy_timeout(Duration::ZERO)?;
+            let _ = conn.execute(&format!("DELETE {OTHERS}"), params);
+            conn.busy_timeout(BUSY_TIMEOUT)?;
+        }
+        Ok(())
     }
 
     /// Returns `(hits, misses)` recorded during this `CacheStore` instance's lifetime.
@@ -320,6 +343,19 @@ fn explain_damage(path: &Path, err: CacheError) -> CacheError {
     } else {
         err
     }
+}
+
+/// Counts like [`CacheStore::stats`], in one package or in all.
+fn count_entries(conn: &Connection, package_id: Option<&str>) -> Result<u64, CacheError> {
+    let count: i64 = conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT {IMAGE}, package_id, package_version
+             FROM inference_cache WHERE ?1 IS NULL OR package_id = ?1)"
+        ),
+        params![package_id],
+        |row| row.get(0),
+    )?;
+    Ok(count as u64)
 }
 
 fn delete_all_rows(conn: &Connection) -> Result<(), CacheError> {
@@ -610,6 +646,66 @@ mod tests {
         let removed_all = store.clear_all().unwrap();
         assert_eq!(removed_all, 1);
         assert_eq!(store.stats().unwrap().total_entries, 0);
+    }
+
+    #[test]
+    fn a_result_saved_under_two_megapixel_limits_counts_once() {
+        let store = CacheStore::open_in_memory().unwrap();
+        let hashes = [
+            "h1",
+            "h1:max50mp",
+            "h1:max0.5mp",
+            "h1:nomax",
+            "h2:max50mp",
+            "h1:p0a1b",
+            "h1:p0a1b:nomax",
+        ];
+        let fill = || {
+            for (hash, package) in hashes.iter().flat_map(|h| [(h, "a/a"), (h, "b/b")]) {
+                let key = CacheKey::new(*hash, package, "1.0.0", 0.5);
+                store.put(&key, &sample_output("x")).unwrap();
+            }
+        };
+        fill();
+        let stats = store.stats().unwrap();
+        let entries: Vec<u64> = stats.packages.iter().map(|p| p.entries).collect();
+        assert_eq!((entries, stats.total_entries), (vec![3, 3], 6));
+        let bytes: u64 = stats.packages.iter().map(|p| p.payload_bytes).sum();
+        assert_eq!(stats.total_payload_bytes, bytes);
+
+        assert_eq!(store.clear_package("a/a").unwrap(), 3);
+        assert_eq!(store.stats().unwrap().total_entries, 3);
+        fill();
+        assert_eq!(store.clear_all().unwrap(), 6);
+        assert!(store.stats().unwrap().packages.is_empty());
+    }
+
+    #[test]
+    fn other_versions_of_one_package_are_dropped_unless_the_file_is_busy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("cache.sqlite");
+        let store = CacheStore::open(&db).unwrap();
+        for version in ["1", "1-max100mp", "r1-1", "s"] {
+            for package in ["a/a", "a/b"] {
+                let key = CacheKey::new("h1", package, version, 0.0);
+                store.put(&key, &sample_output("x")).unwrap();
+            }
+        }
+        let versions = |package: &str| {
+            let stats = store.stats().unwrap().packages.into_iter();
+            let of_package = stats.filter(|p| p.package_id == package);
+            of_package.map(|p| p.package_version).collect::<Vec<_>>()
+        };
+
+        let other = Connection::open(&db).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        store.drop_other_versions("a/a", "r1-1").unwrap();
+        assert_eq!(versions("a/a").len(), 4);
+        other.execute_batch("COMMIT").unwrap();
+
+        store.drop_other_versions("a/a", "r1-1").unwrap();
+        assert_eq!(versions("a/a"), ["r1-1"]);
+        assert_eq!(versions("a/b").len(), 4);
     }
 
     #[test]

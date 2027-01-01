@@ -15,14 +15,26 @@ use crate::result_cache::{FileToSearch, NewStamp, ResultCache};
 use crate::source::{PixelPool, SourceImage};
 use crate::{warn_skipped, EngineError, MatchRecord, SearchEngine, SearchInput, SearchOptions};
 
-/// Raise the `1` whenever `compute_visual_embedding` changes its result. The key includes the
-/// megapixel limit, because a saved fingerprint skips the decoding that would enforce it.
+const PACKAGE_ID: &str = "builtin/similarity";
+
+/// Raise the `1` whenever `compute_visual_embedding` changes its result.
+fn cache_version() -> String {
+    format!("r{PIPELINE_REV}-1")
+}
+
+/// The key includes the megapixel limit, because a saved fingerprint skips the decoding that would enforce it.
 pub(crate) fn cache_key(blake3_hash: &str, max_megapixels: Option<f64>) -> CacheKey {
-    let version = match max_megapixels {
-        Some(limit) if limit > 0.0 => format!("r{PIPELINE_REV}-1-max{limit}mp"),
-        _ => format!("r{PIPELINE_REV}-1"),
+    let image = match max_megapixels {
+        Some(limit) if limit > 0.0 => format!("{blake3_hash}:max{limit}mp"),
+        _ => format!("{blake3_hash}:nomax"),
     };
-    CacheKey::new(blake3_hash, "builtin/similarity", version, 0.0)
+    CacheKey::new(image, PACKAGE_ID, cache_version(), 0.0)
+}
+
+/// Removes the fingerprints of an older picgrep. Saving a new one does not replace them, because up to
+/// v0.3.6 the megapixel limit was part of their version.
+pub(crate) fn drop_outdated(cache: &ResultCache) {
+    cache.drop_other_versions(PACKAGE_ID, &cache_version());
 }
 
 impl SearchEngine {
@@ -78,7 +90,8 @@ impl SearchEngine {
             cache.flush(&stamps.into_iter().flatten().collect::<Vec<_>>());
         }
 
-        let _ = walker_handle.join();
+        discover::finish(walker_handle)?;
+        drop_outdated(&cache);
 
         rank_records(&mut records, usize::MAX);
 

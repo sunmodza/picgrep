@@ -59,7 +59,7 @@ impl CacheStore {
         Self::open_in_memory()
     }
 
-    /// Empties the cache at `path` and returns the number of deleted rows. A damaged file is deleted
+    /// Empties the cache at `path` and returns how many entries it had. A damaged file is deleted
     /// and started again. `Ok` means that the file on disk is empty now: one that is locked or cannot
     /// be replaced gives an error.
     pub fn clear_file(path: &Path) -> Result<u64, CacheError> {

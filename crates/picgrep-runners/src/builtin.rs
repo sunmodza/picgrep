@@ -164,7 +164,7 @@ fn shrink_for_analysis(img: &DecodedImage) -> Result<(Cow<'_, [u8]>, u32, u32), 
 fn luma_of(rgb: &[u8]) -> (Vec<f32>, f64) {
     let mut luma = Vec::with_capacity(rgb.len() / 3);
     let mut luma_sum = 0.0_f64;
-    for chunk in rgb.chunks_exact(3) {
+    for chunk in rgb.as_chunks::<3>().0 {
         let y =
             0.299 * f64::from(chunk[0]) + 0.587 * f64::from(chunk[1]) + 0.114 * f64::from(chunk[2]);
         luma_sum += y;
@@ -231,7 +231,7 @@ impl ColorRunner {
             stride += 1;
         }
         let mut sampled = 0u64;
-        for chunk in img.rgb.chunks_exact(3).step_by(stride as usize) {
+        for chunk in img.rgb.as_chunks::<3>().0.iter().step_by(stride as usize) {
             let idx = rgb_to_color_bucket(chunk[0], chunk[1], chunk[2]);
             counts[idx] += 1;
             sampled += 1;

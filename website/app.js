@@ -554,7 +554,7 @@
   }
 
   function formatLeaf(leaf) {
-    const tail = (leaf.conf === null ? "" : `~${leaf.conf}`) + formatQuantifier(leaf.q) +
+    const tail = (leaf.conf === null ? "" : `~${Number(leaf.conf)}`) + formatQuantifier(leaf.q) +
       leaf.anchors.map((a) => ` @${a}`).join("");
     if (leaf.t === "ocr") {
       return (leaf.regex ? `text:/${leaf.value.replace(/\//g, "\\/")}/` : `text:"${escapeLiteral(leaf.value)}"`) + tail;
@@ -563,61 +563,62 @@
     return leaf.attrs.map((a) => a + " ").join("") + (leaf.prefix ? leaf.prefix + ":" : "") + name + tail;
   }
 
-  function formatQuery(node) {
+  // `packs` tell which words are adjectives: `red, mug` must not become `red mug`.
+  function formatQuery(node, packs = DATA.packs) {
+    const format = (n) => formatQuery(n, packs);
     switch (node.t) {
       case "or":
-        return node.items.map(formatQuery).join(" | ");
+        return node.items.map(format).join(" | ");
       case "and":
         return node.items.map((it, i) => {
-          const text = it.t === "or" ? `(${formatQuery(it)})` : formatQuery(it);
+          const text = it.t === "or" ? `(${format(it)})` : format(it);
           // A lone color followed by a space would turn into an attribute of the next term.
-          const sep = i + 1 === node.items.length ? "" : isBareEnricher(it) ? ", " : " ";
+          const sep = i + 1 === node.items.length ? "" : isAdjective(it, packs) && !it.anchors.length ? ", " : " ";
           return text + sep;
         }).join("");
       case "not": {
         const inner = node.inner;
         const plain = inner.t === "ocr" || inner.t === "group" || (inner.t === "term" && !inner.attrs.length) ||
           (inner.t === "spatial" && !inner.lhs.attrs?.length && !inner.rhs.attrs?.length);
-        return plain ? `-${formatQuery(inner)}` : `-(${formatQuery(inner)})`;
+        return plain ? `-${format(inner)}` : `-(${format(inner)})`;
       }
       case "spatial":
         return `${formatLeaf(node.lhs)} ${node.rel} ${formatLeaf(node.rhs)}`;
       case "group":
-        return `(${formatQuery(node.inner)})${formatQuantifier(node.q)}${node.anchors.map((a) => ` @${a}`).join("")}`;
+        return `(${format(node.inner)})${formatQuantifier(node.q)}${node.anchors.map((a) => ` @${a}`).join("")}`;
       default:
         return formatLeaf(node);
     }
   }
 
-  // ---------- Resolving terms against the packs (mirrors crates/picgrep-engine/src/advisor.rs) ----------
+  // ---------- Resolving terms against packs (mirrors vocab.rs, normalize.rs and scope.rs in crates/picgrep-dsl/src) ----------
   const YOLO_DEFAULT = "yolo/coco";
   const OCR_DEFAULT = "ocr/rapid";
   const BOX_RUNNERS = new Set(["onnx-yolo", "onnx-detr"]);
 
+  const hasRole = (...roles) => (p) => roles.includes(p.role);
+  const isDetector = hasRole("detector");
+  const isEnricher = hasRole("enricher");
+  const isOpenVocab = hasRole("open_vocab");
+  const isAttributePack = hasRole("enricher", "classifier");
+  const anyPack = () => true;
+  const inNamespace = (ns) => (p) => ns === null || p.namespace === ns || p.id === ns;
+  const lowerCase = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+  // An alias does not hide a class or tag of the same name.
   function resolveTermInPack(pack, term) {
-    const canon = Object.hasOwn(pack.aliases || {}, term) ? pack.aliases[term] : term;
-    return (pack.classes || []).includes(canon) || (pack.tags || []).includes(canon) ? canon : null;
+    const declares = (t) => (pack.classes || []).includes(t) || (pack.tags || []).includes(t);
+    if (declares(term)) return term;
+    return Object.hasOwn(pack.aliases || {}, term) && declares(pack.aliases[term]) ? pack.aliases[term] : null;
   }
 
-  // The exact spelling wins, and lower case is only tried when no pack knows it.
-  function packsWithTerm(packs, term) {
-    for (const spelling of new Set([term, term.toLowerCase()])) {
-      const found = [];
-      for (const pack of packs) {
-        const canon = resolveTermInPack(pack, spelling);
-        if (canon !== null) found.push({ pack, canon });
-      }
-      if (found.length) return found;
-    }
-    return [];
-  }
+  const knows = (pack, term) => resolveTermInPack(pack, term) !== null;
 
-  function packsInNamespace(prefix) {
-    for (const ns of new Set([prefix, prefix.toLowerCase()])) {
-      const found = DATA.packs.filter((p) => p.namespace === ns || p.id === ns);
-      if (found.length) return found;
-    }
-    return [];
+  // The exact spelling wins. Lower case is tried next, except for prompts, which must not be changed.
+  function knownSpelling(packs, name, accepts) {
+    if (packs.some((p) => accepts(p) && knows(p, name))) return name;
+    const lower = lowerCase(name);
+    return packs.some((p) => !isOpenVocab(p) && accepts(p) && knows(p, lower)) ? lower : null;
   }
 
   const compareKeys = (a, b) => {
@@ -628,48 +629,86 @@
     return 0;
   };
   const minBy = (list, key) => list.reduce((best, x) => (best === null || compareKeys(key(x), key(best)) < 0 ? x : best), null);
-  const withRole = (role) => DATA.packs.filter((p) => p.role === role);
+  const byCost = (a, b) => compareKeys([COST_ORDER[a.cost], a.est_ms, a.id], [COST_ORDER[b.cost], b.est_ms, b.id]);
+  const tenthsOfMs = (p) => Math.trunc(Math.fround(Math.fround(p.est_ms) * 10));
+
+  // The packs between which the user has to choose: size variants of one model count once, and a plain object
+  // detector wins over pose and segmentation packs that also know `person`.
+  function narrowCandidates(candidates) {
+    const rank = (p) => [p.id.length, COST_ORDER[p.cost], p.id];
+    const kept = new Map();
+    for (const p of candidates) {
+      const key = `${p.namespace}|${p.role}`;
+      if (!kept.has(key) || compareKeys(rank(p), rank(kept.get(key))) < 0) kept.set(key, p);
+    }
+    const packs = [...kept.values()];
+    const objectDetectors = packs.filter((p) => BOX_RUNNERS.has(p.runner));
+    return packs.length > 1 && packs.every(isDetector) && objectDetectors.length === 1 ? objectDetectors : packs;
+  }
+
+  // The packs that can score a prompt. The first one is used.
+  function openVocabPacks(packs, ns) {
+    const all = packs.filter(isOpenVocab);
+    if (ns === null || ns === "semantic") return all;
+    const own = all.filter(inNamespace(ns));
+    return !own.length && ns === "clip" ? all : own;
+  }
+
+  // What the text before `:` means: `{ ns }`, `{ attr }` or `null` if no pack knows it.
+  function classifyPrefix(packs, prefix) {
+    for (const spelling of [prefix, lowerCase(prefix)]) {
+      const isPrompt = (spelling === "clip" || spelling === "semantic") && packs.some(isOpenVocab);
+      if (isPrompt || packs.some(inNamespace(spelling))) return { ns: spelling };
+      if (packs.some((p) => isAttributePack(p) && knows(p, spelling))) return { attr: prefix };
+    }
+    return null;
+  }
+
+  const isPlain = (term) => !term.prefix && !term.quoted && term.conf === null && !term.q;
 
   // A lone `red` or `smiling` that may describe the noun after it. A leading anchor (`@center red mug`) is fine.
-  function isBareEnricher(node) {
-    return node.t === "term" && !node.prefix && !node.quoted && !node.attrs.length && !node.q && node.conf === null &&
-      node.anchors.length === (node.leading || 0) &&
-      packsWithTerm(withRole("enricher"), node.name).length > 0 &&
-      packsWithTerm(withRole("detector"), node.name).length === 0;
+  function isAdjective(node, packs) {
+    return node.t === "term" && isPlain(node) && !node.attrs.length && node.anchors.length === (node.leading || 0) &&
+      knownSpelling(packs, node.name, isEnricher) !== null && knownSpelling(packs, node.name, isDetector) === null;
   }
 
-  function isDetectorTerm(node) {
+  function isDetectorTerm(node, packs) {
     if (node.t !== "term" || node.quoted) return false;
-    const ns = node.prefix ? packsInNamespace(node.prefix) : [];
-    return packsWithTerm((ns.length ? ns : DATA.packs).filter((p) => p.role === "detector"), node.name).length > 0;
+    const prefix = node.prefix ? classifyPrefix(packs, node.prefix) : { attr: null };
+    if (!prefix) return false;
+    const isCandidate = inNamespace(prefix.ns ?? null);
+    return knownSpelling(packs, node.name, (p) => isDetector(p) && isCandidate(p)) !== null;
   }
+
+  const describeWith = (adjective, noun) => ({
+    ...noun,
+    attrs: [adjective.name, ...noun.attrs],
+    anchors: [...adjective.anchors, ...noun.anchors],
+    leading: (adjective.leading || 0) + (noun.leading || 0)
+  });
 
   // `gray red mug` -> one `mug` term with the attributes `gray` and `red`; also on the right side of a relation.
-  function foldAttributes(node) {
-    if (node.t === "not" || node.t === "group") return { ...node, inner: foldAttributes(node.inner) };
-    if (node.t === "or") return { ...node, items: node.items.map(foldAttributes) };
+  // `isObject(term)` says which nouns take an adjective.
+  function joinAdjectives(node, packs, isObject) {
+    const join = (n) => joinAdjectives(n, packs, isObject);
+    if (node.t === "not" || node.t === "group") return { ...node, inner: join(node.inner) };
+    if (node.t === "or") return { ...node, items: node.items.map(join) };
     if (node.t !== "and") return node;
 
-    const describe = (adj, noun) => ({
-      ...noun,
-      attrs: [adj.name, ...noun.attrs],
-      anchors: [...adj.anchors, ...noun.anchors],
-      leading: (adj.leading || 0) + (noun.leading || 0)
-    });
-    const source = node.items.map(foldAttributes);
+    const source = node.items.map(join);
     const items = [];
     const seps = [];
     for (let i = source.length - 1; i >= 0; i--) {
       const cur = source[i];
       const next = items[0];
       if (next && node.seps[i] === "space") {
-        if (isBareEnricher(cur) && isDetectorTerm(next)) { items[0] = describe(cur, next); continue; }
-        if (isBareEnricher(cur) && next.t === "spatial" && isDetectorTerm(next.lhs)) {
-          items[0] = { ...next, lhs: describe(cur, next.lhs) };
+        if (isAdjective(cur, packs) && isObject(next)) { items[0] = describeWith(cur, next); continue; }
+        if (isAdjective(cur, packs) && next.t === "spatial" && isObject(next.lhs)) {
+          items[0] = { ...next, lhs: describeWith(cur, next.lhs) };
           continue;
         }
-        if (cur.t === "spatial" && isBareEnricher(cur.rhs) && isDetectorTerm(next)) {
-          items[0] = { ...cur, rhs: describe(cur.rhs, next) };
+        if (cur.t === "spatial" && isAdjective(cur.rhs, packs) && isObject(next)) {
+          items[0] = { ...cur, rhs: describeWith(cur.rhs, next) };
           continue;
         }
       }
@@ -679,9 +718,11 @@
     return items.length === 1 ? items[0] : { ...node, items, seps };
   }
 
+  const foldAttributes = (node, packs = DATA.packs) => joinAdjectives(node, packs, (n) => isDetectorTerm(n, packs));
+
   // An anchor on a group applies to every term inside it, and to the subject of a relation.
   function pushAnchorsDown(node, anchors) {
-    const add = (leaf) => ({ ...leaf, anchors: [...leaf.anchors, ...anchors] });
+    const add = (leaf) => ({ ...leaf, anchors: [...new Set([...leaf.anchors, ...anchors])] });
     switch (node.t) {
       case "or":
       case "and":
@@ -689,7 +730,7 @@
       case "not":
         return { ...node, inner: pushAnchorsDown(node.inner, anchors) };
       case "group":
-        return { ...node, anchors: [], inner: pushAnchorsDown(node.inner, [...node.anchors, ...anchors]) };
+        return { ...node, anchors: [], inner: pushAnchorsDown(node.inner, [...new Set([...anchors, ...node.anchors])]) };
       case "spatial":
         return { ...node, lhs: add(node.lhs) };
       default:
@@ -697,83 +738,188 @@
     }
   }
 
+  const normalizeQuery = (ast, packs) => pushAnchorsDown(foldAttributes(ast, packs), []);
+
+  // Resolves one term like the scope checker: `{ problem }` or the pack with its canonical name and attributes.
+  // `fallback` marks a bare word that only an open-vocabulary model could guess at.
+  function resolveTerm(term, relation, packs) {
+    const { name } = term;
+    const fail = (code, message, pack = null) => ({ problem: { code, message, pack } });
+    let ns = null;
+    const attrs = [...term.attrs];
+    if (term.prefix) {
+      const prefix = classifyPrefix(packs, term.prefix);
+      if (!prefix && ["clip", "semantic"].includes(lowerCase(term.prefix))) return fail("E105", `\`${term.prefix}:\` needs an open-vocabulary pack such as clip/open.`);
+      if (term.quoted && !(prefix?.ns && openVocabPacks(packs, prefix.ns).length)) {
+        return fail("E103", `\`${term.prefix}:\` does not take a quoted phrase; write \`clip:"..."\` for a description or \`text:"..."\` for printed words.`);
+      }
+      if (!prefix) return fail("E103", `No pack knows \`${term.prefix}:\`.`);
+      if (prefix.ns) ns = prefix.ns;
+      else attrs.push(term.prefix);
+    }
+
+    const spelling = term.quoted ? null : knownSpelling(packs, name, inNamespace(ns));
+    const declared = spelling === null ? [] : packs.filter((p) => inNamespace(ns)(p) && knows(p, spelling));
+    let candidates = declared;
+    if (declared.length && declared.every(isOpenVocab)) {
+      // The tags of an open-vocabulary pack are only example prompts, which every such pack can score.
+      candidates = openVocabPacks([...declared, ...packs.filter((p) => !declared.includes(p))], ns).slice(0, 1);
+    } else if (declared.length > 1) {
+      candidates = narrowCandidates(declared);
+      if (candidates.length > 1 && (relation || term.anchors.length || attrs.length || term.q)) {
+        // Boxes are needed here, so a detector wins over a tag of the same name (`orange` the fruit, not the color).
+        const detectors = narrowCandidates(candidates.filter(isDetector));
+        if (detectors.length === 1) candidates = detectors;
+      }
+    }
+    if (candidates.length > 1) {
+      const adjectives = attrs.filter((a) => isAdjective({ ...term, name: a, prefix: null, quoted: false, conf: null, q: null, attrs: [], anchors: [], leading: 0 }, packs));
+      const options = candidates.map((p) => `\`${adjectives.map((a) => a + " ").join("")}${p.namespace}:${name}\` (${p.id})`).join(" or ");
+      const color = !attrs.length && candidates.some(isEnricher) ? ` For an object of that color write \`${name}:<object>\`.` : "";
+      return fail("E104", `\`${name}\` collides across installed packs: write ${options}.${color}`);
+    }
+
+    let pack = candidates[0] || null;
+    let canonical = name;
+    let fallback = false;
+    if (pack) {
+      canonical = resolveTermInPack(pack, spelling) ?? spelling;
+    } else {
+      pack = openVocabPacks(packs, ns)[0] || null;
+      fallback = ns === null;
+      if (!pack) return fail("E105", ns === null ? `No pack knows \`${name}\`.` : `\`${ns}:\` does not declare \`${name}\`.`);
+    }
+
+    const noBoxes = pack.role !== "detector" && pack.role !== "ocr";
+    const isTag = isOpenVocab(pack) ? `\`${term.prefix ? term.prefix + ":" : name}\` scores the whole image (${pack.id})` : `\`${name}\` is a whole-image tag (${pack.id})`;
+    const forObject = isEnricher(pack) ? ` For an object of that kind write \`${name}:<object>\`.` : "";
+    if (noBoxes && term.anchors.length) return fail("E106", `${isTag}, but an \`@anchor\` needs bounding boxes.`, pack);
+    if (noBoxes && term.q && term.q.min >= 2) return fail("E106", `${isTag}, but a count needs objects.`, pack);
+    if (attrs.length && !isDetector(pack)) return fail("E107", `${isTag}, but the attribute \`${attrs[0]}\` needs an object.`, pack);
+
+    const resolved = new Map();
+    for (const attr of attrs) {
+      const known = knownSpelling(packs, attr, isAttributePack);
+      const owner = known === null ? null : [isEnricher, hasRole("classifier")].map((role) => packs.find((p) => role(p) && knows(p, known))).find(Boolean);
+      if (!owner) return fail("E107", `No pack provides the attribute \`${attr}\`.`);
+      const canonicalAttr = resolveTermInPack(owner, known);
+      if (!resolved.has(canonicalAttr)) resolved.set(canonicalAttr, { raw: attr, canonical: canonicalAttr, pack: owner });
+    }
+    if (relation && noBoxes) return fail("E101", `${isTag}, but a relation such as \`${relation}\` needs bounding boxes.${forObject}`, pack);
+    return { pack, canonical, attrs: [...resolved.values()], fallback };
+  }
+
+  // Resolves a whole query with `packs` like a search: all problems, and whether it has to guess at a word.
+  function compileQuery(ast, packs) {
+    const problems = [];
+    let fallback = false;
+    const visit = (node, relation) => {
+      if (node.items) return node.items.forEach((it) => visit(it, null));
+      if (node.inner) return visit(node.inner, null);
+      if (node.t === "spatial") return [node.lhs, node.rhs].forEach((side) => visit(side, node.rel));
+      if (node.t === "ocr") {
+        if (!packs.some(hasRole("ocr"))) problems.push({ code: "E102", message: "`text:` needs an OCR pack such as ocr/rapid.", pack: null });
+        return;
+      }
+      const result = resolveTerm(node, relation, packs);
+      if (result.problem) problems.push(result.problem);
+      else fallback = fallback || result.fallback;
+    };
+    visit(normalizeQuery(ast, packs), null);
+    return { problems, fallback, runs: !problems.length && !fallback };
+  }
+
+  // ---------- Words that no pack knows (mirrors crates/picgrep-engine/src/unknown_words.rs) ----------
+  // `{ ns }`, `{ attr }` or `{ prompt: true }` for the text before `:`.
+  function readPrefix(term, catalog) {
+    if (!term.prefix) return {};
+    for (const ns of [term.prefix, lowerCase(term.prefix)]) {
+      const packs = catalog.filter(inNamespace(ns));
+      if (ns === "clip" || ns === "semantic" || (packs.length && packs.every(isOpenVocab))) return { prompt: true };
+      if (packs.length) return { ns };
+    }
+    return { attr: term.prefix };
+  }
+
+  // Whether the term may be an object that the packs cannot find, as in `red forklift`.
+  function isUnknownObject(node, catalog) {
+    if (node.t !== "term" || node.quoted) return false;
+    const prefix = readPrefix(node, catalog);
+    if (prefix.prompt) return false;
+    const isKnown = knownSpelling(catalog, node.name, inNamespace(prefix.ns ?? null)) !== null;
+    return !isKnown || Boolean(prefix.attr && knownSpelling(catalog, prefix.attr, isAttributePack) === null);
+  }
+
+  // Whether the last word of `left` is unknown and could be an adjective of `right`, as in `dancing cat`.
+  function mayDescribe(left, right, catalog) {
+    const word = left.t === "spatial" ? left.rhs : left;
+    const object = right.t === "spatial" && left.t === "term" ? right.lhs : right;
+    return word.t === "term" && object.t === "term" && isPlain(word) && !object.quoted && knownSpelling(catalog, word.name, anyPack) === null;
+  }
+
+  function hasUpperBound(node) {
+    if (node.t === "spatial") return hasUpperBound(node.lhs) || hasUpperBound(node.rhs);
+    return (node.t === "term" || node.t === "ocr") && Boolean(node.q) && node.q.max !== null;
+  }
+
+  // ---------- The plan (mirrors crates/picgrep-engine/src/advisor.rs) ----------
   // Loosest and tightest local query around the original one. `over` never rejects an image that the full query
   // accepts, `under` never accepts one that it rejects; `null` means that nothing useful is known locally.
   // Negation swaps the two, which is why an OR or a NOT with an unknown term cannot simply lose that term.
-  function prefilterOver(node) {
+  // `checked` is a node with `local` (the packs answer it completely), its `parts`, and for a term or the sides of a
+  // relation the `loose` terms that remain once an unknown attribute or the relation is dropped.
+  function prefilterOver({ node, local, parts, loose }) {
     switch (node.t) {
-      case "and": return joinParts(node, node.items.map(prefilterOver), false);
-      case "or": return joinParts(node, node.items.map(prefilterOver), true);
-      case "not": return negate(prefilterUnder(node.inner));
+      case "and": return joinParts("and", parts.map(prefilterOver), false);
+      case "or": return joinParts("or", parts.map(prefilterOver), true);
+      case "not": return negate(prefilterUnder(parts[0]));
       case "group":
-        if (!node.q) return prefilterOver(node.inner);
-        if (isFullyLocal(node)) return node;
-        return node.q.min >= 1 ? prefilterOver(node.inner) : null;
-      case "spatial":
-        if (isFullyLocal(node)) return node;
-        return joinParts({ t: "and" }, [atLeast(node.lhs), atLeast(node.rhs)], false);
-      default: return node.status === "local" ? node : atLeast(node);
+        if (node.q && local) return node;
+        return node.q && node.q.min === 0 ? null : prefilterOver(parts[0]);
+      default: return local ? node : joinParts("and", loose, false);
     }
   }
 
-  function prefilterUnder(node) {
+  function prefilterUnder({ node, local, parts }) {
     switch (node.t) {
-      case "and": return joinParts(node, node.items.map(prefilterUnder), true);
-      case "or": return joinParts(node, node.items.map(prefilterUnder), false);
-      case "not": return negate(prefilterOver(node.inner));
+      case "and": return joinParts("and", parts.map(prefilterUnder), true);
+      case "or": return joinParts("or", parts.map(prefilterUnder), false);
+      case "not": return negate(prefilterOver(parts[0]));
       case "group":
-        return node.q ? (isFullyLocal(node) ? node : null) : prefilterUnder(node.inner);
-      default: return isFullyLocal(node) ? node : null;
+        if (!node.q) return prefilterUnder(parts[0]);
+        return local ? node : null;
+      default: return local ? node : null;
     }
   }
 
   const negate = (node) => node && { t: "not", inner: node };
 
-  function joinParts(node, parts, needAll) {
+  function joinParts(t, parts, needAll) {
     const known = parts.filter(Boolean);
     if (!known.length || (needAll && known.length < parts.length)) return null;
     if (known.length === 1) return known[0];
-    return { t: node.t, items: known.flatMap((p) => (p.t === node.t ? p.items : [p])) };
+    return { t, items: known.flatMap((p) => (p.t === t ? p.items : [p])) };
   }
 
-  // Once a relation or an attribute is dropped, only the lower bound of a count still holds.
-  function atLeast(leaf) {
-    if (leaf.status !== "local" && leaf.status !== "attr-unknown") return null;
-    if (leaf.q && leaf.q.min === 0) return null;
-    const attrs = leaf.status === "local" ? { attrs: leaf.attrs, prefix: leaf.prefix } : { attrs: [], prefix: leaf.namespace };
-    const loose = { ...leaf, ...attrs, q: leaf.q && { min: leaf.q.min, max: null } };
-    // `orange near forklift` means the fruit, but `orange` alone could also be the color: name the pack that was meant.
-    if (leaf.tagNamesake && !loose.prefix && !loose.attrs.length && !loose.anchors.length && !loose.q) loose.prefix = leaf.tagNamesake;
-    return loose;
+  // The best pack among those that know `term`: the default detector, else the one that knows most of the words
+  // `together`, else the cheapest.
+  function bestPack(packs, term, together, accepts) {
+    const name = knownSpelling(packs, term, accepts);
+    if (name === null) return null;
+    return minBy(narrowCandidates(packs.filter((p) => accepts(p) && knows(p, name))), (p) => [
+      p.id !== YOLO_DEFAULT, -together.filter((word) => knows(p, word)).length, COST_ORDER[p.cost], tenthsOfMs(p), p.id.length, p.id
+    ]);
   }
 
-  function isFullyLocal(node) {
-    if (node.items) return node.items.every(isFullyLocal);
-    if (node.t === "spatial") return isFullyLocal(node.lhs) && isFullyLocal(node.rhs);
-    return node.inner ? isFullyLocal(node.inner) : node.status === "local";
-  }
-
-  function adviseQueryClient(query, installedSet) {
-    const trimmed = query.trim();
-    if (!trimmed) return null;
-
-    let ast;
-    try {
-      ast = pushAnchorsDown(foldAttributes(parseQuery(trimmed)), []);
-    } catch (e) {
-      if (!(e instanceof QueryError)) throw e;
-      return { query: trimmed, readiness: "error", error: { code: e.code, message: e.message, incomplete: e.incomplete } };
-    }
-
+  // Finds the pack for every term of a normalized query. `together`: see `bestPack`.
+  function analyzeQuery(ast, installed, catalog, together) {
     const packTerms = new Map();
     const vlmReqs = new Map();
     const clauses = [];
     const warnings = [];
     const notes = [];
-    let hasFix = false;
-
-    const isInstalled = (p) => installedSet.has(p.id);
-    const costKey = (p) => [!isInstalled(p), COST_ORDER[p.cost], p.est_ms, p.id];
+    const isInstalled = (p) => installed.includes(p);
+    const addNote = (note) => { if (!notes.includes(note)) notes.push(note); };
 
     const usePack = (pack, label, expr, what) => {
       if (!packTerms.has(pack.id)) packTerms.set(pack.id, new Set());
@@ -787,172 +933,204 @@
         note: isInstalled(pack) ? `${what} ${pack.id}` : `Install ${pack.id}${size}`
       });
     };
-    const needsFix = (leaf, expr, pack, msg) => {
-      leaf.status = "fix";
-      hasFix = true;
-      if (!warnings.includes(msg)) warnings.push(msg);
-      clauses.push({ expr, coverage: "fix", packId: pack ? pack.id : null, role: pack ? pack.role : null, note: msg });
+    const needsFix = (expr, { message, pack }) => {
+      if (!warnings.includes(message)) warnings.push(message);
+      clauses.push({ expr, coverage: "fix", packId: pack ? pack.id : null, role: pack ? pack.role : null, note: message });
     };
     const needsVlm = (term, needsBoxes, reason, recommendation, note) => {
       vlmReqs.set(term, { term, needsBoxes, reason, recommendation });
       clauses.push({ expr: term, coverage: "vlm", packId: null, role: "vlm", note });
     };
+    const unusable = (node) => ({ node, local: false, parts: [], loose: [null] });
+    // Without its relation or attribute a term matches more objects, so only the lower bound of a count still holds.
+    const loosen = (leaf) => (leaf.q && leaf.q.min === 0 ? null : { ...leaf, q: leaf.q && { min: leaf.q.min, max: null } });
 
-    function analyzeOcr(ocr, expr) {
-      const pack = minBy(withRole("ocr"), (p) => [!isInstalled(p), p.id !== OCR_DEFAULT, ...costKey(p).slice(1)]);
+    function checkOcr(ocr, expr) {
+      const packs = catalog.filter(hasRole("ocr"));
+      const pack = packs.find(isInstalled) || minBy(packs, (p) => [p.id !== OCR_DEFAULT, p.is_ecosystem, COST_ORDER[p.cost], tenthsOfMs(p), p.id]);
       if (!pack) {
-        ocr.status = "unknown";
         needsVlm(formatLeaf(ocr), ocr.anchors.length > 0, "No OCR pack is available.", "Install an OCR pack such as `ocr/rapid`.", "Needs an OCR pack");
-        return;
+        return unusable(ocr);
       }
-      ocr.status = "local";
       usePack(pack, formatLeaf(ocr), expr, "Ready via");
+      return { node: ocr, local: true, parts: [], loose: [loosen(ocr)] };
     }
 
-    // `clip:"a phrase"`: an explicit open-vocabulary prompt.
-    function analyzePrompt(term, expr, pool, inSpatial) {
-      const runnable = pool.filter((p) => !p.is_ecosystem);
-      if (!runnable.length) {
-        term.status = "unknown";
-        needsVlm(formatLeaf(term), false, `\`${pool[0].id}\` is a Tier-2 template.`,
-          `\`${pool[0].id}\` only works with your own adapter that speaks picgrep JSON-RPC.`, "Needs your own Tier-2 adapter");
-        return;
+    function needsVlmForAttrs(attrs, name) {
+      for (const attr of attrs) {
+        needsVlm(`${attr}:${name}`, false, `No local enricher pack for attribute \`${attr}\` on \`${name}\`.`,
+          `Locate \`${name}\` with picgrep first, then verify \`${attr}\` via vLLM.`, "Needs vLLM semantic check");
       }
-      const usable = runnable.some(isInstalled) ? runnable.filter(isInstalled) : runnable;
-      const nonEnglish = /[^\x00-\x7f]/.test(term.name);
-      const multilingual = nonEnglish && !isInstalled(usable[0]) && usable.find((p) => p.runner === "onnx-siglip");
-      const pack = multilingual || minBy(usable, costKey);
-      if (inSpatial || term.anchors.length || term.attrs.length || (term.q && term.q.min >= 2)) {
-        needsFix(term, expr, pack, `\`${term.prefix}:\` scores the whole image (${pack.id}), so it cannot take a relation, \`@anchor\`, attribute or count.`);
-        return;
-      }
-      if (nonEnglish && pack.runner !== "onnx-siglip") {
-        notes.push(`${pack.id} understands English only. Install clip/siglip2 and set preferred_open_vocab = "clip/siglip2" in config.toml for other languages.`);
-      }
-      term.status = "local";
-      usePack(pack, term.name, expr, "Ready via");
     }
 
-    function analyzeAttribute(attr, term) {
-      const key = `${attr}:${term.name}`;
-      const best = minBy(packsWithTerm(withRole("enricher"), attr), (m) => costKey(m.pack));
-      if (best) {
-        usePack(best.pack, `${best.canon} (on ${term.name})`, key, "Crop enricher:");
-        return true;
-      }
-      needsVlm(key, false, `No local enricher pack for attribute \`${attr}\` on \`${term.name}\`.`,
-        `Locate \`${term.name}\` with picgrep first, then verify \`${attr}\` via vLLM.`, "Needs vLLM semantic check");
-      return false;
-    }
-
-    function analyzeTerm(term, expr, inSpatial) {
-      let inNamespace = null;
-      const attrs = [...term.attrs];
-      if (term.prefix) {
-        const found = term.prefix.toLowerCase() === "semantic" ? withRole("open_vocab") : packsInNamespace(term.prefix);
-        if (term.quoted && !found.some((p) => p.role === "open_vocab")) {
-          needsFix(term, expr, null, `\`${term.prefix}:\` does not take a quoted phrase; write \`clip:"..."\` for a description or \`text:"..."\` for printed words.`);
-          return;
-        }
-        if (found.length) inNamespace = found;
-        else attrs.push(term.prefix);
-      }
-      term.namespace = inNamespace ? term.prefix : null;
-      const attrsKnown = attrs.map((a) => analyzeAttribute(a, term)).every(Boolean);
-
-      let matches = packsWithTerm((inNamespace || DATA.packs).filter((p) => p.role !== "open_vocab"), term.name);
-      if (!matches.length && inNamespace) {
-        const prompts = inNamespace.filter((p) => p.role === "open_vocab");
-        if (prompts.length) { analyzePrompt(term, expr, prompts, inSpatial); return; }
-      }
-
-      // Boxes are needed here, so a detector wins over a tag of the same name (`orange` the fruit, not the color).
-      const needsObject = inSpatial || term.anchors.length > 0 || attrs.length > 0 || Boolean(term.q && term.q.min >= 2);
-      if (needsObject && matches.length) {
-        const detectors = matches.filter((m) => m.pack.role === "detector");
-        if (!detectors.length) {
-          const { pack } = matches[0];
-          const why = inSpatial ? "a relation such as `on` needs bounding boxes" : term.anchors.length ? "an `@anchor` needs bounding boxes"
-            : attrs.length ? "an attribute needs an object" : "a count needs objects";
-          const hint = inSpatial && pack.role === "enricher" ? ` For an object of that kind write \`${term.name}:<object>\`.` : "";
-          needsFix(term, expr, pack, `\`${term.name}\` is a whole-image tag (${pack.id}), but ${why}.${hint}`);
-          return;
-        }
-        term.tagNamesake = detectors.length < matches.length;
-        matches = detectors;
-      }
-
-      const installed = matches.filter((m) => isInstalled(m.pack));
-      if (installed.length) matches = installed;
-      if (installed.length || !inNamespace) {
-        // Size variants of one model (yolo/coco, yolo/coco-nano) share a namespace: keep the default one.
-        const byNs = new Map();
-        for (const m of matches) {
-          const key = `${m.pack.namespace}|${m.pack.role}`;
-          const rank = (x) => [x.pack.id !== YOLO_DEFAULT, x.pack.id.length, COST_ORDER[x.pack.cost], x.pack.id];
-          if (!byNs.has(key) || compareKeys(rank(m), rank(byNs.get(key))) < 0) byNs.set(key, m);
-        }
-        matches = [...byNs.values()];
-      } else {
-        matches = matches.length ? [minBy(matches, (m) => [m.pack.id])] : [];
-      }
-
-      if (matches.length > 1 && installed.length) {
-        // A plain object detector beats pose and segmentation packs that also know `person`.
-        const boxers = matches.filter((m) => BOX_RUNNERS.has(m.pack.runner));
-        const detectors = matches.filter((m) => m.pack.role === "detector");
-        if (detectors.length === matches.length && boxers.length === 1) matches = boxers;
-        else if (term.q && detectors.length === 1) matches = detectors;
-      } else if (matches.length > 1) {
-        matches = [minBy(matches, ({ pack: p }) => [p.id !== YOLO_DEFAULT, COST_ORDER[p.cost], p.est_ms, p.id.length, p.id])];
-      }
-
-      if (matches.length > 1) {
-        const options = matches.map((m) => `\`${m.pack.namespace}:${term.name}\` (${m.pack.id})`).join(" or ");
-        const color = matches.some((m) => m.pack.role === "enricher") ? ` For an object of that color write \`${term.name}:<object>\`.` : "";
-        needsFix(term, expr, null, `\`${term.name}\` collides across installed packs: write ${options}.${color}`);
-        return;
-      }
-
-      if (matches.length) {
-        const { pack, canon } = matches[0];
-        if (canon.toLowerCase() !== term.name.toLowerCase()) notes.push(`Alias \`${term.name}\` -> \`${canon}\` (${pack.id})`);
-        term.status = attrsKnown ? "local" : "attr-unknown";
-        // The namespace to write when this name alone could also mean a whole-image tag.
-        term.tagNamesake = term.tagNamesake ? pack.namespace : null;
-        usePack(pack, canon, expr, "Ready via");
-        return;
-      }
-
-      term.status = "unknown";
-      const needsBoxes = Boolean(inSpatial || term.anchors.length || (term.q && !(term.q.min === 1 && term.q.max === null)));
-      if (needsBoxes) {
+    function unknownTerm(term, relation, unknownAttrs) {
+      needsVlmForAttrs(unknownAttrs, term.name);
+      if (relation || term.anchors.length || (term.q && !(term.q.min === 1 && term.q.max === null))) {
         needsVlm(formatLeaf(term), true, `\`${term.name}\` is in no detector pack and needs bounding boxes (relation, anchor or count).`,
           "Use a grounding VLM via vLLM (Qwen2.5-VL / Molmo), or a custom ONNX detector.", "Needs Grounding VLM / Custom ONNX");
       } else {
         needsVlm(formatLeaf(term), false, `\`${term.name}\` is outside the local ONNX packs.`,
           "Use `clip/open` for coarse scenes, or hand off picgrep candidates to vLLM (Qwen2.5-VL / Gemma-3).", "Needs vLLM / Open-Vocab");
       }
+      return unusable(term);
     }
 
-    function visit(node, negated, inSpatial) {
-      if (node.items) { node.items.forEach((it) => visit(it, negated, false)); return; }
-      if (node.t === "not") { visit(node.inner, !negated, false); return; }
-      if (node.t === "group") { visit(node.inner, negated, false); return; }
-      if (node.t === "spatial") { visit(node.lhs, false, true); visit(node.rhs, false, true); return; }
-      const expr = (negated ? "-" : "") + formatLeaf(node);
-      if (node.t === "ocr") analyzeOcr(node, expr);
-      else analyzeTerm(node, expr, inSpatial);
+    // Records the packs that answer `term`. `reduced` is the term without the attributes `unknownAttrs`.
+    function accept(term, expr, found, reduced, unknownAttrs) {
+      for (const attr of found.attrs) usePack(attr.pack, `${attr.canonical} (attr on ${term.name})`, `${attr.raw}:${term.name}`, "Crop enricher:");
+      needsVlmForAttrs(unknownAttrs, term.name);
+      const { pack, canonical } = found;
+      if (!term.quoted && lowerCase(canonical) !== lowerCase(term.name)) addNote(`Alias \`${term.name}\` -> \`${canonical}\` (${pack.id})`);
+      if (pack.runner === "onnx-clip" && /[^\x00-\x7f]/.test(term.name)) {
+        addNote(`${pack.id} understands English only. Install clip/siglip2 and set preferred_open_vocab = "clip/siglip2" in config.toml for other languages.`);
+      }
+      usePack(pack, canonical, expr, "Ready via");
+      const loose = loosen(reduced);
+      // `orange near forklift` means the fruit, but `orange` alone could also be the color: name the pack that was meant.
+      const isTag = (p) => !isDetector(p) && !isOpenVocab(p);
+      if (loose && !loose.prefix && !loose.attrs.length && !loose.anchors.length && !loose.q && isDetector(pack) &&
+        knownSpelling(catalog, loose.name, isTag) !== null) loose.prefix = pack.namespace;
+      return { node: term, local: !unknownAttrs.length, parts: [], loose: [loose] };
     }
-    visit(ast, false, false);
+
+    // Checks `term` again with the packs to install.
+    function tryWith(term, expr, relation, missing, reduced = term, unknownAttrs = []) {
+      // An object with an attribute needs boxes, also after the attribute is dropped.
+      const result = resolveTerm(reduced, relation || (unknownAttrs.length ? "near" : null), [...installed, ...missing]);
+      if (result.problem) {
+        const { code, pack } = result.problem;
+        needsFix(expr, unknownAttrs.length && code === "E101"
+          ? { message: `\`${term.name}\` is a whole-image tag (${pack.id}), but the attribute \`${unknownAttrs[0]}\` needs an object.`, pack }
+          : result.problem);
+        return unusable(term);
+      }
+      return result.fallback ? unknownTerm(term, relation, []) : accept(term, expr, result, reduced, unknownAttrs);
+    }
+
+    function checkTerm(term, expr, relation) {
+      // 1. What the installed packs say. A guess by an open-vocabulary model is not an answer here.
+      const now = resolveTerm(term, relation, installed);
+      if (!now.problem && !now.fallback) return accept(term, expr, now, term, []);
+      if (now.problem && now.problem.code === "E104") { needsFix(expr, now.problem); return unusable(term); }
+
+      // 2. Which packs are missing.
+      const prefix = readPrefix(term, catalog);
+      if (term.quoted || prefix.prompt) {
+        const pool = openVocabPacks(catalog, lowerCase(term.prefix));
+        if (!pool.length) { needsFix(expr, now.problem); return unusable(term); }
+        const nonEnglish = /[^\x00-\x7f]/.test(term.name);
+        const pack = minBy(pool.filter((p) => !p.is_ecosystem), (p) => [nonEnglish && p.runner !== "onnx-siglip", COST_ORDER[p.cost], tenthsOfMs(p), p.id]);
+        if (pack) return tryWith(term, expr, relation, [pack]);
+        needsVlm(formatLeaf(term), false, `\`${pool[0].id}\` is a Tier-2 template.`,
+          `\`${pool[0].id}\` only works with your own adapter that speaks picgrep JSON-RPC.`, "Needs your own Tier-2 adapter");
+        return unusable(term);
+      }
+      const attrs = prefix.attr ? [...term.attrs, prefix.attr] : term.attrs;
+      const missing = [];
+      const unknownAttrs = [];
+      for (const attr of attrs) {
+        if (knownSpelling(installed, attr, isAttributePack) !== null) continue;
+        const pack = bestPack(catalog, attr, together, isEnricher) || bestPack(catalog, attr, together, isAttributePack);
+        if (pack) missing.push(pack);
+        else unknownAttrs.push(attr);
+      }
+
+      const inNs = inNamespace(prefix.ns ?? null);
+      const isCandidate = (p) => !isOpenVocab(p) && inNs(p);
+      const isCandidateDetector = (p) => isDetector(p) && inNs(p);
+      const needsObject = relation || term.anchors.length || attrs.length || (term.q && term.q.min >= 2);
+      const detector = needsObject ? bestPack(catalog, term.name, together, isCandidateDetector) : null;
+      const pack = detector || bestPack(catalog, term.name, together, isCandidate);
+      if (!pack) return unknownTerm(term, relation, unknownAttrs);
+      if (knownSpelling(installed, term.name, detector ? isCandidateDetector : isCandidate) === null) missing.push(pack);
+      const reduced = {
+        ...term,
+        attrs: term.attrs.filter((a) => !unknownAttrs.includes(a)),
+        prefix: unknownAttrs.includes(prefix.attr) ? null : term.prefix
+      };
+      return tryWith(term, expr, relation, missing, unknownAttrs.length ? reduced : term, unknownAttrs);
+    }
+
+    function check(node, negated, relation) {
+      const isLocal = (parts) => parts.every((p) => p.local);
+      if (node.t === "term" || node.t === "ocr") {
+        const expr = (negated ? "-" : "") + formatLeaf(node);
+        return node.t === "ocr" ? checkOcr(node, expr) : checkTerm(node, expr, relation);
+      }
+      if (node.t === "spatial") {
+        const sides = [node.lhs, node.rhs].map((side) => check(side, false, node.rel));
+        return { node, local: isLocal(sides), parts: [], loose: sides.flatMap((side) => side.loose) };
+      }
+      const parts = node.items ? node.items.map((it) => check(it, negated, null)) : [check(node.inner, negated !== (node.t === "not"), null)];
+      if (node.t === "and") {
+        for (let i = 1; i < parts.length; i++) {
+          const [left, right] = [node.items[i - 1], node.items[i]];
+          // `dancing cat{1}` may allow more cats than `cat{1}`.
+          if (node.seps[i - 1] === "space" && mayDescribe(left, right, catalog) && hasUpperBound(right)) parts[i].local = false;
+        }
+      }
+      return { node, local: isLocal(parts), parts, loose: [] };
+    }
+
+    const checked = check(ast, false, null);
+    return { checked, packTerms, vlmReqs, clauses, warnings, notes, used: catalog.filter((p) => isInstalled(p) || packTerms.has(p.id)) };
+  }
+
+  // Every object, tag and attribute that the query names.
+  function wordsOf(node) {
+    if (node.items) return node.items.flatMap(wordsOf);
+    if (node.inner) return wordsOf(node.inner);
+    if (node.t === "spatial") return [...wordsOf(node.lhs), ...wordsOf(node.rhs)];
+    return node.t === "term" ? [...node.attrs, node.name] : [];
+  }
+
+  function adviseQueryClient(query, installedSet) {
+    const trimmed = query.trim();
+    if (!trimmed) return null;
+
+    let parsed;
+    try {
+      parsed = parseQuery(trimmed);
+    } catch (e) {
+      if (!(e instanceof QueryError)) throw e;
+      return { query: trimmed, readiness: "error", error: { code: e.code, message: e.message, incomplete: e.incomplete } };
+    }
+
+    const isInstalled = (p) => installedSet.has(p.id);
+    // The order of the CLI: the first of several open-vocabulary packs answers a prompt.
+    const listKey = (p) => [COST_ORDER[p.cost], p.id];
+    const installed = DATA.packs.filter(isInstalled).sort((a, b) => compareKeys(listKey(a), listKey(b)));
+    const catalog = [...installed, ...DATA.packs.filter((p) => !isInstalled(p)).sort((a, b) => compareKeys([a.id], [b.id]))];
+
+    // Packs that are not installed can turn a word into an adjective (`smiling person`). A query that already runs
+    // must keep the meaning it has.
+    const ast = compileQuery(parsed, installed).runs
+      ? normalizeQuery(parsed, installed)
+      : normalizeQuery(joinAdjectives(parsed, catalog, (n) => isUnknownObject(n, catalog)), catalog);
+    let result = analyzeQuery(ast, installed, catalog, []);
+    const isCovered = () => !result.vlmReqs.size && !result.warnings.length;
+    if (isCovered() && compileQuery(parsed, result.used).problems.some((p) => p.code === "E104")) {
+      // Two packs to install know the same word. One pack that knows more of the query may be enough.
+      result = analyzeQuery(ast, installed, catalog, wordsOf(ast));
+    }
+    const { clauses, warnings, notes } = result;
+    let prefilter = null;
+    if (result.vlmReqs.size) {
+      const over = prefilterOver(result.checked);
+      prefilter = over && formatQuery(over, catalog);
+      if (prefilter && !compileQuery(parseQuery(prefilter), result.used).runs) prefilter = null;
+    } else if (isCovered()) {
+      // The terms are fine one by one; this also checks them together.
+      const [problem] = compileQuery(parsed, result.used).problems;
+      if (problem) warnings.push(problem.message);
+    }
 
     const usedInstalled = [];
     const missingPacks = [];
-    for (const [id, labels] of packTerms) {
-      const entry = { ...DATA.packs.find((p) => p.id === id), matchedTerms: [...labels] };
+    for (const [id, labels] of result.packTerms) {
+      const entry = { ...DATA.packs.find((p) => p.id === id), matchedTerms: [...labels].sort() };
       (installedSet.has(id) ? usedInstalled : missingPacks).push(entry);
     }
-    const byCost = (a, b) => compareKeys([COST_ORDER[a.cost], a.est_ms, a.id], [COST_ORDER[b.cost], b.est_ms, b.id]);
     usedInstalled.sort(byCost);
     missingPacks.sort(byCost);
 
@@ -975,7 +1153,7 @@
     const allPacks = [...usedInstalled, ...missingPacks];
     const slowestDetector = allPacks.filter((p) => p.role === "detector").sort(byCost).pop();
     const stageKey = (p) => {
-      const cropsOnly = p.role === "enricher" && p.matchedTerms.every((t) => t.includes("(on "));
+      const cropsOnly = p.role === "enricher" && p.matchedTerms.every((t) => t.includes("(attr on "));
       if (cropsOnly && slowestDetector) return [COST_ORDER[slowestDetector.cost], slowestDetector.est_ms + p.est_ms, 1, p.id];
       return [COST_ORDER[p.cost], p.est_ms, 0, p.id];
     };
@@ -988,7 +1166,7 @@
       est_ms: p.est_ms,
       handles: p.matchedTerms
     }));
-    const vlmList = [...vlmReqs.values()];
+    const vlmList = [...result.vlmReqs.values()].sort((a, b) => compareKeys([a.term], [b.term]));
     if (vlmList.length) {
       stages.push({
         index: stages.length + 1,
@@ -1003,8 +1181,7 @@
 
     const covered = clauses.filter((c) => c.coverage === "installed" || c.coverage === "registry").length;
     const coveragePct = clauses.length ? Math.floor((covered * 100) / clauses.length) : 100;
-    const readiness = hasFix ? "fix" : vlmList.length ? "vlm" : missingPacks.length ? "install" : "ready";
-    const over = vlmList.length ? prefilterOver(ast) : null;
+    const readiness = warnings.length ? "fix" : vlmList.length ? "vlm" : missingPacks.length ? "install" : "ready";
 
     return {
       query: trimmed,
@@ -1014,7 +1191,7 @@
       missingPacks,
       installCmds,
       vlmList,
-      prefilter: over && formatQuery(over),
+      prefilter,
       stages,
       clauses,
       warnings,

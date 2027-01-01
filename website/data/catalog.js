@@ -1826,7 +1826,7 @@ window.PICGREP_CATALOG = {
       "runner": "onnx-score",
       "download_mb": 26,
       "is_ecosystem": false,
-      "summary": "Depth Anything V2 Small (27 MB quantized ONNX) — monocular depth estimation emitting close_subject, shallow_depth (bokeh/portrait), and deep_scene (landscape) tags.",
+      "summary": "Depth Anything V2 Small (27 MB quantized ONNX) — monocular depth estimation emitting close_subject, shallow_depth (bokeh/portrait), and deep_scene (no near subject in the centre) tags.",
       "tags": [
         "close_subject",
         "shallow_depth",
@@ -1868,7 +1868,7 @@ window.PICGREP_CATALOG = {
         "shallow_depth -blur",
         "deep_scene"
       ],
-      "manifest_yaml": "id: depth/anything-v2\nversion: 1.0.0\nlicense: Apache-2.0\ncommercial_use: true\ndescription: Depth Anything V2 Small (27 MB quantized ONNX) — monocular depth estimation emitting close_subject, shallow_depth (bokeh/portrait), and deep_scene (landscape) tags.\nrole: classifier\ncost: medium\nrunner: onnx-score\ndefault_conf: 0.45\ncache_conf_floor: 0.15\nest_ms: 45.0\ninput_size: [518, 518]\npreprocess:\n  color_order: rgb\n  scale: imagenet\ntags:\n  - close_subject\n  - shallow_depth\n  - deep_scene\naliases:\n  bokeh: shallow_depth\n  macro: close_subject\nweights:\n  - name: depth_anything_v2_small_q8.onnx\n    url: https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx\n    sha256: fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d\n    size_bytes: 27258801\n"
+      "manifest_yaml": "id: depth/anything-v2\nversion: 1.0.0\nlicense: Apache-2.0\ncommercial_use: true\ndescription: Depth Anything V2 Small (27 MB quantized ONNX) — monocular depth estimation emitting close_subject, shallow_depth (bokeh/portrait), and deep_scene (no near subject in the centre) tags.\nrole: classifier\ncost: medium\nrunner: onnx-score\ndefault_conf: 0.45\ncache_conf_floor: 0.15\nest_ms: 45.0\ninput_size: [518, 518]\npreprocess:\n  color_order: rgb\n  scale: imagenet\ntags:\n  - close_subject\n  - shallow_depth\n  - deep_scene\naliases:\n  bokeh: shallow_depth\n  macro: close_subject\nweights:\n  - name: depth_anything_v2_small_q8.onnx\n    url: https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx\n    sha256: fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d\n    size_bytes: 27258801\n"
     },
     {
       "id": "detr/rfdetr",

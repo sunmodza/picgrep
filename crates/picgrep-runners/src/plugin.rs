@@ -117,16 +117,10 @@ impl PluginRunner {
 
     fn ensure_trusted(&self) -> Result<(), RunnerError> {
         if !self.trusted {
-            let detail = match self.spec.transport {
-                PluginTransport::Stdio => format!("command: {:?}", self.spec.command),
-                PluginTransport::UnixSocket | PluginTransport::Http => {
-                    format!("endpoint: {:?}", self.spec.endpoint)
-                }
-            };
             return Err(RunnerError::UntrustedPlugin {
                 package_id: self.manifest.id.clone(),
                 version: self.manifest.version.clone(),
-                detail,
+                detail: self.spec.target(),
             });
         }
         Ok(())
