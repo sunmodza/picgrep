@@ -157,7 +157,7 @@ fn check_value(name: &str, rules: &Value, value: &Value) -> Result<Value, String
 
 fn check_range(name: &str, rules: &Value, number: f64) -> Result<(), String> {
     let (min, max) = (rules["minimum"].as_f64(), rules["maximum"].as_f64());
-    if min.map_or(true, |min| number >= min) && max.map_or(true, |max| number <= max) {
+    if min.unwrap_or(f64::MIN) <= number && number <= max.unwrap_or(f64::MAX) {
         return Ok(());
     }
     Err(match (min, max) {

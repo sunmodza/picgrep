@@ -209,8 +209,9 @@ impl<W: Write> Session<'_, '_, W> {
     /// Answers a message, or hands it to the worker.
     fn receive(&self, message: &Value, reply_to: ReplyTo, jobs: &Sender<Job>) {
         let id = message.get("id").filter(|id| !id.is_null());
-        let is_valid_id = id.map_or(true, |id| id.is_string() || id.is_number());
-        let known_id = id.filter(|_| is_valid_id).unwrap_or(&Value::Null);
+        let known_id = id.filter(|id| id.is_string() || id.is_number());
+        let is_valid_id = id == known_id;
+        let known_id = known_id.unwrap_or(&Value::Null);
         let method = match message.get("method") {
             Some(Value::String(method)) if is_valid_id => method.as_str(),
             // An answer to a request that this server never sends.
