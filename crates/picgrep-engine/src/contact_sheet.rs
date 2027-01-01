@@ -143,8 +143,9 @@ pub fn generate_contact_sheet(
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| rec.path.display().to_string());
             let max_chars = ((cell_w.saturating_sub(8)) / 6) as usize;
-            let truncated = if fname.len() > max_chars && max_chars > 3 {
-                format!("{}...", &fname[..max_chars - 3])
+            let truncated = if fname.chars().count() > max_chars && max_chars > 3 {
+                let kept: String = fname.chars().take(max_chars - 3).collect();
+                format!("{kept}...")
             } else {
                 fname
             };
@@ -424,5 +425,26 @@ mod tests {
         let result = generate_contact_sheet(&[], &output, &ContactSheetOptions::default());
         assert!(matches!(result, Err(EngineError::ContactSheet(_))));
         assert!(!output.exists());
+    }
+
+    #[test]
+    fn long_names_with_multi_byte_letters_do_not_panic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let output = tmp.path().join("sheet.png");
+        for letter in ["é", "本", "📷"] {
+            // Shift by one byte at a time, so the cut lands at every position inside a letter.
+            for shift in 0..letter.len() {
+                let name = format!("{}{}.jpg", "x".repeat(shift), letter.repeat(80));
+                let record = MatchRecord {
+                    path: name.into(),
+                    blake3: String::new(),
+                    similarity_score: None,
+                    matched_boxes: Vec::new(),
+                    outputs: Default::default(),
+                };
+                generate_contact_sheet(&[record], &output, &ContactSheetOptions::default())
+                    .unwrap();
+            }
+        }
     }
 }
