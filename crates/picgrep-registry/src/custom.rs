@@ -81,6 +81,7 @@ pub struct CustomPackSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomPackReport {
     pub package_id: String,
+    /// Where the model came from, without credentials. The manifest keeps them.
     pub resolved_url: String,
     pub sha256: String,
     pub size_bytes: u64,
@@ -182,10 +183,12 @@ pub fn resolve_model_source_url(raw: &str) -> Result<ResolvedSource, RegistryErr
             }
         }
 
-        let filename = url
+        // Without a path, the last part is the host, perhaps with a token before it.
+        let shown = sync::redact_url(&url);
+        let filename = shown
             .split('?')
             .next()
-            .unwrap_or(&url)
+            .unwrap_or(&shown)
             .rsplit('/')
             .next()
             .filter(|s| !s.is_empty())
@@ -496,7 +499,7 @@ impl PackageManager {
                 .display()
                 .to_string(),
             package_id: manifest.id,
-            resolved_url: weight.url.clone(),
+            resolved_url: sync::redact_url(&weight.url),
             sha256: weight.sha256.clone(),
             size_bytes: fetched.size_bytes,
             runner: manifest.runner,

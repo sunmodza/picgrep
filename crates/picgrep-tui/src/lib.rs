@@ -694,10 +694,28 @@ mod tests {
     }
 
     #[test]
+    fn words_of_built_in_packs_are_suggested_when_only_other_packs_are_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pm = PackageManager::new(PicgrepPaths::from_root(dir.path())).unwrap();
+        let manifest_only = InstallOptions {
+            manifest_only: true,
+            ..Default::default()
+        };
+        pm.install("yolo/coco", &manifest_only).unwrap();
+        for word in ["red", "blur", "orange"] {
+            let mut app = app_from(dir.path(), dir.path(), word, Default::default());
+            app.accept_suggestion();
+            let is_valid = matches!(app.diagnostic, DiagnosticState::Valid { .. });
+            assert!(is_valid, "{}: {:?}", app.query, app.diagnostic);
+        }
+        assert_eq!(pm.list_installed().unwrap().len(), 1);
+    }
+
+    #[test]
     fn commercial_only_removes_packs_from_search_and_suggestions() {
         let dir = tempfile::tempdir().unwrap();
         let pm = PackageManager::new(PicgrepPaths::from_root(dir.path())).unwrap();
-        pm.ensure_builtins_installed().unwrap();
+        pm.set_up_new_home().unwrap();
         let mut agpl = pack("agpl/plates", "builtin/quality", &["plate"]);
         agpl.license = "AGPL-3.0".into();
         agpl.commercial_use = Some(false);

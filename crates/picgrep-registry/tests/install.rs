@@ -336,9 +336,10 @@ fn one_broken_manifest_does_not_hide_the_other_packs() {
     }
     assert!(home.pm.broken_packages().unwrap().is_empty());
 
-    // A damaged built-in pack is repaired.
+    // A home where nothing else works is set up again.
+    home.pm.remove("core/quality").unwrap();
     home.write("a/home/packages/core/color/manifest.yaml", "");
-    home.pm.ensure_builtins_installed().unwrap();
+    home.pm.set_up_new_home().unwrap();
     assert_eq!(home.installed(), ["core/color", "core/quality"]);
 }
 
@@ -536,6 +537,19 @@ fn another_registry_cannot_take_over_an_official_pack() {
 
     // Other official packs and bundles are not affected.
     assert!(home.pm.install("@bundle/lite", &opts).is_ok());
+}
+
+#[test]
+fn a_bundle_can_be_named_without_the_word_bundle() {
+    let home = Home::new();
+    let ids = |spec| -> Vec<String> {
+        let reports = home.pm.install(spec, &manifest_only()).unwrap();
+        reports.into_iter().map(|r| r.package_id).collect()
+    };
+    assert_eq!(ids("@starter").len(), 4);
+    assert_eq!(ids("@starter"), ids("@bundle/starter"));
+    let error = home.pm.install("@none", &manifest_only()).unwrap_err();
+    assert!(error.to_string().contains("bundle/none"), "{error}");
 }
 
 /// The current folder belongs to the whole process, so the install runs in a process of its own.

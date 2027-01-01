@@ -39,6 +39,37 @@ fn a_changed_command_needs_new_trust() {
     let runner = build_runner(&m, &home.paths, &home.config).unwrap();
     let err = runner.infer_batch(&[&image()], 0.4, &[]).unwrap_err();
     assert!(matches!(err, RunnerError::UntrustedPlugin { .. }), "{err}");
+    let text = err.to_string();
+    assert!(text.contains("something else"), "{text}");
+    assert!(text.contains("`picgrep trust test/pack`"), "{text}");
+}
+
+#[test]
+fn a_plugin_that_cannot_be_reached_is_named_with_its_program_or_address() {
+    let spec = |transport, command: &[&str], endpoint: &str| PluginSpec {
+        transport,
+        command: command.iter().map(|s| s.to_string()).collect(),
+        endpoint: Some(endpoint.to_string()),
+        env_type: None,
+    };
+    // Nothing listens on a port that was just given back.
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+    let address = format!("http://{}/infer", port.unwrap());
+    let mut cases = vec![
+        (
+            spec(PluginTransport::Stdio, &["no-such-program", "x"], ""),
+            "no-such-program",
+        ),
+        (spec(PluginTransport::Http, &[], &address), &address),
+    ];
+    if cfg!(unix) {
+        let socket = "/no/such/plugin.sock";
+        cases.push((spec(PluginTransport::UnixSocket, &[], socket), socket));
+    }
+    for (spec, target) in cases {
+        let err = run(spec, &image()).unwrap_err().to_string();
+        assert!(err.contains("`test/pack`") && err.contains(target), "{err}");
+    }
 }
 
 // ---- stdio ----
@@ -157,7 +188,7 @@ fn stdio_plugin_is_stopped_after_a_protocol_error() {
     ];
     for (pid_file, spec, want) in cases {
         let err = run(spec, &image()).unwrap_err().to_string();
-        assert!(err.contains(want), "{err}");
+        assert!(err.contains(want) && err.contains("test/pack"), "{err}");
         let pid = std::fs::read_to_string(pid_file).unwrap();
         assert!(!process_exists(&pid), "{want}: process {pid} still runs");
     }

@@ -33,11 +33,6 @@ pub struct ExecutionPlan {
 }
 
 impl ExecutionPlan {
-    /// Builds a cost-ordered execution plan using manifest default `est_ms` estimates.
-    pub fn from_resolved(resolved: &ResolvedQuery) -> Self {
-        Self::from_resolved_with_timings(resolved, &BTreeMap::new())
-    }
-
     /// Builds a cost-ordered execution plan using adaptive hardware timings `(package_id, cache_version) -> ema_ms`
     /// to break ties within the same `CostTier` (e.g. running `yolo/coco` 12ms before `ocr/rapid` 35ms).
     pub fn from_resolved_with_timings(

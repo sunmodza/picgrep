@@ -5,8 +5,9 @@ use picgrep_cache::CacheStore;
 use picgrep_core::{Manifest, PicgrepConfig, PicgrepPaths};
 use picgrep_dsl::{compile_query_with, PackPreferences};
 use picgrep_engine::{
-    pack_preferences, SearchEngine, SearchInput, SearchOptions, WarningKind, Warnings,
+    pack_preferences, EngineError, SearchEngine, SearchInput, SearchOptions, WarningKind, Warnings,
 };
+use picgrep_registry::starter::built_in_packs;
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -51,6 +52,7 @@ pub enum DiagnosticState {
 pub struct TuiApp {
     pub query: String,
     pub cursor: usize,
+    /// The packs whose words are suggested.
     pub manifests: Vec<Manifest>,
     pub suggestions: Vec<Suggestion>,
     pub selected_suggestion: usize,
@@ -114,9 +116,8 @@ impl TuiApp {
 
     pub fn from_paths(paths: PicgrepPaths, options: InteractiveOptions) -> Result<Self, String> {
         let pm = picgrep_registry::PackageManager::new(paths.clone()).map_err(|e| e.to_string())?;
-        if pm.list_installed().map(|m| m.is_empty()).unwrap_or(false) {
-            let _ = pm.ensure_builtins_installed();
-        }
+        // In a home that cannot be written, searches still work.
+        let _ = pm.set_up_new_home();
         let mut manifests = pm.list_installed().map_err(|e| e.to_string())?;
         if options.commercial_only {
             manifests.retain(Manifest::is_commercial_friendly);
@@ -131,6 +132,10 @@ impl TuiApp {
         let cache = Arc::new(cache.map_err(|e| e.to_string())?);
         let engine = SearchEngine::from_installed(manifests.clone(), &paths, &config, cache)
             .map_err(|e| e.to_string())?;
+        // Searches use the built-in packs too, so their words are suggested.
+        let mut built_in = built_in_packs();
+        built_in.retain(|pack| !manifests.iter().any(|m| m.id == pack.id));
+        manifests.extend(built_in);
         Ok(Self::new(manifests, options, preferences, Some(engine)))
     }
 
@@ -229,16 +234,13 @@ impl TuiApp {
             self.clear_results();
             return;
         }
-        match compile_query_with(&self.query, &self.manifests, &self.preferences) {
+        let compiled = match &self.engine {
+            Some(engine) => engine.compile(&self.query),
+            None => compile_query_with(&self.query, &self.manifests, &self.preferences)
+                .map_err(EngineError::from),
+        };
+        match compiled {
             Ok(mut rq) => {
-                let usable = self
-                    .engine
-                    .as_ref()
-                    .map(|engine| engine.check_packages(&rq));
-                if let Some(Err(err)) = usable {
-                    self.diagnostic = DiagnosticState::Invalid(err.to_string());
-                    return;
-                }
                 // The box has few lines, so the notes that matter on every run come first.
                 rq.notes.sort_by_key(|n| !n.kind.always_shown());
                 let stages = rq

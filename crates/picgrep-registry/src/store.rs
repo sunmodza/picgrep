@@ -1,16 +1,17 @@
 //! Downloads and file writes that stay correct when they fail or when several processes run at once.
 
 use std::collections::hash_map::RandomState;
+use std::error::Error;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use picgrep_core::{offline_mode, WeightSource};
+use picgrep_core::{offline_mode, one_line, WeightSource};
 use sha2::{Digest, Sha256};
 
-use crate::RegistryError;
+use crate::{redact_url, RegistryError};
 
 /// Age after which a temporary file must come from a process that was killed.
 const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
@@ -199,17 +200,14 @@ pub(crate) fn fetch(
     size_bytes: Option<u64>,
     dest: &Path,
 ) -> Result<Fetched, RegistryError> {
-    let failed = |e: io::Error| RegistryError::DownloadFailed {
-        url: url.to_string(),
-        reason: e.to_string(),
-    };
+    let failed = |e: io::Error| download_failed(url, e.to_string());
     // The source comes first, so that a missing one leaves no temporary file.
     let mut source: Box<dyn Read> = if is_http_url(url) {
         let size_hint = size_bytes
             .map(|b| format!(" ({:.1} MB)", b as f64 / (1024.0 * 1024.0)))
             .unwrap_or_default();
         if !offline_mode() {
-            eprintln!("  Downloading {name}{size_hint} ...");
+            eprintln!("  Downloading {}{size_hint} ...", one_line(name));
         }
         let response = http_get(url, Duration::from_secs(300))?;
         Box::new(response.into_reader())
@@ -282,10 +280,32 @@ fn hf_token_from_env() -> Option<String> {
 }
 
 pub(crate) fn http_get(url: &str, read_timeout: Duration) -> Result<ureq::Response, RegistryError> {
-    http_get_if_exists(url, read_timeout)?.ok_or_else(|| RegistryError::DownloadFailed {
-        url: url.to_string(),
-        reason: "the server answered 404 Not Found".into(),
-    })
+    http_get_if_exists(url, read_timeout)?
+        .ok_or_else(|| download_failed(url, "the server answered 404 Not Found"))
+}
+
+/// The address can hold a password or token, which must not end up in a terminal or a log.
+fn download_failed(url: &str, reason: impl Into<String>) -> RegistryError {
+    RegistryError::DownloadFailed {
+        url: redact_url(url),
+        reason: reason.into(),
+    }
+}
+
+/// What went wrong, without the address that the text of a [`ureq::Error`] begins with.
+fn describe(err: &ureq::Error) -> String {
+    match err {
+        ureq::Error::Status(status, response) => {
+            format!("the server answered {status} {}", response.status_text())
+        }
+        ureq::Error::Transport(err) => {
+            let source = err.source().map(ToString::to_string);
+            let details = err.message().map(str::to_string).into_iter().chain(source);
+            details.fold(err.kind().to_string(), |text, more| {
+                format!("{text}: {more}")
+            })
+        }
+    }
 }
 
 /// Returns `None` if the server answers 404. Every HTTP request of this crate starts here.
@@ -293,10 +313,7 @@ pub(crate) fn http_get_if_exists(
     url: &str,
     read_timeout: Duration,
 ) -> Result<Option<ureq::Response>, RegistryError> {
-    let failed = |reason: String| RegistryError::DownloadFailed {
-        url: url.to_string(),
-        reason,
-    };
+    let failed = |reason: String| download_failed(url, reason);
     if offline_mode() {
         return Err(failed(OFFLINE_REASON.into()));
     }
@@ -315,7 +332,7 @@ pub(crate) fn http_get_if_exists(
                  gated and HF_TOKEN must hold a token with access to it"
             )))
         }
-        Err(e) => Err(failed(e.to_string())),
+        Err(e) => Err(failed(describe(&e))),
     }
 }
 
@@ -430,6 +447,40 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"good");
         assert_eq!(file_count(tmp.path()), 1);
+    }
+
+    #[test]
+    fn errors_do_not_show_credentials() {
+        let (port, _requests) = serve(|path| {
+            let answer = match path {
+                "/moved" => "HTTP/1.1 302 Found\r\nLocation: /refused\r\nContent-Length: 0",
+                "/refused" => "HTTP/1.1 403 Forbidden\r\nContent-Length: 0",
+                "/cut" => "HTTP/1.1 200 OK\r\nContent-Length: 9",
+                _ => "no HTTP",
+            };
+            format!("{answer}\r\nConnection: close\r\n\r\n").into_bytes()
+        });
+        // Nothing listens on a port that was just given back.
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+        let closed = closed.unwrap().port();
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("m.onnx");
+        for (port, path) in [
+            (port, "moved"),
+            (port, "refused"),
+            (port, "cut"),
+            (port, "odd"),
+            (closed, "x"),
+        ] {
+            // The HTTP library writes the `@` in the password as `%40`.
+            let url = format!("http://me:s3cr@et@127.0.0.1:{port}/{path}");
+            let error = fetch(&url, "m.onnx", None, &dest).err().unwrap();
+            let text = error.to_string();
+            assert!(!text.contains("s3cr") && !text.contains("me:"), "{text}");
+            let shown = format!("`http://127.0.0.1:{port}/{path}`");
+            assert!(text.contains(&shown), "{text}");
+            assert!(path != "moved" || text.contains("403"), "{text}");
+        }
     }
 
     #[test]

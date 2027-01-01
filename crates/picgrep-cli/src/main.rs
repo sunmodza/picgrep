@@ -12,10 +12,10 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use picgrep_cache::{CacheStats, CacheStore};
 use picgrep_core::{ColorOrder, InputScale, Manifest, PicgrepPaths, PreprocessSpec, Role};
-use picgrep_engine::{advise_query_with, pack_preferences, ExitCode};
+use picgrep_engine::{advise_search, pack_preferences, ExitCode};
 use picgrep_registry::{
-    redact_url, CustomPackSpec, InstallOptions, InstallReport, PackAddition, PackageManager,
-    PackageSource, RegistryError,
+    redact_manifest, redact_url, CustomPackSpec, InstallOptions, InstallReport, PackAddition,
+    PackageManager, PackageSource, RegistryError,
 };
 
 use crate::output::{errln, one_line, outln};
@@ -149,7 +149,7 @@ enum Commands {
     },
     /// Install a model package (e.g. `yolo/coco`) or bundle (`@bundle/starter`)
     Install {
-        /// Package ID or `@bundle/<name>`
+        /// Package ID, `@bundle/<name>` (or `@<name>`), or the path of a `manifest.yaml` file
         package: String,
         /// Refuse non-commercial licenses
         #[arg(long = "commercial-only")]
@@ -420,14 +420,6 @@ fn run() -> ExitCode {
     })
 }
 
-/// `@starter` is short for `@bundle/starter`.
-fn package_spec(spec: String) -> String {
-    match spec.strip_prefix('@') {
-        Some(name) if !name.starts_with("bundle/") => format!("@bundle/{name}"),
-        _ => spec,
-    }
-}
-
 fn install(
     pm: &PackageManager,
     spec: &str,
@@ -491,24 +483,6 @@ fn print_cache_stats(stats: &CacheStats, json: bool) {
     }
 }
 
-/// The address of a model file without user name, password or token.
-fn public_url(url: &str) -> String {
-    if url.starts_with("file://") {
-        // An `@` in a Windows path would be taken for the end of a password.
-        return url.to_string();
-    }
-    redact_url(url)
-}
-
-/// Removes the user name, password or token of `url` from an error message that quotes it.
-fn without_credentials(message: &str, url: &str) -> String {
-    let hidden = url.len() - public_url(url).len();
-    match url.find("://") {
-        Some(at) if hidden > 0 => message.replace(&url[at + 3..][..hidden], ""),
-        _ => message.to_string(),
-    }
-}
-
 /// A row of `search --json`: the fields of the manifest, and where it comes from.
 #[derive(serde::Serialize)]
 struct FoundPackage<'a> {
@@ -541,7 +515,10 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 }
             };
             match pm.search_packages(&query, commercial_only) {
-                Ok(results) => {
+                Ok(mut results) => {
+                    for package in &mut results {
+                        redact_manifest(&mut package.manifest);
+                    }
                     if json {
                         let rows: Vec<FoundPackage> = results
                             .iter()
@@ -603,7 +580,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 manifest_only,
                 force,
             };
-            match install(&pm, &package_spec(package), registry.as_deref(), &opts) {
+            match install(&pm, &package, registry.as_deref(), &opts) {
                 Ok(reports) => {
                     for r in reports {
                         let commercial_tag = if r.commercial_friendly {
@@ -666,8 +643,9 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 }
             };
             match pm.list_installed() {
-                Ok(models) => {
+                Ok(mut models) => {
                     if json {
+                        models.iter_mut().for_each(redact_manifest);
                         output::print_json(&models);
                     } else if models.is_empty() {
                         outln!("No models installed. Run `picgrep install @bundle/starter` or `picgrep install core/quality`.");
@@ -704,8 +682,6 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 Ok(entries) => {
                     if json {
                         output::print_json(&entries);
-                    } else if entries.is_empty() {
-                        outln!("No vocabulary available (no models installed).");
                     } else {
                         for v in &entries {
                             let provs = v
@@ -983,9 +959,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     errln!("picgrep: pack `{id}` not found");
                     return ExitCode::Error;
                 };
-                for file in m.weights.iter_mut().chain(&mut m.assets) {
-                    file.url = public_url(&file.url);
-                }
+                redact_manifest(&mut m);
                 if json {
                     output::print_json(&serde_json::json!({
                         "manifest": m,
@@ -1131,7 +1105,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                         }
                     })
                 };
-                let (mut rep, validation) = match added {
+                let (rep, validation) = match added {
                     Ok(PackAddition::Added { report, check }) => (report, check),
                     Ok(PackAddition::Rejected(refused)) => {
                         if json {
@@ -1158,12 +1132,10 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                         return ExitCode::Error;
                     }
                     Err(e) => {
-                        let message = without_credentials(&e.to_string(), &spec.from);
-                        errln!("picgrep pack add: {message}");
+                        errln!("picgrep pack add: {e}");
                         return ExitCode::Error;
                     }
                 };
-                rep.resolved_url = public_url(&rep.resolved_url);
                 if json {
                     output::print_json(&serde_json::json!({
                         "added": rep,
@@ -1225,7 +1197,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     match installed.into_iter().find(|m| m.id == *pid) {
                         Some(m) => vec![m],
                         None => {
-                            errln!("picgrep pack validate: `{pid}` is not installed. Run `picgrep install {pid}` first.");
+                            errln!("picgrep pack validate: `{pid}` is not installed. Run `picgrep install {pid}`, or `picgrep pack add` for a model of your own, first.");
                             return ExitCode::Error;
                         }
                     }
@@ -1386,7 +1358,6 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                 force: false,
             };
             let mut installed_reports = Vec::new();
-            let bundle = package_spec(bundle);
             match install(&pm, &bundle, registry.as_deref(), &opts) {
                 Ok(reps) => installed_reports.extend(reps),
                 Err(e) => {
@@ -1515,7 +1486,7 @@ fn run_subcommand(cmd: Commands, paths: PicgrepPaths) -> ExitCode {
                     return ExitCode::Error;
                 }
             };
-            match advise_query_with(&query, &installed, &available, &bundles, &preferences) {
+            match advise_search(&query, &installed, &available, &bundles, &preferences) {
                 Ok(report) => {
                     if json {
                         output::print_json(&report);

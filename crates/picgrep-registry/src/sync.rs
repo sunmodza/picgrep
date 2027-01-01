@@ -6,8 +6,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use picgrep_core::{
-    config::default_registries, offline_mode, validate_name_segment, BundleManifest, Manifest,
-    RegistrySource,
+    config::default_registries, offline_mode, one_line, validate_name_segment, BundleManifest,
+    Manifest, RegistrySource,
 };
 
 use crate::store::{self, is_http_url, local_path, TempDir};
@@ -107,7 +107,8 @@ pub(crate) fn check_downloaded_sources(
             return Err(RegistryError::Registry(format!(
                 "package `{}` comes from a downloaded registry and must not use the local path `{}`; \
                  only http(s) addresses and files inside that registry are allowed",
-                manifest.id, file.url
+                manifest.id,
+                redact_url(&file.url)
             )));
         }
     }
@@ -146,15 +147,46 @@ pub(crate) fn is_official_url(url: &str) -> bool {
         .any(|official| plain(&official.url) == plain(url))
 }
 
+/// The `user:password@` of a URL. A `file://` URL has none: `file://C:\me@home\x` is a folder with an `@`.
+fn credentials(url: &str) -> Option<&str> {
+    let (_, rest) = url
+        .split_once("://")
+        .filter(|(scheme, _)| !scheme.eq_ignore_ascii_case("file"))?;
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let at = rest[..host_end].rfind('@')?;
+    Some(&rest[..=at])
+}
+
+/// Removes the credentials of `url` from a message of git. Git quotes an address in part and without the password:
+/// `could not read Password for 'https://TOKEN@host'`.
+fn without_credentials(message: &str, url: &str) -> String {
+    let Some(secret) = credentials(url) else {
+        return message.to_string();
+    };
+    let user = secret
+        .split(':')
+        .next()
+        .unwrap_or(secret)
+        .trim_end_matches('@');
+    let message = message.replace(secret, "");
+    if user.is_empty() {
+        return message;
+    }
+    message.replace(&format!("{user}@"), "")
+}
+
 /// Removes user name, password or token from a URL, for messages and for `config.toml`.
 pub fn redact_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_string();
-    };
-    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    match rest[..host_end].rfind('@') {
-        Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
+    match credentials(url) {
+        Some(secret) => url.replacen(secret, "", 1),
         None => url.to_string(),
+    }
+}
+
+/// Removes the credentials from the model addresses of a manifest that is about to be shown.
+pub fn redact_manifest(manifest: &mut Manifest) {
+    for file in manifest.weights.iter_mut().chain(&mut manifest.assets) {
+        file.url = redact_url(&file.url);
     }
 }
 
@@ -168,7 +200,7 @@ fn git_clone(url: &str, dest: &Path) -> Result<(), RegistryError> {
     if offline_mode() {
         return Err(failed(store::OFFLINE_REASON.into()));
     }
-    eprintln!("  Cloning {shown} ...");
+    eprintln!("  Cloning {} ...", one_line(&shown));
     let output = Command::new("git")
         // Links in a foreign repository could lead to any file or server.
         .args(["clone", "--depth", "1", "-c", "core.symlinks=false", "--"])
@@ -178,7 +210,7 @@ fn git_clone(url: &str, dest: &Path) -> Result<(), RegistryError> {
         .output()
         .map_err(|e| failed(format!("could not run git: {e}")))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).replace(url, &shown);
+        let stderr = without_credentials(&String::from_utf8_lossy(&output.stderr), url);
         let reason = stderr
             .lines()
             .find(|line| line.starts_with("fatal:"))
@@ -220,10 +252,8 @@ fn read_registry(src: &Path, dest: Option<&Path>) -> Result<RegistryContent, Reg
         let mut manifest = match read_manifest(&path) {
             Ok(manifest) => manifest,
             Err(e) => {
-                eprintln!(
-                    "picgrep: warning: skipping invalid manifest {}: {e}",
-                    path.display()
-                );
+                let warning = format!("skipping invalid manifest {}: {e}", path.display());
+                eprintln!("picgrep: warning: {}", one_line(&warning));
                 content.invalid += 1;
                 continue;
             }
@@ -317,6 +347,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn messages_of_git_do_not_show_credentials() {
+        let message = "fatal: could not read Password for 'https://T0KEN@host': no terminal";
+        for url in [
+            "https://T0KEN@host/a.git",
+            "https://T0KEN:x-oauth-basic@host/a.git",
+        ] {
+            let shown = without_credentials(message, url);
+            assert!(shown.contains("for 'https://host'"), "{shown}");
+            let quoted = without_credentials(&format!("repository '{url}' not found"), url);
+            assert_eq!(quoted, "repository 'https://host/a.git' not found");
+        }
+        let plain = "repository 'https://host/a.git' not found";
+        assert_eq!(without_credentials(plain, "https://host/a.git"), plain);
+    }
+
+    #[test]
     fn credentials_are_removed_from_urls() {
         for (url, clean) in [
             ("https://user:SECRET@host/a.git", "https://host/a.git"),
@@ -325,6 +371,8 @@ mod tests {
             ("https://host/a@b", "https://host/a@b"),
             ("git@github.com:a/b.git", "git@github.com:a/b.git"),
             ("C:\\packs\\a@b", "C:\\packs\\a@b"),
+            (r"file://C:\me@home\x.onnx", r"file://C:\me@home\x.onnx"),
+            ("file://me@home/x.onnx", "file://me@home/x.onnx"),
         ] {
             assert_eq!(redact_url(url), clean);
         }

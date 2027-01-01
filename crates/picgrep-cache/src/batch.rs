@@ -1,6 +1,5 @@
 //! Groups cache reads and writes, so that parallel workers do not queue for the one connection.
 
-use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -75,11 +74,9 @@ impl CacheStore {
             .collect()
     }
 
-    /// Decompresses a fetched result and counts it as a cache hit.
+    /// Decompresses a fetched result.
     pub fn open_payload(&self, payload: &Payload) -> Result<InferenceOutput, CacheError> {
-        let output = decode_payload(&payload.0)?;
-        self.hits.fetch_add(1, Ordering::Relaxed);
-        Ok(output)
+        decode_payload(&payload.0)
     }
 
     /// Saves a new result soon, with its `(provider, ms per image)` if a model produced it.

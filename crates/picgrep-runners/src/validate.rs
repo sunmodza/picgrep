@@ -308,7 +308,7 @@ pub fn validate_pack_live(
         let weight_path = paths.weight_file(&w.sha256);
         if !weight_path.exists() {
             errors.push(format!(
-                "Weight `{}` not found at `{}` (run `picgrep install {}` first).",
+                "Weight `{}` not found at `{}` (get it with `picgrep install {}`, or add a pack of your own again with `picgrep pack add` or from its manifest.yaml).",
                 w.name,
                 weight_path.display(),
                 manifest.id

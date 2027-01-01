@@ -8,7 +8,6 @@ mod stamp;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -103,8 +102,6 @@ pub struct CacheStore {
     conn: Mutex<Connection>,
     queue: Mutex<batch::WriteQueue>,
     db_path: Option<PathBuf>,
-    hits: AtomicU64,
-    misses: AtomicU64,
 }
 
 impl CacheStore {
@@ -122,8 +119,6 @@ impl CacheStore {
             conn: Mutex::new(open_connection(path)?),
             queue: Mutex::new(batch::WriteQueue::new()),
             db_path: Some(path.to_path_buf()),
-            hits: AtomicU64::new(0),
-            misses: AtomicU64::new(0),
         })
     }
 
@@ -133,8 +128,6 @@ impl CacheStore {
             conn: Mutex::new(memory_connection()?),
             queue: Mutex::new(batch::WriteQueue::new()),
             db_path: None,
-            hits: AtomicU64::new(0),
-            misses: AtomicU64::new(0),
         })
     }
 
@@ -148,14 +141,7 @@ impl CacheStore {
             let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
             find_payload(&conn, key)?
         };
-        let output = payload.and_then(|payload| decode_payload(&payload).ok());
-        let counter = if output.is_some() {
-            &self.hits
-        } else {
-            &self.misses
-        };
-        counter.fetch_add(1, Ordering::Relaxed);
-        Ok(output)
+        Ok(payload.and_then(|payload| decode_payload(&payload).ok()))
     }
 
     /// Inserts or replaces an `InferenceOutput` in the cache, pruning any redundant higher-floor
@@ -270,20 +256,6 @@ impl CacheStore {
             conn.busy_timeout(BUSY_TIMEOUT)?;
         }
         Ok(())
-    }
-
-    /// Returns `(hits, misses)` recorded during this `CacheStore` instance's lifetime.
-    pub fn session_counters(&self) -> (u64, u64) {
-        (
-            self.hits.load(Ordering::Relaxed),
-            self.misses.load(Ordering::Relaxed),
-        )
-    }
-
-    /// Resets session hit/miss counters.
-    pub fn reset_session_counters(&self) {
-        self.hits.store(0, Ordering::Relaxed);
-        self.misses.store(0, Ordering::Relaxed);
     }
 
     /// Records an observed per-image inference latency (in ms) using an exponential moving average (EMA),
@@ -476,7 +448,6 @@ mod tests {
             assert_eq!(store.get(&key).unwrap(), None);
             store.put(&key, &expected).unwrap();
             assert_eq!(store.get(&key).unwrap(), Some(expected.clone()));
-            assert_eq!(store.session_counters(), (1, 1));
         }
 
         // Re-open from disk and verify persistence
@@ -560,13 +531,10 @@ mod tests {
         for payload in [&[0x00, 0x11][..], &[1, 2, 3], &[], huge_size] {
             store.put(&key, &sample_output("old")).unwrap();
             set_payload(&store, payload);
-            store.reset_session_counters();
             assert_eq!(store.get(&key).unwrap(), None, "{payload:?}");
-            assert_eq!(store.session_counters(), (0, 1));
 
             store.put(&key, &sample_output("new")).unwrap();
             assert_eq!(store.get(&key).unwrap(), Some(sample_output("new")));
-            assert_eq!(store.session_counters(), (1, 1));
             assert_eq!(store.stats().unwrap().total_entries, 1);
         }
 

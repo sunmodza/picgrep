@@ -1,6 +1,6 @@
 //! Feasibility, pack-requirement, and VLM/vLLM handoff planner (`picgrep plan "<query>"`).
 //!
-//! Unlike [`crate::planner::ExecutionPlan::from_resolved`], which requires every model to already be installed,
+//! Unlike [`crate::planner::ExecutionPlan`], which requires every model to already be installed,
 //! [`advise_query`] parses any Scene Query DSL expression and evaluates it against:
 //! 1. Currently installed packages (`~/.picgrep/packages/`)
 //! 2. Available packages & bundles in configured registries (starter + private)
@@ -16,9 +16,10 @@ use picgrep_core::{BundleManifest, CostTier, Manifest, Role};
 use picgrep_dsl::{
     check_scope_with, compile_query_with, known_spelling, narrow_candidates, normalize_expr,
     parse_query, AndSeparator, Diagnostic, DslError, Expr, OcrExpr, PackPreferences, Quantifier,
-    ResolvedExpr, ResolvedQuery, ResolvedSpatialOperand, ResolvedTerm, ScopeNoteKind,
+    ResolvedExpr, ResolvedQuery, ResolvedSpatialOperand, ResolvedTerm, ScopeNote, ScopeNoteKind,
     SpatialOperand, TermExpr,
 };
+use picgrep_registry::starter::built_in_packs;
 use picgrep_runners::check_manifest;
 use serde::{Deserialize, Serialize};
 
@@ -485,6 +486,82 @@ pub fn advise_query_with(
         warnings: advisor.warnings,
         notes: advisor.notes,
     })
+}
+
+/// The plan for a search. The built-in packs that it would use count as installed, because it needs no installation
+/// for them.
+pub fn advise_search(
+    query: &str,
+    installed: &[Manifest],
+    available: &[Manifest],
+    bundles: &[BundleManifest],
+    prefs: &PackPreferences,
+) -> Result<QueryPlanReport, EngineError> {
+    let needed = needed_packs(query, installed, available, prefs);
+    let mut usable = built_in_packs();
+    usable.retain(|pack| needed.contains(&pack.id));
+    usable.splice(..0, installed.iter().cloned());
+    advise_query_with(query, &usable, available, bundles, prefs)
+}
+
+/// The ids of the packs that `query` needs besides the installed ones. Nothing has to be downloaded for a query that
+/// the built-in packs can answer.
+pub fn needed_packs(
+    query: &str,
+    installed: &[Manifest],
+    available: &[Manifest],
+    prefs: &PackPreferences,
+) -> Vec<String> {
+    let built_in = needed_built_in(query, installed, &built_in_packs(), prefs);
+    let usable = [installed, &built_in].concat();
+    if missing_packs(query, &usable, available, prefs).is_empty() {
+        return built_in.into_iter().map(|pack| pack.id).collect();
+    }
+    missing_packs(query, installed, available, prefs)
+}
+
+/// The packs of `built_in` that know a word of `query` which no installed pack knows. A query that the installed packs
+/// can answer keeps its meaning.
+pub fn needed_built_in(
+    query: &str,
+    installed: &[Manifest],
+    built_in: &[Manifest],
+    prefs: &PackPreferences,
+) -> Vec<Manifest> {
+    let missing = missing_packs(query, installed, built_in, prefs);
+    let packs = built_in.iter().filter(|pack| missing.contains(&pack.id));
+    packs.cloned().collect()
+}
+
+/// A word that an open-vocabulary model would only guess counts as missing.
+fn missing_packs(
+    query: &str,
+    installed: &[Manifest],
+    available: &[Manifest],
+    prefs: &PackPreferences,
+) -> Vec<String> {
+    let mut missing: Vec<String> = match compile_query_with(query, installed, prefs) {
+        Ok(resolved) => guessed_words(&resolved.notes)
+            .filter_map(|word| pack_for_term(word, available))
+            .map(|pack| pack.id.clone())
+            .collect(),
+        Err(_) => advise_query_with(query, installed, available, &[], prefs)
+            .map(|report| report.missing_packs_to_install)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|pack| pack.id)
+            .collect(),
+    };
+    missing.retain(|id| !installed.iter().any(|pack| pack.id == *id));
+    missing.sort();
+    missing.dedup();
+    missing
+}
+
+/// Words that no fixed vocabulary knows, so that an open-vocabulary model scores them.
+pub fn guessed_words(notes: &[ScopeNote]) -> impl Iterator<Item = &str> {
+    let guessed = notes.iter().filter(|note| note.kind.always_shown());
+    guessed.filter_map(|note| note.term.as_deref())
 }
 
 /// The pack to recommend for a bare word, e.g. for a search that failed because nothing installed knows it.

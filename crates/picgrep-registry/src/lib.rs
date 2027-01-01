@@ -10,7 +10,7 @@ pub use custom::{
     CustomPackReport, CustomPackSpec, PackAddition, ResolvedSource, TIER1_ONNX_RUNNERS,
 };
 pub use store::sha256_file;
-pub use sync::redact_url;
+pub use sync::{redact_manifest, redact_url};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -20,21 +20,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use picgrep_core::{
-    validate_package_id, BundleManifest, CoreError, CostTier, Manifest, PicgrepConfig,
+    one_line, validate_package_id, BundleManifest, CoreError, CostTier, Manifest, PicgrepConfig,
     PicgrepPaths, Role, WeightSource,
 };
 use picgrep_dsl::narrow_candidates;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-
-/// Names of built-in starter packages shipped with `picgrep`.
-pub const STARTER_PACKAGES: &[&str] = &[
-    "core/quality",
-    "core/color",
-    "yolo/coco",
-    "ocr/rapid",
-    "clip/open",
-];
 
 /// Starts the first line of an installed manifest that did not come from the official registry. A
 /// comment, because the manifest format must stay the one that released versions know.
@@ -372,7 +363,8 @@ impl PackageManager {
         Ok(found)
     }
 
-    /// Installs a single package (`yolo/coco`), a bundle (`@bundle/starter`), or a local `manifest.yaml` file.
+    /// Installs a single package (`yolo/coco`), a bundle (`@bundle/starter` or `@starter`), or a local
+    /// `manifest.yaml` file.
     ///
     /// Fails with [`RegistryError::RegistryConflict`] when an added registry has another package
     /// under an official id. The caller then has to name the source, see [`Self::install_from`].
@@ -412,8 +404,11 @@ impl PackageManager {
         opts: &InstallOptions,
     ) -> Result<Vec<InstallReport>, RegistryError> {
         let available = self.available_packages()?;
-        let packages = match spec.strip_prefix("@bundle/") {
-            Some(name) => self.resolve_bundle(&available, source, name)?,
+        let packages = match spec.strip_prefix('@') {
+            Some(name) => {
+                let name = name.strip_prefix("bundle/").unwrap_or(name);
+                self.resolve_bundle(&available, source, name)?
+            }
             None => vec![resolve_package(&available, source, spec)?
                 .ok_or_else(|| not_offered(source, spec))?],
         };
@@ -453,20 +448,6 @@ impl PackageManager {
                 .ok_or_else(|| RegistryError::PackageNotFound(id.clone())),
         };
         bundle.packages.iter().map(resolve_member).collect()
-    }
-
-    /// Installs a single package by ID from available registries, verifying license & weight SHA-256 digests.
-    pub fn install_single(
-        &self,
-        package_id: &str,
-        opts: &InstallOptions,
-    ) -> Result<InstallReport, RegistryError> {
-        let available = self.available_packages()?;
-        let (manifest, source) = resolve_package(&available, None, package_id)?
-            .ok_or_else(|| not_offered(None, package_id))?;
-        self.check_installable(manifest, opts)?;
-        self.check_sources(manifest, source)?;
-        self.store_package(manifest, opts, source.clone())
     }
 
     /// Installs directly from an already-parsed `Manifest` (useful for custom local manifests and tests).
@@ -620,12 +601,13 @@ impl PackageManager {
         for package in broken {
             let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
             if warned.insert(package.manifest_path.clone()) {
-                eprintln!(
-                    "picgrep: warning: skipping an installed package, its manifest cannot be used: {}: {}. {}",
+                let warning = format!(
+                    "skipping an installed package, its manifest cannot be used: {}: {}. {}",
                     package.manifest_path.display(),
                     package.problem,
                     package.repair,
                 );
+                eprintln!("picgrep: warning: {}", one_line(&warning));
             }
         }
         let corrected = |installed: InstalledManifest| {
@@ -710,31 +692,20 @@ impl PackageManager {
         }
     }
 
-    /// Ensures the zero-weight built-in heuristic packages (`core/quality`, `core/color`) are installed.
-    pub fn ensure_builtins_installed(&self) -> Result<(), RegistryError> {
-        let installed = self.list_installed()?;
-        for builtin_id in ["core/quality", "core/color"] {
-            if !installed.iter().any(|m| m.id == builtin_id) {
-                self.install_from(
-                    &PackageSource::BuiltIn,
-                    builtin_id,
-                    &InstallOptions::default(),
-                )?;
-            }
+    /// Installs the built-in packs if nothing is installed yet. Other homes stay as they are: a search finds the
+    /// built-in words anyway, and an installed `core/color` would make `orange` ambiguous next to `yolo/coco`.
+    pub fn set_up_new_home(&self) -> Result<(), RegistryError> {
+        if !self.list_installed()?.is_empty() {
+            return Ok(());
+        }
+        for id in starter::BUILT_IN_PACKS {
+            self.install_from(&PackageSource::BuiltIn, id, &InstallOptions::default())?;
         }
         Ok(())
     }
 
-    /// Returns the content-addressed local weight paths for an installed package.
-    pub fn resolved_weight_paths(&self, manifest: &Manifest) -> Vec<PathBuf> {
-        manifest
-            .weights
-            .iter()
-            .map(|w| self.paths.weight_file(&w.sha256))
-            .collect()
-    }
-
-    /// Builds a manifest-driven vocabulary index across all installed models (FR-2.1, FR-3.2, FR-3.4).
+    /// Builds a manifest-driven vocabulary index across all installed models (FR-2.1, FR-3.2, FR-3.4) and the
+    /// built-in words that a search adds to them.
     pub fn vocab(&self) -> Result<Vec<VocabEntry>, RegistryError> {
         let installed = self.list_installed()?;
         let mut map: BTreeMap<String, VocabEntry> = BTreeMap::new();
@@ -786,6 +757,27 @@ impl PackageManager {
                 .collect();
             entry.collision = declaring.iter().any(|m| m.role != Role::OpenVocab)
                 && narrow_candidates(&declaring).len() > 1;
+        }
+
+        // A search also uses the built-in packs, but only for words that nothing installed knows.
+        for m in starter::built_in_packs() {
+            let is_known = |term: &str| installed.iter().any(|m| m.supports_term(term));
+            for term in m.vocab_terms().into_iter().filter(|term| !is_known(term)) {
+                let names = m.aliases.keys();
+                let aliases = names.filter(|a| m.resolve_alias(a) == term && !is_known(a));
+                let entry = VocabEntry {
+                    term: term.to_string(),
+                    providers: vec![VocabProvider {
+                        package_id: m.id.clone(),
+                        namespace: m.namespace().to_string(),
+                        role: m.role,
+                        cost: m.cost,
+                    }],
+                    aliases: aliases.cloned().collect(),
+                    collision: false,
+                };
+                map.entry(term.to_string()).or_insert(entry);
+            }
         }
 
         Ok(map.into_values().collect())
@@ -924,8 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn starter_pack_contains_five_packages_and_validates() {
-        assert_eq!(STARTER_PACKAGES.len(), 5);
+    fn the_built_in_registry_is_complete() {
         let manifests = starter::load_embedded_manifests();
         assert_eq!(manifests.len(), 35);
         let bundles = starter::load_embedded_bundles();

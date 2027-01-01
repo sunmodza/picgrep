@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use picgrep_cache::CacheError;
 use picgrep_core::CoreError;
 use picgrep_dsl::DslError;
@@ -24,6 +26,9 @@ pub enum EngineError {
     /// An installed package is broken. Only queries that need it fail.
     #[error("package `{package_id}` cannot be used: {reason}; a newer picgrep may support it, or remove it with `picgrep remove {package_id}`")]
     UnusablePackage { package_id: String, reason: String },
+    /// The package was installed with `--manifest-only`, or somebody deleted the file.
+    #[error("model file `{}` of package `{package_id}` is missing; get it with `picgrep install {package_id}`, or add a pack of your own again with `picgrep pack add` or from its manifest.yaml", path.display())]
+    MissingModelFile { package_id: String, path: PathBuf },
     /// A bug in picgrep or in a library. Matches may have been reported before it.
     #[error("the search for image files stopped early, so results are missing: {0}")]
     WalkFailed(String),
