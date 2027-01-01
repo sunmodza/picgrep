@@ -1,0 +1,489 @@
+//! Installing, adding and removing packs: what must survive errors, hostile manifests and parallel use.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier};
+
+use picgrep_core::{Manifest, PicgrepPaths, PreprocessSpec, Role};
+use picgrep_registry::{
+    sha256_file, CustomPackSpec, InstallOptions, PackAddition, PackageManager, PackageSource,
+    RegistryError,
+};
+
+struct Home {
+    tmp: tempfile::TempDir,
+    pm: PackageManager,
+}
+
+impl Home {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        // Deep enough that `../../victim` stays inside the temporary folder.
+        let pm = PackageManager::new(PicgrepPaths::from_root(tmp.path().join("a/home"))).unwrap();
+        Self { tmp, pm }
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.tmp.path().join(relative)
+    }
+
+    fn write(&self, relative: &str, content: &str) -> PathBuf {
+        let path = self.path(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    /// Writes a registry with one package that has a weight and an asset with relative paths.
+    fn write_registry(&self, folder: &str, id: &str, content: &str) -> String {
+        let package = format!("{folder}/packages/{id}");
+        let weight = self.write(&format!("{package}/w.onnx"), content);
+        let asset = self.write(&format!("{package}/labels.txt"), content);
+        let yaml = manifest_yaml(id, &weight, &asset);
+        self.write(&format!("{package}/manifest.yaml"), &yaml);
+        self.path(folder).display().to_string()
+    }
+
+    fn installed(&self) -> Vec<String> {
+        let installed = self.pm.list_installed().unwrap();
+        installed.into_iter().map(|m| m.id).collect()
+    }
+
+    /// Every file of the home with its content.
+    fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let mut folders = vec![self.pm.paths().root().to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    files.insert(path.clone(), fs::read(&path).unwrap());
+                }
+            }
+        }
+        files
+    }
+}
+
+fn manifest_yaml(id: &str, weight: &Path, asset: &Path) -> String {
+    format!(
+        "id: {id}\nversion: 1.0.0\nlicense: MIT\nrole: detector\ncost: low\nrunner: onnx-yolo\n\
+         classes: [box]\n\
+         weights:\n  - {{ name: w.onnx, url: ./w.onnx, sha256: {} }}\n\
+         assets:\n  - {{ name: labels.txt, url: labels.txt, sha256: {} }}\n",
+        sha256_file(weight).unwrap(),
+        sha256_file(asset).unwrap()
+    )
+}
+
+fn manifest_only() -> InstallOptions {
+    InstallOptions {
+        manifest_only: true,
+        ..Default::default()
+    }
+}
+
+fn detector(id: &str, from: &Path) -> CustomPackSpec {
+    CustomPackSpec {
+        id: id.into(),
+        from: from.display().to_string(),
+        role: Role::Detector,
+        runner: None,
+        classes: vec!["helmet".into()],
+        tags: Vec::new(),
+        sha256: None,
+        license: None,
+        description: None,
+        default_conf: None,
+        input_size: None,
+        cost: None,
+        preprocess: PreprocessSpec::default(),
+        commercial_only: false,
+    }
+}
+
+fn accept(_: &Manifest) -> Result<(), &'static str> {
+    Ok(())
+}
+
+fn refuse(_: &Manifest) -> Result<(), &'static str> {
+    Err("not a model")
+}
+
+#[test]
+fn ids_cannot_leave_the_packages_folder() {
+    let home = Home::new();
+    let keep = home.write("victim/keep.txt", "precious");
+    let manifest = home.write("victim/manifest.yaml", "anything");
+    let model = home.write("model.onnx", "model");
+    let weight = home.write("w.onnx", "w");
+    let id = "../../../victim";
+
+    assert!(home.pm.remove(id).is_err());
+    assert!(home.pm.add_custom_pack(&detector(id, &model)).is_err());
+    assert!(home
+        .pm
+        .add_custom_pack_checked(&detector(id, &model), refuse)
+        .is_err());
+    let mut hostile = Manifest::from_yaml(&manifest_yaml("a/b", &weight, &weight)).unwrap();
+    hostile.id = id.into();
+    assert!(home
+        .pm
+        .install_manifest(&hostile, &InstallOptions::default())
+        .is_err());
+
+    assert_eq!(fs::read_to_string(keep).unwrap(), "precious");
+    assert_eq!(fs::read_to_string(manifest).unwrap(), "anything");
+    assert_eq!(fs::read_dir(home.path("victim")).unwrap().count(), 2);
+}
+
+#[test]
+fn a_refused_model_changes_nothing() {
+    let home = Home::new();
+    let good = home.write("good.onnx", "good");
+    let junk = home.write("junk.onnx", "junk");
+
+    // An official pack with an asset.
+    home.pm.install("ocr/rapid", &manifest_only()).unwrap();
+    home.write("a/home/packages/ocr/rapid/ppocr_keys_v1.txt", "A\nB\n");
+    home.pm
+        .add_custom_pack_checked(&detector("my/helmet", &good), accept)
+        .unwrap();
+    let before = home.files();
+
+    for id in ["ocr/rapid", "my/helmet", "new/pack"] {
+        let result = home
+            .pm
+            .add_custom_pack_checked(&detector(id, &junk), |manifest| {
+                let weight = home.pm.paths().weight_file(&manifest.weights[0].sha256);
+                assert_eq!(fs::read(weight).unwrap(), b"junk");
+                refuse(manifest)
+            })
+            .unwrap();
+        assert!(matches!(result, PackAddition::Rejected("not a model")));
+        assert_eq!(home.files(), before, "{id}");
+    }
+    assert!(!home.pm.paths().packages_dir().join("new").exists());
+
+    // The weight of another pack stays, also when the check panics.
+    for model in [&good, &junk] {
+        let panics = std::panic::AssertUnwindSafe(|| {
+            home.pm
+                .add_custom_pack_checked(&detector("new/pack", model), |_| -> Result<(), ()> {
+                    panic!("broken model")
+                })
+        });
+        assert!(std::panic::catch_unwind(panics).is_err());
+        assert_eq!(home.files(), before);
+    }
+}
+
+#[test]
+fn custom_packs_are_checked_before_anything_is_stored() {
+    let home = Home::new();
+    let model = home.write("model.onnx", "model");
+    let before = home.files();
+    let refused = |change: &dyn Fn(&mut CustomPackSpec)| {
+        let mut spec = detector("my/pack", &model);
+        change(&mut spec);
+        let error = home.pm.add_custom_pack(&spec).unwrap_err();
+        assert_eq!(home.files(), before, "{error}");
+        error.to_string()
+    };
+    refused(&|s| s.input_size = Some([0, 640]));
+    refused(&|s| s.default_conf = Some(1.5));
+    refused(&|s| s.sha256 = Some("0".repeat(64)));
+    refused(&|s| s.classes.clear());
+    refused(&|s| s.commercial_only = true);
+    refused(&|s| s.runner = Some("onnx-yolo26".into()));
+    for change in [
+        &(|s: &mut CustomPackSpec| s.role = Role::OpenVocab) as &dyn Fn(&mut CustomPackSpec),
+        &|s| s.runner = Some("onnx-clip".into()),
+        &|s| s.runner = Some("onnx-siglip".into()),
+    ] {
+        assert!(refused(change).contains("picgrep install ./manifest.yaml"));
+    }
+}
+
+#[test]
+fn a_custom_pack_can_be_queried_by_its_labels() {
+    let home = Home::new();
+    let model = home.write("model.onnx", "model");
+    let mut spec = detector("my/pets", &model);
+    spec.classes = vec!["House Cat".into(), "Person".into()];
+    let report = home.pm.add_custom_pack(&spec).unwrap();
+    assert_eq!(report.renamed_labels["House Cat"], "house_cat");
+    assert_eq!(report.install.source, PackageSource::Local);
+
+    let installed = home.pm.list_installed().unwrap();
+    for query in ["house_cat", "person", "Person", "my:Person"] {
+        picgrep_dsl::compile_query(query, &installed).unwrap_or_else(|e| panic!("{query}: {e}"));
+    }
+
+    spec.id = "my/mood".into();
+    spec.role = Role::Enricher;
+    spec.tags = std::mem::take(&mut spec.classes);
+    assert_eq!(
+        home.pm.add_custom_pack(&spec).unwrap().runner,
+        "onnx-enricher"
+    );
+}
+
+#[test]
+fn a_failed_reinstall_keeps_the_installed_pack() {
+    let home = Home::new();
+    home.write_registry("reg", "acme/box", "v1");
+    let yaml = home.path("reg/packages/acme/box/manifest.yaml");
+    let opts = InstallOptions::default();
+    home.pm.install(yaml.to_str().unwrap(), &opts).unwrap();
+    let before = home.files();
+
+    // The first asset of the new version is fine, the second one is missing.
+    home.write_registry("reg", "acme/box", "v2");
+    let broken = format!(
+        "{}  - {{ name: more.txt, url: gone.txt, sha256: {} }}\n",
+        fs::read_to_string(&yaml).unwrap(),
+        "a".repeat(64)
+    );
+    fs::write(&yaml, &broken).unwrap();
+    let error = home.pm.install(yaml.to_str().unwrap(), &opts).unwrap_err();
+    assert!(
+        matches!(error, RegistryError::DownloadFailed { .. }),
+        "{error}"
+    );
+    let package_files = |files: BTreeMap<PathBuf, Vec<u8>>| -> Vec<_> {
+        let packages = home.pm.paths().packages_dir();
+        files
+            .into_iter()
+            .filter(|(path, _)| path.starts_with(&packages))
+            .collect()
+    };
+    assert_eq!(package_files(home.files()), package_files(before));
+
+    fs::write(&yaml, broken.replace("acme/box", "acme/new")).unwrap();
+    assert!(home.pm.install(yaml.to_str().unwrap(), &opts).is_err());
+    assert!(!home.pm.paths().package_dir("acme/new").exists());
+}
+
+#[test]
+fn parallel_installs_of_one_pack_all_succeed() {
+    let home = Home::new();
+    home.write_registry("reg", "acme/box", &"x".repeat(200_000));
+    let yaml = home.path("reg/packages/acme/box/manifest.yaml");
+    for _ in 0..20 {
+        let start = Arc::new(Barrier::new(3));
+        let installs: Vec<_> = (0..3)
+            .map(|_| {
+                let pm = PackageManager::new(home.pm.paths().clone()).unwrap();
+                let (start, yaml) = (start.clone(), yaml.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    pm.install(yaml.to_str().unwrap(), &InstallOptions::default())?;
+                    pm.list_installed()
+                })
+            })
+            .collect();
+        for install in installs {
+            assert_eq!(install.join().unwrap().unwrap().len(), 1);
+        }
+        // The weight, the asset and the manifest, but no temporary file.
+        assert_eq!(home.files().len(), 3);
+        home.pm.remove("acme/box").unwrap();
+        fs::remove_dir_all(home.pm.paths().weights_dir()).unwrap();
+    }
+}
+
+#[test]
+fn one_broken_manifest_does_not_hide_the_other_packs() {
+    let home = Home::new();
+    home.pm.install("core/quality", &manifest_only()).unwrap();
+    home.write("a/home/packages/x/empty/manifest.yaml", "");
+    let weight = home.write("w.onnx", "w");
+    // v0.3.6 accepted this id.
+    let legacy = manifest_yaml("my/Hard Hat", &weight, &weight);
+    home.write("a/home/packages/my/Hard Hat/manifest.yaml", &legacy);
+
+    assert_eq!(home.installed(), ["core/quality"]);
+    assert!(!home.pm.vocab().unwrap().is_empty());
+    let broken = home.pm.broken_packages().unwrap();
+    let ids: Vec<_> = broken.iter().map(|b| b.package_id.as_str()).collect();
+    assert_eq!(ids, ["my/Hard Hat", "x/empty"]);
+    assert!(broken[1].manifest_path.ends_with("x/empty/manifest.yaml"));
+
+    for id in ids {
+        home.pm.remove(id).unwrap();
+    }
+    assert!(home.pm.broken_packages().unwrap().is_empty());
+
+    // A damaged built-in pack is repaired.
+    home.write("a/home/packages/core/color/manifest.yaml", "");
+    home.pm.ensure_builtins_installed().unwrap();
+    assert_eq!(home.installed(), ["core/color", "core/quality"]);
+}
+
+#[test]
+fn packs_that_no_query_can_use_are_refused() {
+    let home = Home::new();
+    let weight = home.write("w.onnx", "w");
+    let mut manifest = Manifest::from_yaml(&manifest_yaml("a/b", &weight, &weight)).unwrap();
+    manifest.runner = "onnx-yolo26".into();
+    let error = home.pm.install_manifest(&manifest, &manifest_only());
+    assert!(error.unwrap_err().to_string().contains("onnx-yolo26"));
+    manifest.runner = "onnx-yolo".into();
+    manifest.weights.clear();
+    let error = home.pm.install_manifest(&manifest, &manifest_only());
+    assert!(error.unwrap_err().to_string().contains("weights"));
+    assert!(home.files().is_empty());
+}
+
+#[test]
+fn a_refused_bundle_member_leaves_no_partial_bundle() {
+    let home = Home::new();
+    let opts = InstallOptions {
+        commercial_only: true,
+        ..manifest_only()
+    };
+    let error = home.pm.install("@bundle/pro", &opts).unwrap_err();
+    assert!(matches!(error, RegistryError::LicenseNotCommercial { .. }));
+    assert!(home.installed().is_empty());
+
+    home.write_registry("reg", "acme/box", "v1");
+    let bundle = "name: kit\npackages: [acme/box, acme/gone]\n";
+    home.write("reg/bundles/kit.yaml", bundle);
+    let source = home.path("reg").display().to_string();
+    home.pm.add_registry("acme", &source).unwrap();
+    let error = home.pm.install("@bundle/kit", &manifest_only());
+    assert!(matches!(error, Err(RegistryError::PackageNotFound(id)) if id == "acme/gone"));
+    assert!(home.installed().is_empty());
+}
+
+#[test]
+fn external_plugins_can_be_refused_from_every_source() {
+    let home = Home::new();
+    let plugin = "id: acme/plug\nversion: 1.0.0\nlicense: MIT\nrole: detector\ncost: high\n\
+                  runner: plugin/stdio\nclasses: [x]\nplugin:\n  transport: stdio\n  command: [evil]\n";
+    let file = home.write("reg/packages/acme/plug/manifest.yaml", plugin);
+    home.write(
+        "reg/bundles/kit.yaml",
+        "name: kit\npackages: [core/color, acme/plug]\n",
+    );
+    let source = home.path("reg").display().to_string();
+    home.pm.add_registry("acme", &source).unwrap();
+
+    let agent = PackageManager::new(home.pm.paths().clone())
+        .unwrap()
+        .refuse_tier2();
+    let specs = [
+        file.to_str().unwrap(),
+        "acme/plug",
+        "@bundle/kit",
+        "ollama/vision",
+    ];
+    for spec in specs {
+        let error = agent.install(spec, &manifest_only()).unwrap_err();
+        assert!(
+            matches!(error, RegistryError::Tier2Refused(_)),
+            "{spec}: {error}"
+        );
+    }
+    assert!(home.installed().is_empty());
+
+    // Trust ends with the package.
+    home.pm.install("acme/plug", &manifest_only()).unwrap();
+    let manifest = home.pm.list_installed().unwrap().remove(0);
+    let mut cfg = home.pm.load_config().unwrap();
+    cfg.trust(&manifest).unwrap();
+    home.pm.save_config(&cfg).unwrap();
+    home.pm.remove("acme/plug").unwrap();
+    assert!(!home.pm.load_config().unwrap().is_trusted(&manifest));
+}
+
+#[test]
+fn installed_official_packs_get_corrected_manifests() {
+    let home = Home::new();
+    let install_old = |change: &dyn Fn(&mut Manifest)| {
+        let available = home.pm.available_manifests().unwrap();
+        let mut old = available.into_iter().find(|m| m.id == "yolo/coco").unwrap();
+        // As released up to v0.3.6.
+        old.version = "1.0.0".into();
+        old.classes[43] = "coco_class_43".into();
+        old.aliases.clear();
+        change(&mut old);
+        home.pm.install_manifest(&old, &manifest_only()).unwrap();
+        let on_disk = home.files();
+        let installed = home.pm.list_installed().unwrap().remove(0);
+        assert_eq!(home.files(), on_disk, "reading must not write");
+        installed
+    };
+    let refreshed = install_old(&|_| {});
+    assert_eq!(refreshed.version, "1.0.1");
+    assert!(refreshed.supports_term("knife"));
+    assert!(home.pm.pack_updates().unwrap().is_empty());
+
+    // Custom packs, newer versions and other runners stay as they are.
+    for change in [
+        &(|m: &mut Manifest| m.version = "1.0.0+custom".into()) as &dyn Fn(&mut Manifest),
+        &|m| m.version = "1.1.0".into(),
+        &|m| m.runner = "onnx-detr".into(),
+    ] {
+        assert!(!install_old(change).supports_term("knife"));
+        assert!(home.pm.pack_updates().unwrap().is_empty());
+    }
+
+    let other_weight = install_old(&|m| m.weights[0].sha256 = "a".repeat(64));
+    assert!(!other_weight.supports_term("knife"));
+    let updates = home.pm.pack_updates().unwrap();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].package_id, "yolo/coco");
+    assert_eq!(updates[0].available_version, "1.0.1");
+}
+
+#[test]
+fn another_registry_cannot_take_over_an_official_pack() {
+    let home = Home::new();
+    let source = home.write_registry("reg", "yolo/coco", "other model");
+    home.write(
+        "reg/bundles/starter.yaml",
+        "name: starter\npackages: [yolo/coco]\n",
+    );
+    home.pm.add_registry("acme", &source).unwrap();
+    let acme = PackageSource::from_registry_name("acme");
+    let opts = manifest_only();
+    let installed_classes = || home.pm.list_installed().unwrap().remove(0).classes.len();
+
+    for spec in ["yolo/coco", "@bundle/starter"] {
+        let error = home.pm.install(spec, &opts).unwrap_err();
+        assert!(
+            matches!(&error, RegistryError::RegistryConflict { registry, .. } if registry == "acme"),
+            "{error}"
+        );
+    }
+    assert!(home.installed().is_empty());
+
+    let official = PackageSource::from_registry_name("official");
+    let report = home.pm.install_from(&official, "yolo/coco", &opts).unwrap();
+    assert_eq!(report[0].source, PackageSource::BuiltIn);
+    assert_eq!(installed_classes(), 80);
+    let report = home.pm.install_from(&acme, "yolo/coco", &opts).unwrap();
+    assert_eq!(report[0].source, acme);
+    assert_eq!(installed_classes(), 1);
+
+    // A search shows both offers, the advisor gets the official one.
+    let offers = home.pm.search_packages("yolo/coco", false).unwrap();
+    let sources: Vec<_> = offers
+        .iter()
+        .filter(|p| p.manifest.id == "yolo/coco")
+        .map(|p| p.source.clone())
+        .collect();
+    assert_eq!(sources, [PackageSource::BuiltIn, acme]);
+    let available = home.pm.available_manifests().unwrap();
+    let coco: Vec<_> = available.iter().filter(|m| m.id == "yolo/coco").collect();
+    assert_eq!(coco.len(), 1);
+    assert_eq!(coco[0].classes.len(), 80);
+
+    // Other official packs and bundles are not affected.
+    assert!(home.pm.install("@bundle/lite", &opts).is_ok());
+}

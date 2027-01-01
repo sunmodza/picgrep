@@ -1,0 +1,447 @@
+//! Private and third-party registries in `~/.picgrep/registry/<name>/`.
+
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use picgrep_core::{
+    config::default_registries, offline_mode, validate_name_segment, BundleManifest, Manifest,
+    RegistrySource,
+};
+
+use crate::store::{self, is_http_url, local_path, TempDir};
+use crate::{PackageManager, RegistryError};
+
+/// Name of the registry that is built into picgrep.
+pub(crate) const OFFICIAL_REGISTRY: &str = "official";
+
+/// Backstop for folder trees that never end. Packages lie at most a few folders deep.
+const MAX_DEPTH: usize = 16;
+
+/// Finds files below `root`, sorted by path. Folders whose name starts with a dot are skipped
+/// (`.git`, unfinished syncs). Links to folders are followed down to `link_depth` only, because links
+/// that point back to a parent folder would never end.
+pub(crate) fn find_files(
+    root: &Path,
+    link_depth: usize,
+    accept: impl Fn(&Path) -> bool,
+) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut folders = vec![(root.to_path_buf(), 1)];
+    while let Some((folder, depth)) = folders.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            // Another process may have removed it.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            let file_type = entry.file_type()?;
+            let is_folder = file_type.is_dir()
+                || (file_type.is_symlink() && depth <= link_depth && path.is_dir());
+            if is_folder {
+                let is_hidden = entry.file_name().to_string_lossy().starts_with('.');
+                if !is_hidden && depth < MAX_DEPTH {
+                    folders.push((path, depth + 1));
+                }
+            } else if accept(&path) && path.is_file() {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+pub(crate) fn is_manifest_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "manifest.yaml")
+}
+
+/// `bundles/*.yaml` at any depth: this repository keeps them in `registry/bundles/`.
+pub(crate) fn is_bundle_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "yaml")
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|folder| folder == "bundles")
+}
+
+pub(crate) fn read_manifest(path: &Path) -> Result<Manifest, RegistryError> {
+    Ok(Manifest::from_yaml(&fs::read_to_string(path)?)?)
+}
+
+pub(crate) fn read_bundle(path: &Path) -> Option<BundleManifest> {
+    serde_yaml::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+/// Makes relative weight and asset paths independent of the current folder: they are relative to the
+/// folder of their manifest.
+pub(crate) fn resolve_relative_sources(manifest: &mut Manifest, folder: &Path) -> io::Result<()> {
+    let folder = std::path::absolute(folder)?;
+    for file in manifest.weights.iter_mut().chain(&mut manifest.assets) {
+        let is_url = is_http_url(&file.url) || file.url.starts_with("file://");
+        if !is_url && !Path::new(&file.url).is_absolute() {
+            file.url = folder.join(&file.url).to_string_lossy().into_owned();
+        }
+    }
+    Ok(())
+}
+
+/// Checks that a manifest from a downloaded registry only names web addresses and files of that
+/// registry. Opening `\\server\share` alone sends the Windows login of the user to that server.
+pub(crate) fn check_downloaded_sources(
+    manifest: &Manifest,
+    registry_folder: &Path,
+) -> Result<(), RegistryError> {
+    let registry_folder = std::path::absolute(registry_folder)?;
+    for file in manifest.weights.iter().chain(&manifest.assets) {
+        if !is_http_url(&file.url) && !is_inside(local_path(&file.url), &registry_folder) {
+            return Err(RegistryError::Registry(format!(
+                "package `{}` comes from a downloaded registry and must not use the local path `{}`; \
+                 only http(s) addresses and files inside that registry are allowed",
+                manifest.id, file.url
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_inside(path: &Path, folder: &Path) -> bool {
+    let Ok(rest) = path.strip_prefix(folder) else {
+        return false;
+    };
+    let mut depth = 0;
+    rest.components().all(|part| {
+        depth += match part {
+            Component::Normal(_) => 1,
+            Component::CurDir => 0,
+            _ => -1,
+        };
+        depth >= 0
+    })
+}
+
+/// Returns `true` for addresses that are downloaded with `git clone`.
+pub(crate) fn is_git_url(url: &str) -> bool {
+    ["http://", "https://", "ssh://", "git://", "git@"]
+        .iter()
+        .any(|prefix| url.starts_with(prefix))
+}
+
+pub(crate) fn is_official_url(url: &str) -> bool {
+    let plain = |url: &str| {
+        let url = url.trim_end_matches('/');
+        url.strip_suffix(".git").unwrap_or(url).to_ascii_lowercase()
+    };
+    default_registries()
+        .iter()
+        .any(|official| plain(&official.url) == plain(url))
+}
+
+/// Removes user name, password or token from a URL, for messages and for `config.toml`.
+pub fn redact_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    match rest[..host_end].rfind('@') {
+        Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
+        None => url.to_string(),
+    }
+}
+
+/// Clones into `dest`, which must not exist yet.
+fn git_clone(url: &str, dest: &Path) -> Result<(), RegistryError> {
+    let shown = redact_url(url);
+    let failed = |reason: String| RegistryError::DownloadFailed {
+        url: shown.clone(),
+        reason,
+    };
+    if offline_mode() {
+        return Err(failed(store::OFFLINE_REASON.into()));
+    }
+    eprintln!("  Cloning {shown} ...");
+    let output = Command::new("git")
+        // Links in a foreign repository could lead to any file or server.
+        .args(["clone", "--depth", "1", "-c", "core.symlinks=false", "--"])
+        .arg(url)
+        .arg(dest)
+        .stdin(Stdio::inherit())
+        .output()
+        .map_err(|e| failed(format!("could not run git: {e}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).replace(url, &shown);
+        let reason = stderr
+            .lines()
+            .find(|line| line.starts_with("fatal:"))
+            .or_else(|| stderr.lines().last())
+            .unwrap_or("no message");
+        return Err(failed(format!("git clone failed: {reason}")));
+    }
+    // Nothing pulls from it, and its config holds the URL with any token.
+    fs::remove_dir_all(dest.join(".git"))?;
+    Ok(())
+}
+
+/// What a registry folder contains.
+struct RegistryContent {
+    usable: usize,
+    invalid: usize,
+    bundles: usize,
+}
+
+/// Checks the registry in `src`, warns about invalid manifests, and copies the rest to `dest` if given.
+/// The weights stay where they are.
+fn read_registry(src: &Path, dest: Option<&Path>) -> Result<RegistryContent, RegistryError> {
+    let target = |path: &Path, dest: &Path| -> io::Result<PathBuf> {
+        let target = dest.join(path.strip_prefix(src).unwrap_or(path));
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        Ok(target)
+    };
+    if let Some(dest) = dest {
+        fs::create_dir_all(dest)?;
+    }
+    let mut content = RegistryContent {
+        usable: 0,
+        invalid: 0,
+        bundles: 0,
+    };
+    for path in find_files(src, 1, is_manifest_file)? {
+        let mut manifest = match read_manifest(&path) {
+            Ok(manifest) => manifest,
+            Err(e) => {
+                eprintln!(
+                    "picgrep: warning: skipping invalid manifest {}: {e}",
+                    path.display()
+                );
+                content.invalid += 1;
+                continue;
+            }
+        };
+        if let Some(dest) = dest {
+            resolve_relative_sources(&mut manifest, path.parent().unwrap_or(src))?;
+            fs::write(target(&path, dest)?, serde_yaml::to_string(&manifest)?)?;
+        }
+        content.usable += 1;
+    }
+    for path in find_files(src, 1, is_bundle_file)? {
+        if let Some(dest) = dest {
+            fs::copy(&path, target(&path, dest)?)?;
+        }
+        content.bundles += 1;
+    }
+    Ok(content)
+}
+
+impl PackageManager {
+    /// Registers a private or third-party registry (local folder, `file://` folder, or Git URL) and
+    /// copies it to `~/.picgrep/registry/<name>/`. Returns the number of usable manifests.
+    ///
+    /// Invalid manifests are skipped with a warning. On any error the configuration and an earlier
+    /// copy of the registry stay as they were.
+    pub fn add_registry(&self, name: &str, url_or_path: &str) -> Result<usize, RegistryError> {
+        validate_name_segment(name)?;
+        if name.eq_ignore_ascii_case(OFFICIAL_REGISTRY) && !is_official_url(url_or_path) {
+            return Err(RegistryError::Registry(format!(
+                "the name `{name}` is reserved for the registry built into picgrep; choose another name"
+            )));
+        }
+        let mut cfg = self.load_config()?;
+        let registry_dir = self.paths().registry_dir();
+        fs::create_dir_all(&registry_dir)?;
+        store::remove_stale_temp_files(&registry_dir);
+
+        let synced = TempDir::reserve_in(&registry_dir);
+        let src = local_path(url_or_path);
+        let content = if is_git_url(url_or_path) {
+            git_clone(url_or_path, &synced.path)?;
+            read_registry(&synced.path, None)?
+        } else if src.is_dir() {
+            read_registry(src, Some(&synced.path))?
+        } else {
+            return Err(RegistryError::Registry(format!(
+                "registry source `{}` is neither a folder nor a Git URL \
+                 (https://, http://, ssh://, git:// or git@)",
+                redact_url(url_or_path)
+            )));
+        };
+        if content.usable == 0 && content.invalid > 0 {
+            return Err(RegistryError::Registry(format!(
+                "registry `{name}` contains no valid manifest"
+            )));
+        }
+        if content.usable + content.bundles == 0 {
+            eprintln!("picgrep: warning: registry `{name}` contains no packages or bundles");
+        }
+
+        cfg.registries.retain(|r| r.name != name);
+        cfg.registries.push(RegistrySource {
+            name: name.to_string(),
+            url: redact_url(url_or_path),
+        });
+        let dest = registry_dir.join(name);
+        let previous = TempDir::reserve_in(&registry_dir);
+        // Not `exists()`: a link to a missing folder is in the way, too.
+        let had_previous = fs::symlink_metadata(&dest).is_ok();
+        if had_previous {
+            store::rename_over(&dest, &previous.path)?;
+        }
+        let replaced = store::rename_over(&synced.path, &dest)
+            .map_err(RegistryError::from)
+            .and_then(|()| self.save_config(&cfg));
+        if let Err(e) = replaced {
+            let _ = fs::remove_dir_all(&dest);
+            if had_previous && store::rename_over(&previous.path, &dest).is_err() {
+                // Better a folder with an odd name than no copy at all.
+                std::mem::forget(previous);
+            }
+            return Err(e);
+        }
+        Ok(content.usable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credentials_are_removed_from_urls() {
+        for (url, clean) in [
+            ("https://user:SECRET@host/a.git", "https://host/a.git"),
+            ("https://SECRET@host", "https://host"),
+            ("https://u:p@ss@host:8080/a@b", "https://host:8080/a@b"),
+            ("https://host/a@b", "https://host/a@b"),
+            ("git@github.com:a/b.git", "git@github.com:a/b.git"),
+            ("C:\\packs\\a@b", "C:\\packs\\a@b"),
+        ] {
+            assert_eq!(redact_url(url), clean);
+        }
+    }
+
+    #[test]
+    fn official_urls() {
+        let official = &default_registries()[0].url;
+        assert!(is_official_url(official));
+        assert!(is_official_url(&format!("{official}.git")));
+        assert!(is_official_url(&format!("{official}/")));
+        assert!(!is_official_url(&format!("{official}-fork")));
+        assert!(!is_official_url("./registry"));
+    }
+
+    fn link_folder(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link).is_ok();
+        // Unlike a symbolic link, a junction needs no special rights.
+        #[cfg(windows)]
+        return Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .is_ok_and(|o| o.status.success());
+    }
+
+    #[test]
+    fn links_to_a_parent_folder_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        // One part at a time, because `mklink` only accepts backslashes.
+        let registry = tmp.path().join("root").join("loop");
+        fs::create_dir_all(registry.join("packages/.git")).unwrap();
+        fs::write(registry.join("packages/manifest.yaml"), "").unwrap();
+        fs::write(registry.join("packages/.git/manifest.yaml"), "").unwrap();
+        assert!(link_folder(&registry, &registry.join("a")));
+        assert!(link_folder(&registry, &registry.join("b")));
+
+        let found = find_files(&tmp.path().join("root"), 1, is_manifest_file).unwrap();
+        assert_eq!(found, [registry.join("packages/manifest.yaml")]);
+        // The user may link a whole registry.
+        let linked = tmp.path().join("linked");
+        fs::create_dir(&linked).unwrap();
+        assert!(link_folder(&registry, &linked.join("mine")));
+        assert_eq!(find_files(&linked, 1, is_manifest_file).unwrap().len(), 1);
+        assert_eq!(find_files(&linked, 0, is_manifest_file).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn downloaded_registries_may_only_use_their_own_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("corp");
+        let folder = root.join("packages/a/b");
+        let check = |url: &str| {
+            let yaml = format!(
+                "id: a/b\nversion: 1.0.0\nlicense: MIT\nrole: detector\ncost: low\nrunner: onnx-yolo\nclasses: [x]\nweights:\n  - {{ name: w.onnx, url: '{url}', sha256: {} }}\n",
+                "a".repeat(64)
+            );
+            let mut manifest = Manifest::from_yaml(&yaml).unwrap();
+            resolve_relative_sources(&mut manifest, &folder).unwrap();
+            check_downloaded_sources(&manifest, &root)
+        };
+        for good in [
+            "https://example.com/w.onnx",
+            "w.onnx",
+            "./w.onnx",
+            "../../../weights/w.onnx",
+        ] {
+            check(good).unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
+        let mut bad = vec![
+            "../../../../secret.onnx",
+            "file:///etc/passwd",
+            "/etc/passwd",
+        ];
+        if cfg!(windows) {
+            bad.extend([
+                r"\\127.0.0.1\share\w.onnx",
+                "//127.0.0.1/share/w.onnx",
+                "C:w.onnx",
+            ]);
+            bad.extend(["file://127.0.0.1/share/w.onnx", r"\w.onnx"]);
+        }
+        for bad in bad {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_clone_keeps_neither_git_folder_nor_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("packages/a/b")).unwrap();
+        fs::write(repo.join("packages/a/b/manifest.yaml"), "x").unwrap();
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+        };
+        if git(&["init", "-q"]).is_err() {
+            eprintln!("skipped: git is not installed");
+            return;
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc", repo.join("link")).unwrap();
+        for args in [
+            &["add", "."][..],
+            &["commit", "-q", "--no-gpg-sign", "-m", "x"],
+        ] {
+            let output = git(args).unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let dest = tmp.path().join("clone");
+        git_clone(&format!("file://{}", repo.display()), &dest).unwrap();
+        assert!(dest.join("packages/a/b/manifest.yaml").is_file());
+        assert!(!dest.join(".git").exists());
+        #[cfg(unix)]
+        assert!(!fs::symlink_metadata(dest.join("link"))
+            .unwrap()
+            .is_symlink());
+        assert!(git_clone("file:///no/such/repo", &tmp.path().join("none")).is_err());
+    }
+}

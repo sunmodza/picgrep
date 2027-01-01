@@ -1326,6 +1326,7 @@ version = "0.3.6"
 dependencies = [
  "hex",
  "picgrep-core",
+ "picgrep-dsl",
  "serde",
  "serde_json",
  "serde_yaml",
