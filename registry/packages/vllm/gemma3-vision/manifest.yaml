@@ -2,7 +2,7 @@ id: vllm/gemma3-vision
 version: 0.1.0
 license: Apache-2.0
 commercial_use: true
-description: Tier-2 HTTP bridge for local vLLM serving Gemma-3 Vision for fast semantic verification after picgrep pre-filtering.
+description: Protocol template for a local vLLM server with Gemma 3 Vision. It works only with your own adapter that speaks the JSON-RPC protocol in docs/ARCHITECTURE.md section 3, because vLLM itself has no such endpoint. The license here covers this template only. The Gemma 3 model is under the Gemma Terms of Use.
 role: open_vocab
 cost: high
 runner: plugin/http

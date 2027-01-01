@@ -1,5 +1,5 @@
 id: yolo/coco-nano
-version: 1.0.0
+version: 1.0.1
 license: Apache-2.0
 commercial_use: true
 description: Ultra-lightweight 80-class COCO detector (Megvii YOLOX-Nano, 3.5 MB) for laptops, edge, and CCTV.
@@ -60,7 +60,7 @@ classes:
   - wine_glass
   - cup
   - fork
-  - coco_class_43
+  - knife
   - spoon
   - bowl
   - banana
@@ -93,11 +93,13 @@ classes:
   - book
   - clock
   - vase
-  - coco_class_76
+  - scissors
   - teddy_bear
   - hair_drier
   - toothbrush
 aliases:
+  coco_class_43: knife
+  coco_class_76: scissors
   couch: sofa
   mug: cup
   phone: cell_phone
