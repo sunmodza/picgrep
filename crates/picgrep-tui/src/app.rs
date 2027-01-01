@@ -18,6 +18,9 @@ use crate::autocomplete::{apply_suggestion, suggest_with, Suggestion};
 /// Rows that PageUp and PageDown move the match list.
 const MATCH_SCROLL_ROWS: usize = 10;
 
+/// Lines for a warning in the scope box. Two hold a long path on an 80 column terminal.
+const WARNING_LINES: u16 = 2;
+
 /// What `picgrep -i` starts with.
 #[derive(Debug, Clone, Default)]
 pub struct InteractiveOptions {
@@ -228,6 +231,14 @@ impl TuiApp {
         }
         match compile_query_with(&self.query, &self.manifests, &self.preferences) {
             Ok(mut rq) => {
+                let usable = self
+                    .engine
+                    .as_ref()
+                    .map(|engine| engine.check_packages(&rq));
+                if let Some(Err(err)) = usable {
+                    self.diagnostic = DiagnosticState::Invalid(err.to_string());
+                    return;
+                }
                 // The box has few lines, so the notes that matter on every run come first.
                 rq.notes.sort_by_key(|n| !n.kind.always_shown());
                 let stages = rq
@@ -326,15 +337,31 @@ impl TuiApp {
         }
     }
 
+    /// The first warning of the last search, while its results belong to the current query.
+    fn warning_text(&self) -> Option<String> {
+        if self.results_query.as_ref() != Some(&self.query) {
+            return None;
+        }
+        let (first, more) = self.warnings.split_first()?;
+        let more = match more.len() {
+            0 => String::new(),
+            n => format!(" (and {n} more)"),
+        };
+        Some(format!("    warning{more}: {first}"))
+    }
+
     /// Renders the full TUI layout onto a `ratatui::Frame`.
     pub fn render(&self, f: &mut Frame<'_>) {
+        let warning = self.warning_text();
+        // Extra lines, so that a warning does not push out the plan or a note.
+        let warning_lines = if warning.is_some() { WARNING_LINES } else { 0 };
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3), // Query input bar
-                Constraint::Length(5), // Static scope diagnostic & plan banner
-                Constraint::Min(8),    // Split: Autocomplete | Live matches
-                Constraint::Length(1), // Keybind footer
+                Constraint::Length(3),                 // Query input bar
+                Constraint::Length(5 + warning_lines), // Static scope diagnostic & plan banner
+                Constraint::Min(8),                    // Split: Autocomplete | Live matches
+                Constraint::Length(1),                 // Keybind footer
             ])
             .split(f.area());
 
@@ -368,32 +395,30 @@ impl TuiApp {
                 },
             ) => {
                 let mut msg = format!("OK  Plan: {plan_summary}");
-                let mut color = Color::Green;
-                let is_current = self.results_query.as_ref() == Some(&self.query);
-                if let (true, [first, more @ ..]) = (is_current, &self.warnings[..]) {
-                    let more = match more.len() {
-                        0 => String::new(),
-                        n => format!(" (and {n} more)"),
-                    };
-                    msg.push_str(&format!("\n    warning{more}: {first}"));
-                    color = Color::Yellow;
-                }
                 for n in notes {
                     msg.push_str(&format!("\n    note: {n}"));
                 }
-                (msg, color)
+                (msg, Color::Green)
             }
             (None, DiagnosticState::Invalid(err)) => (err.clone(), Color::Red),
         };
+        let diag_block = Block::default()
+            .borders(Borders::ALL)
+            .title(" Static Scope Check ");
+        let [diag_area, warning_area] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(warning_lines)])
+                .areas(diag_block.inner(chunks[1]));
+        f.render_widget(diag_block, chunks[1]);
         let diag_widget = Paragraph::new(diag_text)
             .style(Style::default().fg(diag_color))
-            .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" Static Scope Check "),
-            );
-        f.render_widget(diag_widget, chunks[1]);
+            .wrap(Wrap { trim: false });
+        f.render_widget(diag_widget, diag_area);
+        if let Some(warning) = warning {
+            let warning_widget = Paragraph::new(warning)
+                .style(Style::default().fg(Color::Yellow))
+                .wrap(Wrap { trim: false });
+            f.render_widget(warning_widget, warning_area);
+        }
 
         // 3. Middle split: Autocomplete suggestions (left) & Live Matches (right)
         let mid = Layout::default()

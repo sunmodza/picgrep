@@ -7,8 +7,8 @@ use picgrep_core::{
     InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths, SceneTag, WeightSource,
 };
 use picgrep_engine::{
-    advise_query_with, pack_preferences, EngineError, ExecutionPlan, SearchEngine, SearchInput,
-    SearchOptions, WarningKind,
+    advise_query_with, pack_preferences, EngineError, ExecutionPlan, PlanReadiness,
+    QueryPlanReport, SearchEngine, SearchInput, SearchOptions, WarningKind,
 };
 use picgrep_runners::RunnerError;
 
@@ -225,7 +225,7 @@ fn a_broken_package_only_fails_the_queries_that_need_it() {
     let paths = PicgrepPaths::from_root(tmp.path().join("home"));
     let cache = Arc::new(CacheStore::open_in_memory().unwrap());
     let engine = SearchEngine::from_installed(
-        vec![color, future],
+        vec![color.clone(), future.clone()],
         &paths,
         &PicgrepConfig::default(),
         cache,
@@ -240,7 +240,36 @@ fn a_broken_package_only_fails_the_queries_that_need_it() {
             err.to_string().contains("picgrep remove new/model"),
             "{err}"
         );
+        // Both kinds of plan say the same.
+        let refused = engine.plan_query(query).unwrap_err();
+        assert_eq!(refused.to_string(), err.to_string());
+        let advice = advise(query, &[color.clone(), future.clone()]);
+        assert_eq!(advice.readiness, PlanReadiness::NeedsQueryFix, "{query}");
+        assert_eq!(advice.warnings, [err.to_string()]);
     }
+    assert!(engine.plan_query("red").is_ok());
+    let advice = advise("red", &[color.clone(), future]);
+    assert_eq!(advice.readiness, PlanReadiness::Ready);
+
+    // An ONNX pack without weights, as the object, as its attribute and for text.
+    let cats = manifest("no/weights", "detector", "onnx-yolo", &["cat"]);
+    let dogs = manifest("my/dogs", "detector", "builtin/quality", &["dog"]);
+    let mood = manifest("no/mood", "enricher", "onnx-enricher", &["happy"]);
+    let ocr = manifest("no/ocr", "ocr", "onnx-ocr", &[]);
+    for (query, packs) in [
+        ("red cat", vec![color.clone(), cats]),
+        ("happy dog", vec![dogs, mood]),
+        ("red text:\"a\"", vec![color, ocr]),
+    ] {
+        let broken = packs[1].id.clone();
+        let advice = advise(query, &packs);
+        assert_eq!(advice.readiness, PlanReadiness::NeedsQueryFix, "{query}");
+        assert!(advice.warnings[0].contains(&broken), "{query}");
+    }
+}
+
+fn advise(query: &str, installed: &[Manifest]) -> QueryPlanReport {
+    advise_query_with(query, installed, &[], &[], &Default::default()).unwrap()
 }
 
 #[test]

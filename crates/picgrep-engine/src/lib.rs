@@ -299,9 +299,20 @@ impl SearchEngine {
             })
     }
 
+    /// Fails if `query` needs an installed package that this picgrep cannot use.
+    pub fn check_packages(&self, query: &ResolvedQuery) -> Result<(), EngineError> {
+        let mut needed = query.requirements.iter().map(|r| &r.package_id);
+        match needed.find(|id| self.unusable.contains_key(*id)) {
+            Some(id) => self.runner(id).map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
     /// Compiles and plans a query without executing it (Dry-Run Plan), factoring in provider-scoped adaptive timings.
+    /// Like a search, it fails if the query needs a package that cannot be used.
     pub fn plan_query(&self, query: &str) -> Result<(ResolvedQuery, ExecutionPlan), EngineError> {
         let resolved = compile_query_with(query, &self.manifests, &self.preferences)?;
+        self.check_packages(&resolved)?;
         let timings = self
             .cache
             .get_timings_for_provider(&self.provider)

@@ -565,6 +565,54 @@ mod tests {
     }
 
     #[test]
+    fn a_warning_hides_neither_the_plan_nor_the_fallback_note() {
+        let mut manifests = test_manifests();
+        let mut clip = pack("clip/open", "onnx-clip", &[]);
+        clip.role = Role::OpenVocab;
+        manifests.push(clip);
+        let mut app = app_with(manifests, "unicorn");
+        let before = draw(&app, 80, 24).0;
+        assert!(before.contains("OK  Plan: clip/open"), "{before}");
+        assert!(before.contains("note: term `unicorn` not in"), "{before}");
+
+        app.results_query = Some("unicorn".into());
+        let folder = "C:/Users/User/Pictures/holiday-2024/originals";
+        app.warnings = vec![format!("{folder}: No such file or directory"), "x".into()];
+        let after = draw(&app, 80, 24).0;
+        for line in before.lines().skip(3).take(4) {
+            assert!(after.contains(line), "{line}\n{after}");
+        }
+        for part in ["warning (and 1 more): ", folder, "directory"] {
+            assert!(after.contains(part), "{after}");
+        }
+    }
+
+    #[test]
+    fn a_pack_that_cannot_be_used_is_shown_before_the_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifests = vec![
+            pack("core/quality", "builtin/quality", &["blur"]),
+            pack("my/bad", "onnx-from-the-future", &["widget"]),
+        ];
+        let paths = PicgrepPaths::from_root(dir.path());
+        let cache = Arc::new(CacheStore::open_in_memory().unwrap());
+        let config = PicgrepConfig::default();
+        let engine = SearchEngine::from_installed(manifests.clone(), &paths, &config, cache);
+        let mut app = app_with(manifests, "blur");
+        app.engine = Some(engine.unwrap());
+        app.clear_query();
+        type_text(&mut app, "widget");
+        let screen = draw(&app, 100, 24).0;
+        assert!(
+            screen.contains("package `my/bad` cannot be used"),
+            "{screen}"
+        );
+        app.clear_query();
+        type_text(&mut app, "blur");
+        assert!(draw(&app, 100, 24).0.contains("OK  Plan"));
+    }
+
+    #[test]
     fn a_failed_search_shows_the_reason_instead_of_old_matches() {
         let dir = tempfile::tempdir().unwrap();
         write_flat_and_sharp(dir.path());
