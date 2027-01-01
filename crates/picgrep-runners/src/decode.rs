@@ -1266,6 +1266,10 @@ mod decode_extra_tests {
                 "{len} bytes"
             );
         }
+        // The current decoder fills every pixel itself, so the images above cannot show a missing reset.
+        for len in [3, 8, 9] {
+            assert_eq!(zeroed(vec![0xAB; 8], len), vec![0; len]);
+        }
     }
 
     #[test]
