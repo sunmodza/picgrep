@@ -184,6 +184,23 @@ fn stdio_plugin_that_exits_without_answering_reports_its_stderr() {
 }
 
 #[test]
+fn stdio_plugin_may_print_blank_lines() {
+    let out = run(
+        stdio(&[
+            Step::Print(""),
+            Step::ReadLine,
+            Step::Print(INIT),
+            Step::Print(""),
+            Step::ReadLine,
+            Step::Print(ONE_OUTPUT),
+        ]),
+        &image(),
+    )
+    .unwrap();
+    assert_eq!(out[0].detections[0].label, "widget");
+}
+
+#[test]
 fn stdio_plugin_with_too_few_outputs_is_an_error() {
     let err = run(
         stdio(&[
@@ -264,9 +281,9 @@ fn http_plugin_with_too_few_outputs_is_an_error() {
 
 // ---- Unix socket ----
 
+/// Runs one image against a Unix socket server that sends `reply` and closes the connection.
 #[cfg(unix)]
-#[test]
-fn unix_socket_plugin_with_too_few_outputs_is_an_error() {
+fn run_unix_socket(reply: &'static str) -> RunnerError {
     use std::os::unix::net::UnixListener;
     let tmp = tempfile::tempdir().unwrap();
     let socket = tmp.path().join("plugin.sock");
@@ -276,7 +293,7 @@ fn unix_socket_plugin_with_too_few_outputs_is_an_error() {
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
-        writeln!(reader.get_mut(), "{NO_OUTPUTS}").unwrap();
+        reader.get_mut().write_all(reply.as_bytes()).unwrap();
         line
     });
     let spec = PluginSpec {
@@ -287,5 +304,20 @@ fn unix_socket_plugin_with_too_few_outputs_is_an_error() {
     };
     let err = run(spec, &image()).unwrap_err();
     assert!(server.join().unwrap().contains("\"method\":\"infer\""));
-    assert!(err.to_string().contains("0 outputs for 1 images"), "{err}");
+    err
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_socket_plugin_with_too_few_outputs_is_an_error() {
+    let err = run_unix_socket(NO_OUTPUTS).to_string();
+    assert!(err.contains("0 outputs for 1 images"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_socket_plugin_that_closes_without_answering_is_named() {
+    let err = run_unix_socket("").to_string();
+    assert!(err.contains("closed the connection"), "{err}");
+    assert!(err.contains("test/pack"), "{err}");
 }

@@ -1,6 +1,8 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -70,15 +72,29 @@ impl RpcResponse<InferResult> {
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Long on purpose: a local vision-language model can need minutes for one answer.
-const READ_TIMEOUT: Duration = Duration::from_secs(600);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(600);
+/// Only ends the threads of requests that were given up; [`ANSWER_TIMEOUT`] comes long before.
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 const STDERR_TAIL_BYTES: usize = 2048;
+
+static SHOW_STDERR: AtomicBool = AtomicBool::new(true);
+
+/// Turns the live output of plugin stderr on (the default) or off for the whole process. A full-screen
+/// program has to turn it off, because the text would land on its display. Error messages quote the
+/// end of stderr either way.
+pub fn show_plugin_stderr(show: bool) {
+    SHOW_STDERR.store(show, Ordering::Relaxed);
+}
 
 /// Tier-2 Isolated External Plugin Runner (JSON-RPC 2.0 over stdio / Unix socket / local HTTP).
 pub struct PluginRunner {
     manifest: Manifest,
     spec: PluginSpec,
     trusted: bool,
+    answer_timeout: Duration,
+    /// When the plugin server last answered any request.
+    last_answer: Mutex<Option<Instant>>,
 }
 
 impl PluginRunner {
@@ -94,6 +110,8 @@ impl PluginRunner {
             manifest,
             spec,
             trusted,
+            answer_timeout: ANSWER_TIMEOUT,
+            last_answer: Mutex::new(None),
         })
     }
 
@@ -165,18 +183,56 @@ impl PluginRunner {
             })?;
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(CONNECT_TIMEOUT)
-            .timeout_read(READ_TIMEOUT)
+            .timeout_read(SOCKET_TIMEOUT)
             .build();
-        let resp = agent
-            .post(endpoint)
-            .send_json(serde_json::to_value(infer_request(
-                1, batch, conf_floor, prompts,
-            ))?)
-            .map_err(|e| RunnerError::PluginRpc(format!("HTTP plugin call failed: {e}")))?;
-        let body: RpcResponse<InferResult> = resp
-            .into_json()
-            .map_err(|e| RunnerError::PluginRpc(format!("HTTP plugin JSON decode failed: {e}")))?;
-        body.into_outputs()
+        let post = agent.post(endpoint);
+        let req = serde_json::to_value(infer_request(1, batch, conf_floor, prompts))?;
+        self.ask_server(move || {
+            post.send_json(req)
+                .map_err(|e| RunnerError::PluginRpc(format!("HTTP plugin call failed: {e}")))?
+                .into_json()
+                .map_err(|e| RunnerError::PluginRpc(format!("HTTP plugin JSON decode failed: {e}")))
+        })
+    }
+
+    /// Runs one request to a plugin server and waits for the answer. There is one open request per
+    /// CPU thread and many servers work on one at a time, so the time limit starts again whenever the
+    /// server answers any of them. Otherwise it would also count the time spent in the server's queue.
+    fn ask_server(
+        &self,
+        ask: impl FnOnce() -> Result<RpcResponse<InferResult>, RunnerError> + Send + 'static,
+    ) -> Result<Vec<InferenceOutput>, RunnerError> {
+        let started = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(ask());
+        });
+        loop {
+            let last_answer = self.last_answer.lock().ok().and_then(|t| *t);
+            let active = last_answer.map_or(started, |t| t.max(started));
+            let left = (active + self.answer_timeout).saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(answer) => {
+                    let answer = answer?;
+                    if let Ok(mut t) = self.last_answer.lock() {
+                        *t = Some(Instant::now());
+                    }
+                    return answer.into_outputs();
+                }
+                Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(RunnerError::PluginRpc(format!(
+                        "plugin `{}` at {:?} sent no answer for {:?}",
+                        self.manifest.id,
+                        self.spec.endpoint.as_deref().unwrap_or(""),
+                        self.answer_timeout
+                    )));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(RunnerError::PluginRpc("plugin request failed".into()));
+                }
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -191,16 +247,22 @@ impl PluginRunner {
             RunnerError::PluginRpc("Unix socket plugin must specify `endpoint`".into())
         })?;
         let mut stream = UnixStream::connect(endpoint)?;
-        stream.set_read_timeout(Some(READ_TIMEOUT))?;
-        let req = infer_request(1, batch, conf_floor, prompts);
-        writeln!(stream, "{}", serde_json::to_string(&req)?)?;
-        stream.flush()?;
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
-        let body: RpcResponse<InferResult> = serde_json::from_str(line.trim())
-            .map_err(|e| RunnerError::PluginRpc(format!("invalid infer response: {e}")))?;
-        body.into_outputs()
+        stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
+        let req = serde_json::to_string(&infer_request(1, batch, conf_floor, prompts))?;
+        let id = self.manifest.id.clone();
+        self.ask_server(move || {
+            writeln!(stream, "{req}")?;
+            stream.flush()?;
+            let line = read_answer(&mut BufReader::new(stream))
+                .map_err(|e| RunnerError::PluginRpc(format!("reading from plugin `{id}`: {e}")))?
+                .ok_or_else(|| {
+                    RunnerError::PluginRpc(format!(
+                        "plugin `{id}` closed the connection without answering `infer`"
+                    ))
+                })?;
+            serde_json::from_str(line.trim())
+                .map_err(|e| RunnerError::PluginRpc(format!("invalid infer response: {e}")))
+        })
     }
 
     #[cfg(not(unix))]
@@ -282,6 +344,18 @@ fn absolute_path_string(path: &Path) -> String {
         .into_owned()
 }
 
+/// Reads the next line that is not blank. `None` means that the other side closed the stream.
+fn read_answer(reader: &mut impl BufRead) -> io::Result<Option<String>> {
+    let mut line = String::new();
+    while reader.read_line(&mut line)? > 0 {
+        if !line.trim().is_empty() {
+            return Ok(Some(line));
+        }
+        line.clear();
+    }
+    Ok(None)
+}
+
 /// A running stdio plugin. Dropping it ends the process, so no error path leaves one behind.
 struct PluginProcess {
     package_id: String,
@@ -330,15 +404,12 @@ impl PluginProcess {
             Some(stdin) => writeln!(stdin, "{line}").and_then(|()| stdin.flush()),
             None => Err(io::ErrorKind::BrokenPipe.into()),
         };
-        let mut reply = String::new();
         // A plugin that has already exited breaks the pipe; its exit status explains more than that.
-        if sent.is_ok() {
-            self.stdout.read_line(&mut reply)?;
-        }
-        if reply.trim().is_empty() {
-            return Err(self.no_answer_error(req.method, sent.err()));
-        }
-        Ok(reply)
+        let reply = match sent {
+            Ok(()) => read_answer(&mut self.stdout)?.ok_or(None),
+            Err(e) => Err(Some(e)),
+        };
+        reply.map_err(|send_error| self.no_answer_error(req.method, send_error))
     }
 
     fn no_answer_error(&mut self, method: &str, send_error: Option<io::Error>) -> RunnerError {
@@ -408,7 +479,7 @@ impl Drop for PluginProcess {
     }
 }
 
-/// Passes the plugin's stderr on to ours and remembers the end of it for error messages.
+/// Passes the plugin's stderr on to ours (see [`show_plugin_stderr`]) and remembers the end of it for error messages.
 /// It has to be read all the time: a full pipe would block the plugin.
 fn forward_stderr(mut src: impl Read, tail: &Mutex<Vec<u8>>) {
     let mut buf = [0u8; 4096];
@@ -419,11 +490,127 @@ fn forward_stderr(mut src: impl Read, tail: &Mutex<Vec<u8>>) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => return,
         };
-        let _ = io::stderr().write_all(&buf[..n]);
+        if SHOW_STDERR.load(Ordering::Relaxed) {
+            let _ = io::stderr().write_all(&buf[..n]);
+        }
         if let Ok(mut tail) = tail.lock() {
             tail.extend_from_slice(&buf[..n]);
             let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
             tail.drain(..excess);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+
+    const ANSWER: &str =
+        r#"{"result":{"outputs":[{"detections":[],"scene_tags":[],"ocr_spans":[]}]}}"#;
+
+    /// Takes `requests` connections at once, but answers them one after the other.
+    /// Without `delay` it never answers.
+    fn slow_server(requests: usize, delay: Option<Duration>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let open: Vec<_> = (0..requests)
+                .map(|_| listener.accept().unwrap().0)
+                .collect();
+            let Some(delay) = delay else {
+                thread::sleep(Duration::from_secs(60));
+                return;
+            };
+            for stream in open {
+                let mut reader = BufReader::new(stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let line = line.trim().to_ascii_lowercase();
+                    if let Some(v) = line.strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                thread::sleep(delay);
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ANSWER}",
+                    ANSWER.len()
+                )
+                .unwrap();
+            }
+        });
+        endpoint
+    }
+
+    fn http_runner(endpoint: &str, answer_timeout: Duration) -> PluginRunner {
+        let manifest = Manifest::from_yaml(&format!(
+            "id: test/slow\nversion: 1.0.0\nlicense: MIT\ndescription: test\nrole: detector\ncost: high\nrunner: plugin/http\nclasses: [widget]\nplugin:\n  transport: http\n  endpoint: {endpoint}\n"
+        ))
+        .unwrap();
+        PluginRunner {
+            spec: manifest.plugin.clone().unwrap(),
+            manifest,
+            trusted: true,
+            answer_timeout,
+            last_answer: Mutex::new(None),
+        }
+    }
+
+    fn image() -> DecodedImage {
+        DecodedImage {
+            path: "a.png".into(),
+            width: 1,
+            height: 1,
+            rgb: vec![0; 3],
+        }
+    }
+
+    #[test]
+    fn time_in_the_queue_of_a_busy_server_does_not_count_as_silence() {
+        // The last answer comes after 4 s, later than the limit of 2.5 s for a silent server.
+        let endpoint = slow_server(5, Some(Duration::from_millis(800)));
+        let runner = http_runner(&endpoint, Duration::from_millis(2500));
+        thread::scope(|s| {
+            let calls: Vec<_> = (0..5)
+                .map(|_| s.spawn(|| runner.infer_batch(&[&image()], 0.1, &[])))
+                .collect();
+            for call in calls {
+                assert_eq!(call.join().unwrap().unwrap().len(), 1);
+            }
+        });
+    }
+
+    #[test]
+    fn a_silent_server_is_an_error_that_names_the_plugin() {
+        let runner = http_runner(&slow_server(1, None), Duration::from_millis(300));
+        let err = runner
+            .infer_batch(&[&image()], 0.1, &[])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("test/slow") && err.contains("300ms"), "{err}");
+    }
+
+    #[test]
+    fn blank_lines_are_not_the_end_of_the_output() {
+        let mut src = "\n  \r\nanswer\n\n".as_bytes();
+        assert_eq!(read_answer(&mut src).unwrap().as_deref(), Some("answer\n"));
+        assert_eq!(read_answer(&mut src).unwrap(), None);
+    }
+
+    #[test]
+    fn hidden_stderr_is_still_kept_for_error_messages() {
+        show_plugin_stderr(false);
+        let tail = Mutex::new(Vec::new());
+        forward_stderr("No module named mock".as_bytes(), &tail);
+        show_plugin_stderr(true);
+        assert_eq!(*tail.lock().unwrap(), b"No module named mock");
     }
 }

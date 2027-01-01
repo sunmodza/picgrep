@@ -38,7 +38,7 @@ pub use onnx_extra::{
     OnnxSiglipRunner,
 };
 use picgrep_core::{Detection, InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths};
-pub use plugin::PluginRunner;
+pub use plugin::{show_plugin_stderr, PluginRunner};
 pub use validate::{
     validate_pack_live, PackValidationReport, TensorSignature, SUPPORTED_ONNX_RUNNERS,
 };
