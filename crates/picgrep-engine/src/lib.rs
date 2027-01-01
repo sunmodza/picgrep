@@ -25,7 +25,10 @@ pub use advisor::{
     pack_for_term, AdvisoryStage, ClauseAnalysis, ClauseCoverage, PackSummary, PlanReadiness,
     QueryPlanReport, VlmRequirement, STARTER_PACKS,
 };
-pub use contact_sheet::{check_contact_sheet, generate_contact_sheet, ContactSheetOptions};
+pub use contact_sheet::{
+    check_contact_sheet, generate_contact_sheet, render_contact_sheet, ContactSheetOptions,
+    RenderedSheet,
+};
 pub use discover::missing_paths;
 use discover::Chunks;
 pub use error::EngineError;

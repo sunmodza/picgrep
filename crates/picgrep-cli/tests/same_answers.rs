@@ -69,6 +69,21 @@ fn suggested_pack(hint: &str) -> Option<String> {
     Some(pack.to_string())
 }
 
+/// An error without the part of its advice that differs: the CLI names a command and the server a tool.
+fn common_error(error: &str) -> String {
+    let lines = error.trim_end().lines();
+    let lines = lines.filter(|line| !line.starts_with("help: `picgrep_plan`"));
+    let lines = lines.map(|line| line.split("; install it with ").next().unwrap());
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// The interactive mode shows an error without the pack that is missing, and with other help instead.
+fn without_help(error: &str) -> String {
+    let lines = error.trim_end().lines();
+    let lines = lines.filter(|line| !line.contains("help: ") && line.trim() != "|");
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 fn ask_cli(home: &Path, photos: &Path, case: &Case) -> Answer {
     let mut command = picgrep(home, photos);
     command.args(["-r", "--json"]);
@@ -96,7 +111,7 @@ fn ask_cli(home: &Path, photos: &Path, case: &Case) -> Answer {
         };
         // Only the CLI has a flag for offline use, which this remark explains.
         let error = error.split("\npicgrep: offline/sandbox note").next();
-        return Answer::Failed(error.unwrap().trim_end().to_string());
+        return Answer::Failed(common_error(error.unwrap()));
     }
     let mut matches: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(i32::from(matches.is_empty())));
@@ -152,7 +167,7 @@ fn ask_mcp(home: &Path, photos: &Path, cases: &[Case]) -> Vec<Answer> {
         let result = &answer["result"];
         let text = result["content"][0]["text"].as_str().unwrap();
         if result["isError"] == true {
-            return Answer::Failed(text.trim_end().to_string());
+            return Answer::Failed(common_error(text));
         }
         let result: Value = serde_json::from_str(text).unwrap();
         let mut notes = BTreeSet::new();
@@ -196,7 +211,7 @@ fn check_tui(home: &Path, photos: &Path, query: &str, expected: &Answer) {
                 DiagnosticState::Invalid(text) => text,
                 _ => app.search_error.unwrap_or_default(),
             };
-            assert_eq!(shown.trim_end(), error, "{query}");
+            assert_eq!(without_help(&shown), without_help(error), "{query}");
         }
         Answer::Found { matches, notes, .. } => {
             let file_name = |path: &Path| path.file_name().unwrap().to_str().unwrap().to_string();
@@ -316,6 +331,7 @@ fn a_new_home_gives_the_same_answers() {
     for (answer, code) in answers[9..].iter().zip(["E0", "E105", "E102"]) {
         assert!(error(answer).contains(code), "{answer:?}");
     }
+    assert!(error(&answers[10]).contains("`yolo/coco` knows `person`"));
 }
 
 #[test]
@@ -352,12 +368,13 @@ fn installed_packs_give_the_same_answers() {
         &[
             query("blur person"),
             query("blur hands_up"),
-            query("blur zebra>=2 | red"),
+            query("blur zebra{2,} | red"),
             query("blur wombat | blue"),
             query("nope:cat"),
         ],
     );
     assert_eq!(count(&answers[0]), 0);
+    assert_eq!(answers[2..4].iter().map(count).collect::<Vec<_>>(), [2, 1]);
     let Answer::Found {
         notes, suggested, ..
     } = &answers[1]

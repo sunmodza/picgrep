@@ -13,8 +13,9 @@ use picgrep_engine::{
     needed_packs, pack_for_term, pack_preferences, rank_records, ContactSheetOptions, EngineError,
     ExitCode, MatchRecord, SearchEngine, SearchOptions, STARTER_PACKS,
 };
+use picgrep_mcp::advice::{describe_query_error, ignored_preferences};
 use picgrep_registry::starter::{built_in_packs, load_embedded_manifests, BUILT_IN_PACKS};
-use picgrep_registry::{InstallOptions, PackageManager, PackageSource};
+use picgrep_registry::{InstallOptions, PackageManager, PackageSource, RegistryError};
 use picgrep_runners::{compute_visual_embedding, decode_image_file_with_limit};
 use picgrep_tui::InteractiveOptions;
 
@@ -199,12 +200,20 @@ fn run_query(
         CacheStore::open_or_recreate(&paths.cache_db())
     };
     let cache = Arc::new(cache.map_err(failed)?);
+    let usable = manifests.iter().map(|m| (m.role, m.id.as_str()));
+    let ignored_preferences = ignored_preferences(paths, &config, usable);
     let engine = SearchEngine::from_installed(manifests, paths, &config, cache).map_err(failed)?;
     // Before stdin is read: a mistake in the query should not wait for the paths.
     let (resolved, plan) = engine
         .plan_query(query)
-        .map_err(|e| query_error(&e, auto_install_disabled(cli)))?;
+        .map_err(|e| query_error(&e, cli, &pm))?;
     suggest_packs(&resolved.notes, cli, &pm);
+    for ignored in ignored_preferences {
+        let used = resolved.requirements.iter();
+        if ignored.matters_for(used.map(|pack| (pack.role, pack.package_id.as_str()))) {
+            errln!("warning: {}", ignored.message);
+        }
+    }
 
     // `--explain` without paths on a terminal only shows the plan.
     if cli.explain && cli.paths.is_empty() && !input::reads_stdin(&cli.paths) {
@@ -236,7 +245,7 @@ fn run_query(
     let summary = match searched {
         // Something was found, or nothing would have been printed.
         Err(EngineError::Cancelled) => return Ok(search_exit_code(true, &opts)),
-        searched => searched.map_err(|e| query_error(&e, auto_install_disabled(cli)))?,
+        searched => searched.map_err(|e| query_error(&e, cli, &pm))?,
     };
 
     let has_matches = match keep {
@@ -272,12 +281,13 @@ fn search_exit_code(has_matches: bool, opts: &SearchOptions) -> ExitCode {
     }
 }
 
-fn query_error(e: &EngineError, auto_install_disabled: bool) -> String {
+fn query_error(e: &EngineError, cli: &Cli, pm: &PackageManager) -> String {
     let EngineError::Dsl(dsl) = e else {
         return failed(e);
     };
-    let mut message = dsl.to_string();
-    if auto_install_disabled && (message.contains("E102") || message.contains("E105")) {
+    let install = |id: &str| format!("install it with `picgrep install {id}`");
+    let mut message = describe_query_error(dsl, pm, cli.commercial_only, install);
+    if auto_install_disabled(cli) && (message.contains("E102") || message.contains("E105")) {
         message.push_str(
             "\npicgrep: offline/sandbox note: automatic model downloads are disabled (`PICGREP_OFFLINE=1` / `--no-auto-install`). Run `picgrep setup` once with network access to preload weights, or use zero-ML offline filters (`-blur`, `-dark`, `red`/`blue`, `landscape`, `hd`, `--similar <img.jpg>`).",
         );
@@ -444,6 +454,7 @@ fn suggest_packs(notes: &[ScopeNote], cli: &Cli, pm: &PackageManager) {
 fn auto_install(needed: &[String], cli: &Cli, pm: &PackageManager) -> bool {
     let opts = InstallOptions {
         commercial_only: cli.commercial_only,
+        keep_local: true,
         ..Default::default()
     };
     let mut installed_any = false;
@@ -464,6 +475,10 @@ fn auto_install(needed: &[String], cli: &Cli, pm: &PackageManager) -> bool {
                     );
                 }
                 installed_any = true;
+            }
+            // `--commercial-only` leaves it out, so it counted as missing.
+            Err(err @ RegistryError::LocalPackage(_)) => {
+                errln!("picgrep: warning: `{pkg_id}` was not installed: {err}");
             }
             Err(err) => {
                 errln!("picgrep: warning: auto-install of `{pkg_id}` failed (offline or sandboxed network?): {err}");

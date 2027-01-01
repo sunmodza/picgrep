@@ -1,5 +1,6 @@
 //! Model Context Protocol (MCP) JSON-RPC 2.0 stdio server (`picgrep mcp`, FR-5.5).
 
+pub mod advice;
 mod arguments;
 mod server;
 
@@ -8,16 +9,17 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use advice::{describe_query_error, ignored_preferences};
 use arguments::Arguments;
 use picgrep_cache::CacheStore;
 use picgrep_core::{
     validate_package_id, BundleManifest, PicgrepConfig, PicgrepPaths, PreprocessSpec, Role,
 };
-use picgrep_dsl::ScopeNote;
+use picgrep_dsl::{ResolvedQuery, ScopeNote};
 use picgrep_engine::{
-    advise_search, check_contact_sheet, generate_contact_sheet, missing_paths, pack_for_term,
-    pack_preferences, rank_records, ContactSheetOptions, MatchRecord, SearchEngine, SearchInput,
-    SearchOptions, WarningKind, Warnings,
+    advise_search, check_contact_sheet, missing_paths, pack_for_term, pack_preferences,
+    rank_records, render_contact_sheet, ContactSheetOptions, EngineError, MatchRecord,
+    SearchEngine, SearchInput, SearchOptions, WarningKind, Warnings,
 };
 use picgrep_registry::{
     redact_manifest, CustomPackSpec, InstallOptions, PackAddition, PackageManager, PackageSource,
@@ -195,7 +197,7 @@ fn define_tools() -> Value {
         {
             "name": "picgrep_install",
             "title": "Install Registry Model Pack",
-            "description": "Install a model pack such as `clip/open` or `ocr/english`, or a bundle such as `@bundle/starter`, from the registry. Find ids with `picgrep_packs` or `picgrep_plan`; use `picgrep_add_pack` for your own ONNX model. Downloads the model files, which can be hundreds of MB, checks their SHA-256 and writes below `PICGREP_HOME/packages` and `PICGREP_HOME/weights`. Refuses packs that run external programs (Tier-2) and manifest files; the user installs those in a terminal. With PICGREP_OFFLINE set, only packs that need no download can be installed. Returns JSON `{ \"package\": ..., \"installed_count\": N, \"installed\": [...] }`.",
+            "description": "Install a model pack such as `clip/open` or `ocr/english`, or a bundle such as `@bundle/starter`, from the registry. Find ids with `picgrep_packs` or `picgrep_plan`; use `picgrep_add_pack` for your own ONNX model. Downloads the model files, which can be hundreds of MB, checks their SHA-256 and writes below `PICGREP_HOME/packages` and `PICGREP_HOME/weights`. Refuses packs that run external programs (Tier-2) and manifest files; the user installs those in a terminal. Never replaces a pack that the user added from a file or a model of their own. With PICGREP_OFFLINE set, only packs that need no download can be installed. Returns JSON `{ \"package\": ..., \"installed_count\": N, \"installed\": [...] }`.",
             "annotations": {
                 "title": "Install Registry Model Pack",
                 "readOnlyHint": false,
@@ -509,6 +511,21 @@ fn text(e: impl ToString) -> String {
     e.to_string()
 }
 
+/// Like [`text`], and names the packs that a query needs.
+fn query_error(error: &EngineError, pm: &PackageManager) -> String {
+    let EngineError::Dsl(dsl) = error else {
+        return error.to_string();
+    };
+    let install = |id: &str| format!("install it with `picgrep_install` (package `{id}`)");
+    let mut message = describe_query_error(dsl, pm, false, install);
+    let is_unknown = |code: &str| matches!(code, "E103" | "E105");
+    let names_pack = message.contains("`picgrep_install`");
+    if !names_pack && dsl.diagnostics.iter().any(|d| is_unknown(&d.code)) {
+        message.push_str("help: `picgrep_plan` shows which packs or models this query needs\n");
+    }
+    message
+}
+
 fn tool_ok(payload: Value) -> Value {
     json!({
         "content": [{ "type": "text", "text": payload.to_string() }],
@@ -659,7 +676,9 @@ fn tool_install(args: &Arguments, paths: &PicgrepPaths) -> ToolResult {
     let opts = InstallOptions {
         commercial_only: args.flag("commercial_only"),
         manifest_only: args.flag("manifest_only"),
-        force: false,
+        // Only a person may give up a pack of their own.
+        keep_local: true,
+        ..Default::default()
     };
     let pm = open_manager(paths)?;
     let installed = match args.non_blank("registry") {
@@ -669,6 +688,9 @@ fn tool_install(args: &Arguments, paths: &PicgrepPaths) -> ToolResult {
     let reports = installed.map_err(|e| match e {
         RegistryError::RegistryConflict { id, registry } => format!(
             "`{id}` is an official package, but registry `{registry}` has another one with the same name. Ask the user which one to install, then set `registry` to \"official\" or \"{registry}\"."
+        ),
+        RegistryError::LocalPackage(ids) => format!(
+            "nothing was installed: the user added `{ids}` from a file or a model of their own, and this would replace it. Ask the user. To replace it, they can run `picgrep install {package}` in a terminal."
         ),
         other => other.to_string(),
     })?;
@@ -789,10 +811,12 @@ fn tool_plan(args: &Arguments, paths: &PicgrepPaths) -> ToolResult {
         available.retain(|m| m.is_commercial_friendly());
     }
     let bundles = pm.available_bundles().unwrap_or_default();
-    let preferences = pack_preferences(&pm.load_config().map_err(text)?);
+    let config = pm.load_config().map_err(text)?;
+    let preferences = pack_preferences(&config);
     let query = args.expect_text("query");
-    let report =
+    let mut report =
         advise_search(query, &installed, &available, &bundles, &preferences).map_err(text)?;
+    advice::add_ignored_preferences(&mut report, paths, &config, &installed);
     Ok(tool_ok(json!({
         "report": report,
         "rendered": report.format_human()
@@ -809,7 +833,9 @@ fn tool_explain(args: &Arguments, paths: &PicgrepPaths) -> ToolResult {
         None => CacheStore::open_in_memory().map_err(text)?,
     };
     let engine = load_engine(&pm, &pm.load_config().map_err(text)?, cache)?;
-    let (_, plan) = engine.plan_query(args.expect_text("query")).map_err(text)?;
+    let (_, plan) = engine
+        .plan_query(args.expect_text("query"))
+        .map_err(|e| query_error(&e, &pm))?;
     Ok(tool_ok(json!({
         "plan": plan,
         "rendered": plan.format_dry_run()
@@ -870,17 +896,18 @@ fn tool_search(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancelled) ->
     let pm = open_manager(paths)?;
 
     let mut matches: Vec<MatchRecord> = Vec::new();
-    let mut scope_notes = Vec::new();
+    let (mut scope_notes, mut preference_notes) = (Vec::new(), Vec::new());
     let mut result = if let Some(query) = query {
         let engine = load_search_engine(&pm, opts.no_cache)?;
-        let (resolved, _) = engine.plan_query(query).map_err(text)?;
+        let (resolved, _) = engine.plan_query(query).map_err(|e| query_error(&e, &pm))?;
+        preference_notes = unused_preferences(&resolved, &pm)?;
         let ranked = opts.set_result_limits(&resolved, top, limit);
         let summary = engine
             .execute(query, input, &opts, |rec| {
                 cancelled.stop_if_set();
                 matches.push(rec.clone());
             })
-            .map_err(text)?;
+            .map_err(|e| query_error(&e, &pm))?;
         if let Some(keep) = ranked {
             // The engine keeps 10 when nothing is said, but then this tool returns everything.
             let is_limited = top.is_some() || limit.is_some();
@@ -914,13 +941,14 @@ fn tool_search(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancelled) ->
     cancelled.stop_if_set();
     let sheet = sheet.filter(|_| !matches.is_empty());
     if let Some(sheet) = &sheet {
-        check_is_new(sheet)?;
-        generate_contact_sheet(&matches, sheet, &ContactSheetOptions::default()).map_err(text)?;
+        let opts = ContactSheetOptions::default();
+        save_sheet(&matches, sheet, &opts, cancelled, || check_is_new(sheet))?;
     }
     result["contact_sheet"] = json!(sheet.map(|sheet| sheet.display().to_string()));
     result["total_matched"] = json!(matches.len());
     result["missing_paths"] = json!(missing);
-    result["notes"] = json!(search_notes(&warnings, &scope_notes, &pm));
+    let notes = search_notes(&warnings, &scope_notes, &pm);
+    result["notes"] = json!([preference_notes, notes].concat());
     if args.flag("paths_only") {
         let paths = matches.iter().map(|m| m.path.display().to_string());
         result["paths"] = paths.collect();
@@ -931,6 +959,36 @@ fn tool_search(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancelled) ->
             .collect::<Result<_, _>>()?;
     }
     Ok(tool_ok(result))
+}
+
+/// Draws the sheet and writes it, unless the call is cancelled before that. `check` runs right before the file is
+/// written.
+fn save_sheet(
+    matches: &[MatchRecord],
+    path: &Path,
+    opts: &ContactSheetOptions,
+    cancelled: &Cancelled,
+    check: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let sheet = render_contact_sheet(matches, path, opts, || cancelled.is_set()).map_err(text)?;
+    cancelled.write_unless_set(|| {
+        check()?;
+        sheet.save().map_err(text)
+    })
+}
+
+/// Settings for preferred packs that have no effect on this query.
+fn unused_preferences(query: &ResolvedQuery, pm: &PackageManager) -> Result<Vec<String>, String> {
+    let installed = pm.list_installed().map_err(text)?;
+    let usable = installed.iter().map(|m| (m.role, m.id.as_str()));
+    let config = pm.load_config().map_err(text)?;
+    let used = || {
+        let packs = query.requirements.iter();
+        packs.map(|pack| (pack.role, pack.package_id.as_str()))
+    };
+    let ignored = ignored_preferences(pm.paths(), &config, usable).into_iter();
+    let ignored = ignored.filter(|ignored| ignored.matters_for(used()));
+    Ok(ignored.map(|ignored| ignored.message).collect())
 }
 
 /// A search is often allowed without asking the user, so it must not replace a file.
@@ -1025,13 +1083,15 @@ fn tool_contact_sheet(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancel
     };
     let mut matches: Vec<MatchRecord> = Vec::new();
     let query = args.expect_text("query");
+    let resolved = engine.compile(query).map_err(|e| query_error(&e, &pm))?;
+    let mut notes = unused_preferences(&resolved, &pm)?;
     let summary = engine
         .execute(query, SearchInput::Paths(scan_paths), &opts, |rec| {
             cancelled.stop_if_set();
             matches.push(rec.clone());
         })
-        .map_err(text)?;
-    let notes = search_notes(&warnings, &summary.notes, &pm);
+        .map_err(|e| query_error(&e, &pm))?;
+    notes.extend(search_notes(&warnings, &summary.notes, &pm));
 
     cancelled.stop_if_set();
     if matches.is_empty() {
@@ -1041,7 +1101,7 @@ fn tool_contact_sheet(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancel
         }
         return Err(message);
     }
-    generate_contact_sheet(&matches, &out_path, &sheet_opts).map_err(text)?;
+    save_sheet(&matches, &out_path, &sheet_opts, cancelled, || Ok(()))?;
 
     let mut result = tool_ok(json!({
         "output_path": out_path.display().to_string(),
@@ -1733,6 +1793,120 @@ mod tests {
         let right = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
         payload(&home, "picgrep_add_pack", add(json!(right)));
         payload(&home, "picgrep_add_pack", add(json!(null)));
+    }
+
+    #[test]
+    fn install_never_replaces_a_pack_of_the_user() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let model = tmp.path().join("model.onnx");
+        std::fs::write(&model, "any bytes").unwrap();
+        let own = json!({"id":"yolo/coco","from":model,"classes":["helmet"],"skip_validate":true});
+        payload(&home, "picgrep_add_pack", own);
+        let before = files_below(&home);
+        for package in ["yolo/coco", "@bundle/starter"] {
+            let install = json!({"package":package,"manifest_only":true});
+            let error = failure(&home, "picgrep_install", install);
+            assert!(
+                error.contains("`yolo/coco`") && error.contains("Ask the user"),
+                "{error}"
+            );
+            assert_eq!(files_below(&home), before, "{package}");
+        }
+        let other = json!({"package":"ocr/rapid","manifest_only":true});
+        payload(&home, "picgrep_install", other);
+    }
+
+    #[test]
+    fn a_failed_query_names_the_pack_that_it_needs() {
+        let photos = Photos::new();
+        let sheet = photos.tmp.path().join("sheet.png");
+        let ask = |tool: &str, query: &str| {
+            let mut arguments = json!({"query":query});
+            if tool != "picgrep_explain" {
+                arguments["paths"] = json!([photos.dir()]);
+            }
+            if tool == "picgrep_contact_sheet" {
+                arguments["output_path"] = json!(sheet);
+            }
+            failure(&photos.home(), tool, arguments)
+        };
+        for tool in ["picgrep_search", "picgrep_explain", "picgrep_contact_sheet"] {
+            for (query, packs) in [
+                ("cat", &["yolo/coco"][..]),
+                ("cat{2} on sofa -dog", &["yolo/coco"]),
+                ("hands_up", &["pose/movenet"]),
+                ("smiling:person", &["yolo/coco", "face/emotion"]),
+                ("text:\"sale\"", &["ocr/rapid"]),
+            ] {
+                let error = ask(tool, query);
+                for pack in packs {
+                    let hint = format!("`picgrep_install` (package `{pack}`)");
+                    assert_eq!(error.matches(&hint).count(), 1, "{error}");
+                }
+                assert!(!error.contains("clip/open"), "{error}");
+            }
+            let error = ask(tool, "forklift");
+            assert!(
+                error.contains("clip/open") && error.contains("picgrep_plan"),
+                "{error}"
+            );
+            // Nothing is missing here.
+            assert!(!ask(tool, "red &").contains("picgrep_plan"));
+        }
+    }
+
+    #[test]
+    fn a_cancelled_call_keeps_the_sheet_of_the_next_one() {
+        let photos = Photos::new();
+        let sheet = photos.tmp.path().join("sheet.png");
+        std::fs::write(&sheet, "sheet of the next call").unwrap();
+        let record = MatchRecord {
+            path: photos.dir().join("red.ppm"),
+            blake3: String::new(),
+            similarity_score: None,
+            matched_boxes: Vec::new(),
+            outputs: Default::default(),
+        };
+        let cancelled = Cancelled::default();
+        let opts = ContactSheetOptions::default();
+        // Cancelled when the sheet is already drawn.
+        let rendered = render_contact_sheet(std::slice::from_ref(&record), &sheet, &opts, || {
+            cancelled.set();
+            false
+        });
+        let save = std::panic::AssertUnwindSafe(|| {
+            cancelled.write_unless_set(|| rendered.unwrap().save())
+        });
+        assert!(std::panic::catch_unwind(save).is_err());
+        // Cancelled before that.
+        save_sheet(&[record], &sheet, &opts, &cancelled, || Ok(())).unwrap_err();
+        assert_eq!(std::fs::read(&sheet).unwrap(), b"sheet of the next call");
+    }
+
+    #[test]
+    fn a_preference_without_effect_is_a_note() {
+        let photos = Photos::new();
+        for package in ["ocr/english", "ocr/rapid"] {
+            let install = json!({"package":package,"manifest_only":true});
+            payload(&photos.home(), "picgrep_install", install);
+        }
+        let config = "[trusted_plugins]\npreferred_ocr = \"ocr/rapid\"\n";
+        std::fs::write(photos.home().join("config.toml"), config).unwrap();
+        let empty = photos.tmp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let notes = |query: &str| {
+            let arguments = json!({"query":query,"paths":[empty]});
+            payload(&photos.home(), "picgrep_search", arguments)["notes"].to_string()
+        };
+        assert!(notes("text:\"hi\"").contains("move the line to the top"));
+        assert_eq!(notes("red"), "[]");
+        let plan = payload(
+            &photos.home(),
+            "picgrep_plan",
+            json!({"query":"text:\"hi\""}),
+        );
+        assert!(plan["rendered"].as_str().unwrap().contains("move the line"));
     }
 
     const PLUGIN: &str = "id: corp/plug\nversion: 1.0.0\nlicense: MIT\nrole: detector\ncost: high\nrunner: plugin/stdio\nclasses: [widget]\nplugin:\n  transport: stdio\n  command: [echo]\n";

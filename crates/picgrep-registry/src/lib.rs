@@ -62,6 +62,9 @@ pub enum RegistryError {
     Tier2Refused(String),
     #[error("`{id}` is an official package, but registry `{registry}` has another one with the same name; choose with `--registry official` or `--registry {registry}`")]
     RegistryConflict { id: String, registry: String },
+    /// Only with [`InstallOptions::keep_local`].
+    #[error("`{0}` was installed from a file or with `picgrep pack add` and would be replaced")]
+    LocalPackage(String),
     #[error("registry error: {0}")]
     Registry(String),
 }
@@ -73,6 +76,9 @@ pub struct InstallOptions {
     /// When `true`, installs manifest metadata without downloading remote weights (useful for offline dry-runs or lazy fetch).
     pub manifest_only: bool,
     pub force: bool,
+    /// Fails with [`RegistryError::LocalPackage`], before anything is written, if a package from a registry would
+    /// replace one that the user installed from a file or with `picgrep pack add`.
+    pub keep_local: bool,
 }
 
 /// Summary returned for each installed package.
@@ -416,6 +422,19 @@ impl PackageManager {
         for (manifest, source) in &packages {
             self.check_installable(manifest, opts)?;
             self.check_sources(manifest, source)?;
+        }
+        if opts.keep_local {
+            let local = format!("{SOURCE_COMMENT}{}", PackageSource::Local);
+            let is_local = |id: &str| {
+                let installed = self.paths.package_dir(id).join("manifest.yaml");
+                let yaml = fs::read_to_string(installed).unwrap_or_default();
+                yaml.lines().any(|line| line == local)
+            };
+            let replaced = packages.iter().map(|(manifest, _)| manifest.id.as_str());
+            let replaced: Vec<&str> = replaced.filter(|id| is_local(id)).collect();
+            if !replaced.is_empty() {
+                return Err(RegistryError::LocalPackage(replaced.join("`, `")));
+            }
         }
         packages
             .into_iter()

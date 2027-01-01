@@ -5,6 +5,7 @@ use std::io::ErrorKind;
 
 use picgrep_core::{ExecutionProviderPref, Manifest, PicgrepConfig, PicgrepPaths};
 use picgrep_engine::ExitCode;
+use picgrep_mcp::advice::ignored_preferences;
 use picgrep_registry::{sha256_file, PackageManager};
 use picgrep_runners::SUPPORTED_ONNX_RUNNERS;
 
@@ -78,6 +79,10 @@ pub fn run(paths: &PicgrepPaths) -> ExitCode {
 
     match pm.list_installed() {
         Ok(packs) => {
+            let usable = packs.iter().map(|m| (m.role, m.id.as_str()));
+            for ignored in ignored_preferences(paths, &cfg, usable) {
+                outln!("  WARNING: {}", one_line(&ignored.message));
+            }
             let in_registry: BTreeSet<String> = pm
                 .available_manifests()
                 .unwrap_or_default()

@@ -1,6 +1,8 @@
+use std::fs::{self, File};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::{fs, process};
+use std::process;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use image::{ImageFormat, Rgb, RgbImage};
 use picgrep_core::BoundingBox;
@@ -41,7 +43,8 @@ const MAX_PADDING: u32 = 256;
 const MAX_PIXELS: u64 = 500_000_000;
 
 /// Checks a contact sheet before a long search collects its images: the sizes, the file format that the
-/// extension of `output_path` stands for, and that a file can be created there. Writes nothing.
+/// extension of `output_path` stands for, and that a file can be created there. For that it writes an empty file next to
+/// `output_path`, or in the nearest folder that exists, and deletes it again.
 pub fn check_contact_sheet(
     output_path: &Path,
     opts: &ContactSheetOptions,
@@ -57,14 +60,44 @@ pub fn check_contact_sheet(
     if output_path.is_dir() {
         return Err(unusable("it is a folder".into()));
     }
-    // Missing folders are created later, which only fails if a file is in the way.
-    let folders = output_path.ancestors().skip(1);
-    match folders.into_iter().find(|f| f.symlink_metadata().is_ok()) {
-        Some(folder) if !folder.is_dir() => {
-            Err(unusable(format!("`{}` is not a folder", folder.display())))
-        }
-        _ => Ok(()),
+    let target = link_target(output_path);
+    // Missing folders are created later.
+    let folders = target.ancestors().skip(1).map(or_current_folder);
+    let Some(folder) = folders.into_iter().find(|f| f.symlink_metadata().is_ok()) else {
+        return Ok(());
+    };
+    if !folder.is_dir() {
+        return Err(unusable(format!("`{}` is not a folder", folder.display())));
     }
+    let probe = unfinished_file(folder);
+    File::create_new(&probe)
+        .and_then(|file| {
+            drop(file);
+            fs::remove_file(&probe)
+        })
+        .map_err(|e| unusable(e.to_string()))
+}
+
+/// The file behind a link, so that the link stays in place.
+fn link_target(output_path: &Path) -> PathBuf {
+    output_path
+        .canonicalize()
+        .unwrap_or_else(|_| output_path.to_path_buf())
+}
+
+fn or_current_folder(folder: &Path) -> &Path {
+    if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
+    }
+}
+
+/// A new name in `folder`. Two threads can work on sheets at the same time.
+fn unfinished_file(folder: &Path) -> PathBuf {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    folder.join(format!(".picgrep-sheet-{}-{count}.tmp", process::id()))
 }
 
 impl ContactSheetOptions {
@@ -175,6 +208,9 @@ pub(crate) fn is_contact_sheet(path: &Path) -> bool {
     // photo is never that even.
     const TOLERANCE: u8 = 12;
     const SPREAD: u8 = 3;
+    // Up to v0.3.6 a label could run through the padding on the right, up to the last column but one. JPEG then also
+    // changes the last column, but not beside the padding at the top and the caption at the bottom.
+    const SPREAD_BESIDE_LABEL: u8 = 96;
     if path.metadata().is_ok_and(|file| file.len() == 0) {
         return true;
     }
@@ -193,9 +229,19 @@ pub(crate) fn is_contact_sheet(path: &Path) -> bool {
         |a: [u8; 3], b: [u8; 3], most: u8| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= most);
     let corner = pixel(0, 0);
     let is_frame = |x: u32, y: u32| is_near(pixel(x, y), corner, SPREAD);
+    let is_jpeg = matches!(ImageFormat::from_path(path), Ok(ImageFormat::Jpeg));
+    let can_hold_label = |y: u32| is_jpeg && y >= 8 && y + CAPTION_HEIGHT < height;
+    let is_right_edge = |y: u32| {
+        let most = if can_hold_label(y) {
+            SPREAD_BESIDE_LABEL
+        } else {
+            SPREAD
+        };
+        is_near(pixel(width - 1, y), corner, most)
+    };
     is_near(corner, BACKGROUND, TOLERANCE)
         && (0..width).all(|x| is_frame(x, 0) && is_frame(x, height - 1))
-        && (0..height).all(|y| is_frame(0, y) && is_frame(width - 1, y))
+        && (0..height).all(|y| is_frame(0, y) && is_right_edge(y))
 }
 
 /// Renders matched images into a single contact sheet. The format follows the extension of `output_path`.
@@ -210,6 +256,32 @@ pub fn generate_contact_sheet(
     output_path: &Path,
     opts: &ContactSheetOptions,
 ) -> Result<(), EngineError> {
+    render_contact_sheet(matches, output_path, opts, || false)?.save()
+}
+
+/// A finished sheet that is not on the disk yet.
+#[derive(Debug)]
+pub struct RenderedSheet {
+    output_path: PathBuf,
+    target: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl RenderedSheet {
+    /// Writes the file, or replaces an earlier one.
+    pub fn save(&self) -> Result<(), EngineError> {
+        replace_file(&self.target, &self.bytes).map_err(|e| save_error(&self.output_path, e))
+    }
+}
+
+/// The slow part of [`generate_contact_sheet`], which writes nothing. `is_cancelled` is asked before each image and
+/// ends the work with [`EngineError::Cancelled`].
+pub fn render_contact_sheet(
+    matches: &[MatchRecord],
+    output_path: &Path,
+    opts: &ContactSheetOptions,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<RenderedSheet, EngineError> {
     if matches.is_empty() {
         return Err(EngineError::ContactSheet(
             "cannot generate contact sheet with 0 matched images".into(),
@@ -219,10 +291,8 @@ pub fn generate_contact_sheet(
     opts.check()?;
     let format = sheet_format(output_path)?;
     let (cols, canvas_w, canvas_h) = check_canvas(matches.len(), format, opts)?;
-    // Keeps a link in place and recognises a photo under another spelling of its path.
-    let target = output_path
-        .canonicalize()
-        .unwrap_or_else(|_| output_path.to_path_buf());
+    // This also recognises a photo under another spelling of its path.
+    let target = link_target(output_path);
     let is_target = |rec: &MatchRecord| rec.path.canonicalize().is_ok_and(|p| p == target);
     if target.exists() && matches.iter().any(is_target) {
         return Err(EngineError::ContactSheet(format!(
@@ -247,6 +317,9 @@ pub fn generate_contact_sheet(
     ];
 
     for (idx, rec) in matches.iter().enumerate() {
+        if is_cancelled() {
+            return Err(EngineError::Cancelled);
+        }
         let col = (idx as u32) % cols;
         let row = (idx as u32) / cols;
         let ox = pad + col * (cell_w + pad);
@@ -305,7 +378,7 @@ pub fn generate_contact_sheet(
                                 10,
                                 Rgb([16, 16, 20]),
                             );
-                            draw_text_5x7(&mut canvas, tx + 1, ty, &tag, color);
+                            draw_text_5x7(&mut canvas, tx + 1, ty, ox + cell_w, &tag, color);
                         }
                     }
                 }
@@ -336,6 +409,7 @@ pub fn generate_contact_sheet(
                 &mut canvas,
                 ox + 4,
                 cap_y + 8,
+                ox + cell_w,
                 &caption,
                 Rgb([235, 235, 240]),
             );
@@ -346,7 +420,11 @@ pub fn generate_contact_sheet(
     canvas
         .write_to(&mut Cursor::new(&mut bytes), format)
         .map_err(|e| save_error(output_path, e))?;
-    replace_file(&target, &bytes).map_err(|e| save_error(output_path, e))
+    Ok(RenderedSheet {
+        output_path: output_path.to_path_buf(),
+        target,
+        bytes,
+    })
 }
 
 fn save_error(path: &Path, err: impl std::fmt::Display) -> EngineError {
@@ -355,12 +433,9 @@ fn save_error(path: &Path, err: impl std::fmt::Display) -> EngineError {
 
 /// Writes next to `path` first, so that a full disk leaves the old file as it was.
 fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let folder = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
+    let folder = or_current_folder(path.parent().unwrap_or(path));
     fs::create_dir_all(folder)?;
-    let unfinished: PathBuf = folder.join(format!(".picgrep-sheet-{}.tmp", process::id()));
+    let unfinished = unfinished_file(folder);
     let result = fs::write(&unfinished, bytes).and_then(|()| fs::rename(&unfinished, path));
     if result.is_err() {
         let _ = fs::remove_file(&unfinished);
@@ -414,7 +489,16 @@ fn draw_rect_outline(
 }
 
 /// Draws text with a minimal embedded 5x7 font. Letters are upper case, and characters it does not have are boxes.
-fn draw_text_5x7(img: &mut RgbImage, start_x: u32, start_y: u32, text: &str, color: Rgb<u8>) {
+/// Nothing is drawn at `end_x` or to the right of it.
+fn draw_text_5x7(
+    img: &mut RgbImage,
+    start_x: u32,
+    start_y: u32,
+    end_x: u32,
+    text: &str,
+    color: Rgb<u8>,
+) {
+    let end_x = end_x.min(img.width());
     let mut cx = start_x;
     for ch in text.chars() {
         let glyph = glyph_5x7(ch.to_ascii_uppercase());
@@ -423,14 +507,14 @@ fn draw_text_5x7(img: &mut RgbImage, start_x: u32, start_y: u32, text: &str, col
                 if (bits >> (4 - col)) & 1 == 1 {
                     let px = cx + col;
                     let py = start_y + row as u32;
-                    if px < img.width() && py < img.height() {
+                    if px < end_x && py < img.height() {
                         img.put_pixel(px, py, color);
                     }
                 }
             }
         }
         cx += 6;
-        if cx + 5 >= img.width() {
+        if cx >= end_x {
             break;
         }
     }
@@ -651,6 +735,7 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
 
 #[cfg(test)]
 mod tests {
+    use picgrep_dsl::MatchedBox;
     use picgrep_runners::LetterboxInfo;
 
     use super::*;
@@ -768,7 +853,7 @@ mod tests {
                 opts.padding + opts.tile_height + 8,
             );
             let mut expected = RgbImage::from_pixel(60, 8, Rgb([18, 18, 22]));
-            draw_text_5x7(&mut expected, 0, 0, text, Rgb([235, 235, 240]));
+            draw_text_5x7(&mut expected, 0, 0, 60, text, Rgb([235, 235, 240]));
             image::imageops::crop_imm(&sheet, x, y, 60, 8).to_image() == expected
         };
         assert!(caption(0, "#1 แมว.jpg"));
@@ -784,7 +869,8 @@ mod tests {
         let new_folder = tmp.path().join("new/folder/sheet.PNG");
         check_contact_sheet(&new_folder, &default).unwrap();
         check_contact_sheet(Path::new("sheet.webp"), &default).unwrap();
-        assert!(!new_folder.parent().unwrap().exists());
+        // The check leaves nothing behind.
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
 
         for bad in ["sheet", "sheet.txt", "sheet.heic", "", "file/sheet.png"] {
             let err = check_contact_sheet(&tmp.path().join(bad), &default).unwrap_err();
@@ -879,6 +965,136 @@ mod tests {
         let empty = tmp.path().join("empty.jpg");
         fs::write(&empty, "").unwrap();
         assert!(is_contact_sheet(&empty));
+    }
+
+    fn label_at(x1: f32, y1: f32) -> MatchedBox {
+        MatchedBox {
+            package_id: "yolo/coco".into(),
+            label: "traffic light with a long name".into(),
+            conf: 0.88,
+            bbox: BoundingBox::new(x1, y1, 1.0, 1.0),
+        }
+    }
+
+    #[test]
+    fn labels_stay_inside_their_tile_and_the_sheet_is_recognised() {
+        let tmp = tempfile::tempdir().unwrap();
+        let photo = tmp.path().join("photo.png");
+        RgbImage::from_pixel(90, 60, Rgb([200, 210, 220]))
+            .save(&photo)
+            .unwrap();
+        let mut long = record(&photo);
+        for (x1, y1) in [
+            (0.7, 0.0),
+            (0.85, 0.2),
+            (0.93, 0.5),
+            (0.97, 0.8),
+            (0.99, 0.98),
+        ] {
+            long.matched_boxes.push(label_at(x1, y1));
+        }
+        for columns in [1, 3] {
+            for (tile_width, tile_height) in [(320, 240), (101, 77), (32, 32)] {
+                let opts = ContactSheetOptions {
+                    tile_width,
+                    tile_height,
+                    columns: Some(columns),
+                    ..Default::default()
+                };
+                let records = vec![long.clone(); 3];
+                for name in ["sheet.jpg", "sheet.png", "sheet.gif", "sheet.webp"] {
+                    let sheet = tmp.path().join(name);
+                    generate_contact_sheet(&records, &sheet, &opts).unwrap();
+                    assert!(is_contact_sheet(&sheet), "{name}: {opts:?}");
+                }
+                let sheet = image::open(tmp.path().join("sheet.png")).unwrap().to_rgb8();
+                for (x, _, pixel) in sheet.enumerate_pixels() {
+                    if x % (tile_width + opts.padding) < opts.padding {
+                        assert_eq!(pixel.0, BACKGROUND, "column {x}: {opts:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// v0.3.6 ended a label one pixel before the edge of the sheet and not at the edge of its tile.
+    #[test]
+    fn a_sheet_of_an_earlier_version_is_recognised_although_labels_reach_its_edge() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sheet.jpg");
+        let (tile_height, colors) = (77, [[255, 80, 80], [255, 200, 60], [60, 230, 220]]);
+        // JPEG works on blocks of 8 pixels, so the width decides how far a letter spreads.
+        for width in 336..344 {
+            let height = tile_height + CAPTION_HEIGHT + 16;
+            let mut sheet = RgbImage::from_pixel(width, height, Rgb(BACKGROUND));
+            fill_rect(&mut sheet, 8, 8, width - 16, tile_height, Rgb([114; 3]));
+            for (n, y) in (10..tile_height).step_by(8).enumerate() {
+                let (x, color) = (width - 30 + n as u32 % 6, Rgb(colors[n % 3]));
+                draw_text_5x7(&mut sheet, x, y, width - 1, "MW%8#MW", color);
+            }
+            sheet.save(&path).unwrap();
+            assert!(is_contact_sheet(&path), "{width}");
+
+            // Labels cannot explain a bright edge beside the caption, or in a format that keeps every pixel.
+            let as_png = tmp.path().join("screenshot.png");
+            fill_rect(&mut sheet, width - 1, 20, 1, 9, Rgb([90; 3]));
+            sheet.save(&as_png).unwrap();
+            assert!(!is_contact_sheet(&as_png), "{width}");
+            fill_rect(&mut sheet, width - 1, height - 20, 1, 9, Rgb([90; 3]));
+            sheet.save(&path).unwrap();
+            assert!(!is_contact_sheet(&path), "{width}");
+        }
+    }
+
+    #[test]
+    fn a_cancelled_sheet_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let output = tmp.path().join("new/sheet.png");
+        let records = vec![record("x.jpg"); 3];
+        let asked = std::cell::Cell::new(0);
+        let is_cancelled = || asked.replace(asked.get() + 1) == 1;
+        let opts = ContactSheetOptions::default();
+        let result = render_contact_sheet(&records, &output, &opts, is_cancelled);
+        assert!(matches!(result, Err(EngineError::Cancelled)));
+        assert_eq!(asked.get(), 2);
+
+        let sheet = render_contact_sheet(&records, &output, &opts, || false).unwrap();
+        assert!(!output.parent().unwrap().exists());
+        sheet.save().unwrap();
+        assert!(is_contact_sheet(&output));
+    }
+
+    /// Forbids new files in `folder`. Returns `false` if that has no effect, as for root.
+    fn forbid_new_files(folder: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let icacls = process::Command::new("icacls")
+                .arg(folder)
+                .args(["/deny", "*S-1-1-0:(WD)"])
+                .output()
+                .unwrap();
+            assert!(icacls.status.success(), "{icacls:?}");
+        }
+        File::create(folder.join("allowed")).is_err()
+    }
+
+    #[test]
+    fn a_folder_without_write_permission_is_found_before_a_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("read-only");
+        fs::create_dir(&folder).unwrap();
+        if !forbid_new_files(&folder) {
+            return;
+        }
+        let opts = ContactSheetOptions::default();
+        let err = check_contact_sheet(&folder.join("sheet.png"), &opts).unwrap_err();
+        assert!(err.to_string().contains("cannot write to"), "{err}");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
     }
 
     #[test]
