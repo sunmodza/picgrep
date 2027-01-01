@@ -113,7 +113,20 @@ jobs:
           ./mcp-publisher publish
 
       - name: Verify live listing on registry.modelcontextprotocol.io
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          curl -fsSL "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sunmodza/picgrep" | head -c 1000
-          echo ""
+          URL="https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sunmodza/picgrep&version=latest"
+          LIVE=""
+          for attempt in 1 2 3 4 5 6; do
+            # Save the reply first: piping curl into a command that stops reading early makes curl fail.
+            if curl -fsSL --max-time 20 "$URL" -o listing.json; then
+              LIVE="$(python3 -c 'import json; print(*[s["server"]["version"] for s in json.load(open("listing.json"))["servers"] if s["server"]["name"] == "io.github.sunmodza/picgrep"])')"
+            fi
+            echo "Attempt ${attempt}: latest version in the registry is '${LIVE}', expected '${VERSION}'"
+            [ "$LIVE" = "$VERSION" ] && exit 0
+            sleep 10
+          done
+          echo "::error::The MCP Registry does not list ${VERSION} as the latest version."
+          exit 1
