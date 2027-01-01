@@ -130,7 +130,8 @@ jobs:
         run: |
           set -euo pipefail
           mcp-publisher login github-oidc
-          mcp-publisher publish
+          # A retry finds its own version there. Other content under the same version still fails.
+          mcp-publisher publish --skip-existing
 
       - name: Verify live listing on registry.modelcontextprotocol.io
         env:

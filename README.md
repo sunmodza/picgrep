@@ -77,7 +77,7 @@ picgrep -r -l '-dark text:/Error 500/ @top' ./screenshots
 picgrep -r '-blur text:/INV-\d+/' ./invoices
 
 # Race photos: a person is visible in the shot AND "1042" is readable (e.g. on a bib)
-picgrep -r '-blur person text:"1042"' ./race-photos
+picgrep -r '-blur person text:/1042/' ./race-photos
 
 # Open-ended CLIP search combined with object/quality filters
 picgrep -r --top 10 '-blur clip:"wild animals in nature" -person' ./photos
@@ -86,8 +86,10 @@ picgrep -r --top 10 '-blur clip:"wild animals in nature" -person' ./photos
 picgrep -r --similar ./ref.jpg --top 10 ./photos
 
 # Render matches into one labeled grid image (great for quick review or Vision LLMs)
-picgrep -r --limit 16 --contact-sheet review.jpg '-blur person text:"1042"' ./race-photos
+picgrep -r --limit 16 --contact-sheet review.jpg '-blur person text:/1042/' ./race-photos
 ```
+
+**Windows PowerShell 5.1** removes double quotes inside an argument. Write them as `\"` there (`'-blur clip:\"wild animals in nature\" -person'`), or use `text:/.../`, which needs none.
 
 **How to read a query:** bare words like `person`, `cat`, and `sofa` are **things visible in the picture**, found by an object detector. Only `text:` reads **words written in the picture**. So `person` matches a photo of someone, never the word "person" or a name on an invoice. Run `picgrep vocab` to list the words you can use, or see [docs/PACKS.md](docs/PACKS.md) for what each model pack detects.
 
@@ -208,7 +210,7 @@ Tested on CPU-only **Intel Core Ultra 7 270K Plus**: head-to-head comparison vs 
 | **Open-vocab CLIP / SigLIP 2** | `clip:"wild animals in nature"` · `clip:"แมวสองตัวนอนบนโซฟา"` (other languages need `clip/siglip2`) |
 | **Model & confidence** | `yolo:orange` · `factory:box` · `person~0.75` |
 
-`-` excludes the next word, or the relation that starts with it (`-cat on sofa`). With adjectives use parentheses: `-(red car)` excludes red cars, `-(cat on red sofa)` cats on a red sofa. If both `clip/open` (English only) and `clip/siglip2` are installed, `clip:` uses `clip/open`; set `preferred_open_vocab = "clip/siglip2"` in `~/.picgrep/config.toml` to change that (`preferred_ocr` does the same for OCR packs).
+`-` excludes the next word, or the relation that starts with it (`-cat on sofa`). With adjectives use parentheses: `-(red car)` excludes red cars, `-(cat on red sofa)` cats on a red sofa. If both `clip/open` (English only) and `clip/siglip2` are installed, `clip:` uses `clip/open`; set `preferred_open_vocab = "clip/siglip2"` in `~/.picgrep/config.toml` to change that (`preferred_ocr` does the same for OCR packs). The line must stand at the top of the file, above the first `[...]` line.
 
 **Everyday CLI flags:** `-r` (recursive) · `-l` (paths only) · `-0` (`xargs -0`) · `-c` (count) · `-v` (invert) · `--json` / `--jsonl` · `--limit N` · `--top N` · `--similar <img.jpg>` · `--contact-sheet out.jpg` · `--explain` (plan, cache hits and per-image reasons while searching; `picgrep plan "<query>"` only plans) · `-p` (terminal image preview) · `-i` (interactive TUI in a terminal: `Tab` completes, `Enter` searches, `PgUp`/`PgDn` scroll, `Esc` quits) · Exit codes: `0` found, `1` none, `2` error.
 
