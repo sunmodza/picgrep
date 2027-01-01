@@ -317,7 +317,19 @@ fn cli_null_exclude_megapixel_guard_similar_ranking_and_kitty_preview() {
     assert!(first.contains("a_red.png"));
     assert!(!first.contains("node_modules"));
 
-    // 2. `--exclude '*blue*'` skips `b_blue.png`
+    // 2. `--exclude '*blue*'` skips `b_blue.png`, which matches without it
+    let control = picgrep_bin()
+        .env("PICGREP_HOME", home.path())
+        .args([
+            "--no-auto-install",
+            "-r",
+            "-c",
+            "blue",
+            imgs.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&control.stdout).trim(), "1");
     let exc_out = picgrep_bin()
         .env("PICGREP_HOME", home.path())
         .args([
