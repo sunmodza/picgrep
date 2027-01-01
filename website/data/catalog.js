@@ -1,6 +1,6 @@
 // Auto-synced with all 35 verified manifests in registry/packages/ & 11 bundles in registry/bundles/
 window.PICGREP_CATALOG = {
-  "version": "0.3.5",
+  "version": "0.3.6",
   "packs": [
     {
       "id": "core/quality",
