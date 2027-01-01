@@ -50,7 +50,7 @@ pub enum RegistryError {
     NotInstalled(String),
     #[error("package `{id}` has license `{license}` which is blocked by `--commercial-only`")]
     LicenseNotCommercial { id: String, license: String },
-    #[error("weight download failed for `{url}`: {reason}")]
+    #[error("cannot download `{url}`: {reason}")]
     DownloadFailed { url: String, reason: String },
     #[error("SHA-256 checksum mismatch for `{weight}`: expected {expected}, got {actual}")]
     ChecksumMismatch {
@@ -151,21 +151,19 @@ struct InstalledManifest {
 
 impl InstalledManifest {
     /// The official manifest that is built into this version, if it is newer than this one.
-    /// External plugins stay as the user approved them.
     fn newer_official(&self) -> Option<Manifest> {
         let installed = &self.manifest;
-        if self.is_own_choice || installed.is_tier2() {
+        if self.is_own_choice {
             return None;
         }
         starter::embedded_manifest(&installed.id).filter(|official| {
-            is_newer(&official.version, &installed.version)
-                && official.runner == installed.runner
-                && !official.is_tier2()
+            is_newer(&official.version, &installed.version) && official.runner == installed.runner
         })
     }
 }
 
-/// An installed official package for which this picgrep version knows newer files.
+/// An installed official package for which this picgrep version knows newer files, or another command
+/// of an external plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackUpdate {
     pub package_id: String,
@@ -198,7 +196,8 @@ pub struct PackageManager {
 
 impl PackageManager {
     pub fn new(paths: PicgrepPaths) -> Result<Self, RegistryError> {
-        paths.ensure_dirs()?;
+        // In a home that cannot be written, searches still work. Whatever writes reports the error.
+        let _ = paths.ensure_dirs();
         Ok(Self {
             paths,
             refuse_tier2: false,
@@ -227,6 +226,7 @@ impl PackageManager {
 
     /// Saves `config.toml`. An interrupted write keeps the old file.
     pub fn save_config(&self, cfg: &PicgrepConfig) -> Result<(), RegistryError> {
+        self.paths.ensure_dirs()?;
         let temp = store::TempDir::create_in(self.paths.root())?;
         let draft = temp.path.join("config.toml");
         cfg.save(&draft)?;
@@ -277,9 +277,11 @@ impl PackageManager {
     pub fn available_manifests(&self) -> Result<Vec<Manifest>, RegistryError> {
         let mut by_id: BTreeMap<String, AvailablePackage> = BTreeMap::new();
         for package in self.available_packages()? {
-            let taken_by = by_id.get(&package.manifest.id).map(|p| &p.source);
+            // Ids that differ only in case are one package, see `resolve_package`.
+            let id = package.manifest.id.to_ascii_lowercase();
+            let taken_by = by_id.get(&id).map(|p| &p.source);
             if taken_by != Some(&PackageSource::BuiltIn) {
-                by_id.insert(package.manifest.id.clone(), package);
+                by_id.insert(id, package);
             }
         }
         Ok(by_id.into_values().map(|p| p.manifest).collect())
@@ -520,6 +522,7 @@ impl PackageManager {
         opts: &InstallOptions,
         source: PackageSource,
     ) -> Result<InstallReport, RegistryError> {
+        self.paths.ensure_dirs()?;
         let mut downloaded = 0usize;
         let mut reused = 0usize;
         let package_dir = PackageDir::create(self.paths.checked_package_dir(&manifest.id)?)?;
@@ -613,7 +616,7 @@ impl PackageManager {
         let corrected = |installed: InstalledManifest| {
             let official = installed.newer_official();
             official
-                .filter(|official| has_same_files(&installed.manifest, official))
+                .filter(|official| can_replace(&installed.manifest, official))
                 .unwrap_or(installed.manifest)
         };
         let mut manifests: Vec<Manifest> = installed.into_iter().map(corrected).collect();
@@ -627,13 +630,14 @@ impl PackageManager {
     }
 
     /// Installed official packages that need `picgrep install <id>` to get newer files. Corrections
-    /// that need no download are already part of [`Self::list_installed`].
+    /// that need no download are already part of [`Self::list_installed`], except for external plugins:
+    /// a new command needs the approval of the user.
     pub fn pack_updates(&self) -> Result<Vec<PackUpdate>, RegistryError> {
         let (installed, _) = self.scan_installed()?;
         let updates = installed.into_iter().filter_map(|installed| {
             let official = installed.newer_official()?;
             let installed = installed.manifest;
-            (!has_same_files(&installed, &official)).then_some(PackUpdate {
+            (!can_replace(&installed, &official)).then_some(PackUpdate {
                 package_id: installed.id,
                 installed_version: installed.version,
                 available_version: official.version,
@@ -787,28 +791,32 @@ impl PackageManager {
 /// Something that a registry offers, and where.
 type Offer<'a, T> = (&'a T, &'a PackageSource);
 
+/// Ids that differ only in case count as the same package, because they share a folder on Windows and
+/// macOS. Within one registry the exact spelling is preferred.
 fn resolve_package<'a>(
     available: &'a [AvailablePackage],
     source: Option<&PackageSource>,
     id: &str,
 ) -> Result<Option<Offer<'a, Manifest>>, RegistryError> {
-    let offers = available
+    let mut offers: Vec<Offer<'a, Manifest>> = available
         .iter()
-        .filter(|p| p.manifest.id == id)
+        .filter(|p| p.manifest.id.eq_ignore_ascii_case(id))
         .map(|p| (&p.manifest, &p.source))
         .collect();
+    offers.sort_by_key(|(manifest, _)| manifest.id == id);
     pick_offer(offers, source, id)
 }
 
-/// Picks one of the offers for `id`. Without a wanted source, an official offer that differs from
-/// another one needs a decision by the user.
+/// Picks one of the offers for `id`, the last one if a registry has several. Without a wanted source,
+/// an official offer that differs from another one needs a decision by the user.
 fn pick_offer<'a, T: PartialEq>(
     offers: Vec<Offer<'a, T>>,
     wanted: Option<&PackageSource>,
     id: &str,
 ) -> Result<Option<Offer<'a, T>>, RegistryError> {
     if let Some(wanted) = wanted {
-        return Ok(offers.into_iter().find(|(_, source)| *source == wanted));
+        let mut offers = offers.into_iter().rev();
+        return Ok(offers.find(|(_, source)| *source == wanted));
     }
     let is_official = |offer: &&Offer<'a, T>| *offer.1 == PackageSource::BuiltIn;
     let Some(official) = offers.iter().find(is_official).copied() else {
@@ -863,6 +871,12 @@ impl Drop for PackageDir {
             }
         }
     }
+}
+
+/// Returns `true` if the newer manifest can be used without asking the user. External plugins stay as
+/// the user approved them.
+fn can_replace(installed: &Manifest, newer: &Manifest) -> bool {
+    !installed.is_tier2() && !newer.is_tier2() && has_same_files(installed, newer)
 }
 
 /// Returns `true` if both manifests can use the same downloaded files.

@@ -203,8 +203,7 @@ pub fn resolve_model_source_url(raw: &str) -> Result<ResolvedSource, RegistryErr
     }
 
     // 3. Local filesystem path (with optional `file://` prefix).
-    let local_str = trimmed.strip_prefix("file://").unwrap_or(trimmed);
-    let path = PathBuf::from(local_str);
+    let path = store::local_path(trimmed).to_path_buf();
     let filename = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -454,6 +453,7 @@ impl PackageManager {
         let labels_auto_discovered =
             discover_missing_labels(&mut manifest, hf_config_url.as_deref())?;
 
+        self.paths.ensure_dirs()?;
         store::remove_stale_temp_files(&self.paths.weights_dir());
         let weight = &mut manifest.weights[0];
         let fetched = store::fetch(
@@ -646,6 +646,67 @@ mod tests {
                 ),
             }
         );
+    }
+
+    fn helmet_spec(from: String) -> CustomPackSpec {
+        CustomPackSpec {
+            id: "my/helmet".into(),
+            from,
+            role: Role::Detector,
+            runner: None,
+            classes: vec!["helmet".into()],
+            tags: Vec::new(),
+            sha256: None,
+            license: None,
+            description: None,
+            default_conf: None,
+            input_size: None,
+            cost: None,
+            preprocess: PreprocessSpec::default(),
+            commercial_only: false,
+        }
+    }
+
+    #[test]
+    fn file_urls_with_three_slashes_name_local_models() {
+        let path_of = |url: &str| match resolve_model_source_url(url).unwrap() {
+            ResolvedSource::Local { path, filename } => {
+                assert_eq!(filename, "w.onnx");
+                path
+            }
+            remote => panic!("{remote:?}"),
+        };
+        assert_eq!(path_of("file:///m/w.onnx"), Path::new("/m/w.onnx"));
+        let drive = if cfg!(windows) { "C:/m" } else { "/C:/m" };
+        assert_eq!(
+            path_of("file:///C:/m/w.onnx"),
+            Path::new(drive).join("w.onnx")
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pm = PackageManager::new(PicgrepPaths::from_root(tmp.path().join("home"))).unwrap();
+        let model = tmp.path().join("w.onnx");
+        fs::write(&model, "model").unwrap();
+        let path = model.display().to_string().replace('\\', "/");
+        let url = format!("file:///{}", path.trim_start_matches('/'));
+        pm.add_custom_pack(&helmet_spec(url)).unwrap();
+    }
+
+    #[test]
+    fn a_token_in_the_query_is_stored_but_not_shown() {
+        let (port, _requests) = store::tests::serve(|_| store::tests::http_ok(b"model"));
+        let tmp = tempfile::tempdir().unwrap();
+        let pm = PackageManager::new(PicgrepPaths::from_root(tmp.path().join("home"))).unwrap();
+        let base = format!("http://127.0.0.1:{port}/m.onnx");
+        let url = format!("{base}?token=SECRET");
+        let report = pm.add_custom_pack(&helmet_spec(url.clone())).unwrap();
+        assert_eq!(report.resolved_url, format!("{base}?..."));
+
+        let mut manifest = pm.list_installed().unwrap().remove(0);
+        assert_eq!(manifest.weights[0].url, url);
+        assert_eq!(manifest.weights[0].name, "m.onnx");
+        sync::redact_manifest(&mut manifest);
+        assert!(!serde_yaml::to_string(&manifest).unwrap().contains("SECRET"));
     }
 
     #[test]

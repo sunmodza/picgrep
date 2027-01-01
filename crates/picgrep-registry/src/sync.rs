@@ -28,6 +28,10 @@ pub(crate) fn find_files(
     accept: impl Fn(&Path) -> bool,
 ) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
+    // A home that cannot be created has none of its folders.
+    if !root.exists() {
+        return Ok(found);
+    }
     let mut folders = vec![(root.to_path_buf(), 1)];
     while let Some((folder, depth)) = folders.pop() {
         let entries = match fs::read_dir(&folder) {
@@ -147,21 +151,38 @@ pub(crate) fn is_official_url(url: &str) -> bool {
         .any(|official| plain(&official.url) == plain(url))
 }
 
-/// The `user:password@` of a URL. A `file://` URL has none: `file://C:\me@home\x` is a folder with an `@`.
+/// What follows the scheme of a URL. `None` for local files: `file://C:\me@home\x` is a folder with an `@`.
+fn without_scheme(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    (!scheme.eq_ignore_ascii_case("file")).then_some(rest)
+}
+
+/// The `user:password@` of a URL.
 fn credentials(url: &str) -> Option<&str> {
-    let (_, rest) = url
-        .split_once("://")
-        .filter(|(scheme, _)| !scheme.eq_ignore_ascii_case("file"))?;
+    let rest = without_scheme(url)?;
     let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let at = rest[..host_end].rfind('@')?;
     Some(&rest[..=at])
 }
 
+/// The query string and fragment of a URL, which can hold a token such as `?token=...` or a signature.
+fn query(url: &str) -> Option<&str> {
+    let rest = without_scheme(url)?;
+    Some(&rest[rest.find(['?', '#'])?..]).filter(|query| query.len() > 1)
+}
+
+/// Shown instead of a query string.
+const HIDDEN_QUERY: &str = "?...";
+
 /// Removes the credentials of `url` from a message of git. Git quotes an address in part and without the password:
 /// `could not read Password for 'https://TOKEN@host'`.
 fn without_credentials(message: &str, url: &str) -> String {
+    let message = match query(url) {
+        Some(query) => message.replace(query, HIDDEN_QUERY),
+        None => message.to_string(),
+    };
     let Some(secret) = credentials(url) else {
-        return message.to_string();
+        return message;
     };
     let user = secret
         .split(':')
@@ -175,12 +196,17 @@ fn without_credentials(message: &str, url: &str) -> String {
     message.replace(&format!("{user}@"), "")
 }
 
-/// Removes user name, password or token from a URL, for messages and for `config.toml`.
+/// Removes user name, password and query string from a URL, for messages and for `config.toml`.
 pub fn redact_url(url: &str) -> String {
-    match credentials(url) {
+    let (url, hidden) = match query(url) {
+        Some(query) => (&url[..url.len() - query.len()], HIDDEN_QUERY),
+        None => (url, ""),
+    };
+    let shown = match credentials(url) {
         Some(secret) => url.replacen(secret, "", 1),
         None => url.to_string(),
-    }
+    };
+    shown + hidden
 }
 
 /// Removes the credentials from the model addresses of a manifest that is about to be shown.
@@ -280,22 +306,32 @@ impl PackageManager {
     /// Invalid manifests are skipped with a warning. On any error the configuration and an earlier
     /// copy of the registry stay as they were.
     pub fn add_registry(&self, name: &str, url_or_path: &str) -> Result<usize, RegistryError> {
+        self.add_registry_with(name, url_or_path, git_clone)
+    }
+
+    fn add_registry_with(
+        &self,
+        name: &str,
+        url_or_path: &str,
+        clone: impl FnOnce(&str, &Path) -> Result<(), RegistryError>,
+    ) -> Result<usize, RegistryError> {
         validate_name_segment(name)?;
         if name.eq_ignore_ascii_case(OFFICIAL_REGISTRY) && !is_official_url(url_or_path) {
             return Err(RegistryError::Registry(format!(
                 "the name `{name}` is reserved for the registry built into picgrep; choose another name"
             )));
         }
-        let mut cfg = self.load_config()?;
+        // Only to report a broken file before the download.
+        self.load_config()?;
         let registry_dir = self.paths().registry_dir();
-        fs::create_dir_all(&registry_dir)?;
+        self.paths().ensure_dirs()?;
         store::remove_stale_temp_files(&registry_dir);
 
         let work = TempDir::create_in(&registry_dir)?;
         let synced = work.path.join("new");
         let src = local_path(url_or_path);
         let content = if is_git_url(url_or_path) {
-            git_clone(url_or_path, &synced)?;
+            clone(url_or_path, &synced)?;
             read_registry(&synced, None)?
         } else if src.is_dir() {
             read_registry(src, Some(&synced))?
@@ -315,6 +351,8 @@ impl PackageManager {
             eprintln!("picgrep: warning: registry `{name}` contains no packages or bundles");
         }
 
+        // Read only now, because other commands may have changed it during a long download.
+        let mut cfg = self.load_config()?;
         cfg.registries.retain(|r| r.name != name);
         cfg.registries.push(RegistrySource {
             name: name.to_string(),
@@ -333,8 +371,12 @@ impl PackageManager {
         if let Err(e) = replaced {
             let _ = fs::remove_dir_all(&dest);
             if had_previous && store::rename_over(&previous, &dest).is_err() {
-                // Better a folder with an odd name than no copy at all.
-                std::mem::forget(work);
+                // Better a folder with an odd name than no copy at all. The name of the temporary
+                // folder would not do, because a later cleanup deletes that.
+                let kept = registry_dir.join(format!(".kept-{name}"));
+                if store::rename_over(&previous, &kept).is_err() {
+                    std::mem::forget(work);
+                }
             }
             return Err(e);
         }
@@ -358,6 +400,14 @@ mod tests {
             let quoted = without_credentials(&format!("repository '{url}' not found"), url);
             assert_eq!(quoted, "repository 'https://host/a.git' not found");
         }
+        for url in [
+            "https://host/a.git?private_token=T0KEN",
+            "https://me:T0KEN@host/a.git?x=T0KEN#T0KEN",
+        ] {
+            // Git adds a slash.
+            let quoted = without_credentials(&format!("unable to access '{url}/': 403"), url);
+            assert_eq!(quoted, "unable to access 'https://host/a.git?.../': 403");
+        }
         let plain = "repository 'https://host/a.git' not found";
         assert_eq!(without_credentials(plain, "https://host/a.git"), plain);
     }
@@ -370,12 +420,60 @@ mod tests {
             ("https://u:p@ss@host:8080/a@b", "https://host:8080/a@b"),
             ("https://host/a@b", "https://host/a@b"),
             ("git@github.com:a/b.git", "git@github.com:a/b.git"),
+            (
+                "https://host/m.onnx?token=SECRET",
+                "https://host/m.onnx?...",
+            ),
+            (
+                "HTTPS://me:SECRET@host/a/m.onnx?X-Amz-Expires=9&X-Amz-Signature=SECRET#m",
+                "HTTPS://host/a/m.onnx?...",
+            ),
+            ("https://host/m.onnx#SECRET", "https://host/m.onnx?..."),
+            ("https://host/m.onnx?...", "https://host/m.onnx?..."),
+            ("C:\\packs\\a#b", "C:\\packs\\a#b"),
+            ("file:///srv/a#b?c.onnx", "file:///srv/a#b?c.onnx"),
             ("C:\\packs\\a@b", "C:\\packs\\a@b"),
             (r"file://C:\me@home\x.onnx", r"file://C:\me@home\x.onnx"),
             ("file://me@home/x.onnx", "file://me@home/x.onnx"),
         ] {
             assert_eq!(redact_url(url), clean);
         }
+    }
+
+    /// A clone can take minutes, in which the user may run other commands.
+    #[test]
+    fn changes_during_a_clone_are_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let new_manager = || {
+            let paths = picgrep_core::PicgrepPaths::from_root(tmp.path().join("home"));
+            PackageManager::new(paths).unwrap()
+        };
+        let plugin = "id: demo/plug\nversion: 1.0.0\nlicense: MIT\nrole: detector\ncost: high\n\
+                      runner: plugin/stdio\nplugin:\n  transport: stdio\n  command: [run]\n";
+        let mine = tmp.path().join("mine");
+        fs::create_dir(&mine).unwrap();
+        fs::write(mine.join("manifest.yaml"), plugin).unwrap();
+        let pm = new_manager();
+        let plugin = Manifest::from_yaml(plugin).unwrap();
+        pm.install_manifest(&plugin, &Default::default()).unwrap();
+        let mut cfg = pm.load_config().unwrap();
+        cfg.trust(&plugin).unwrap();
+        pm.save_config(&cfg).unwrap();
+
+        let slow_clone = |_: &str, dest: &Path| {
+            let other = new_manager();
+            other.remove("demo/plug")?;
+            other.add_registry("mine", mine.to_str().unwrap())?;
+            fs::create_dir(dest)?;
+            Ok(())
+        };
+        pm.add_registry_with("slow", "git://host/r", slow_clone)
+            .unwrap();
+
+        let cfg = pm.load_config().unwrap();
+        assert!(cfg.trusted_plugins.is_empty(), "{cfg:?}");
+        let names: Vec<_> = cfg.registries.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["official", "mine", "slow"]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -108,10 +109,17 @@ impl PicgrepPaths {
 
     /// Ensures the `~/.picgrep/` directory hierarchy exists on disk.
     pub fn ensure_dirs(&self) -> Result<(), CoreError> {
-        fs::create_dir_all(&self.root)?;
-        fs::create_dir_all(self.registry_dir())?;
-        fs::create_dir_all(self.packages_dir())?;
-        fs::create_dir_all(self.weights_dir())?;
+        for dir in [
+            self.root.clone(),
+            self.registry_dir(),
+            self.packages_dir(),
+            self.weights_dir(),
+        ] {
+            fs::create_dir_all(&dir).map_err(|e| {
+                let text = format!("cannot create the folder `{}`: {e}", dir.display());
+                io::Error::new(e.kind(), text)
+            })?;
+        }
         Ok(())
     }
 }
@@ -201,8 +209,15 @@ impl PicgrepConfig {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let raw = fs::read_to_string(path)?;
-        let mut cfg: Self = toml::from_str(&raw)?;
+        // The advice comes first, because a TOML error has several lines.
+        let unusable = |e: &dyn std::fmt::Display| {
+            CoreError::Config(format!(
+                "cannot read `{}`, correct the file or delete it to use the defaults: {e}",
+                path.display()
+            ))
+        };
+        let raw = fs::read_to_string(path).map_err(|e| unusable(&e))?;
+        let mut cfg: Self = toml::from_str(&raw).map_err(|e| unusable(&e))?;
         for registry in &mut cfg.registries {
             if registry.name == OFFICIAL_REGISTRY_NAME && registry.url == OLD_OFFICIAL_REGISTRY_URL
             {
@@ -257,9 +272,13 @@ impl PicgrepConfig {
         Ok(())
     }
 
-    /// Withdraws the approval of a package. Returns `false` if there was none.
+    /// Withdraws the approval of a package. Returns `false` if there was none. Upper and lower case
+    /// mean the same, because they also name the same folder on Windows and macOS.
     pub fn untrust(&mut self, package_id: &str) -> bool {
-        self.trusted_plugins.remove(package_id).is_some()
+        let before = self.trusted_plugins.len();
+        self.trusted_plugins
+            .retain(|id, _| !id.eq_ignore_ascii_case(package_id));
+        self.trusted_plugins.len() != before
     }
 }
 
@@ -324,6 +343,28 @@ plugin:
         assert!(cfg.untrust("demo/plug"));
         assert!(!cfg.is_trusted(&good));
         assert!(!cfg.untrust("demo/plug"));
+
+        // Both spellings are the same folder on Windows and macOS.
+        cfg.trust(&good).unwrap();
+        assert!(cfg.untrust("DEMO/plug"));
+        assert!(cfg.trusted_plugins.is_empty());
+    }
+
+    #[test]
+    fn errors_name_the_file_or_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        for content in [&b"x = ["[..], b"batch_size = \"many\"", b"\xff"] {
+            fs::write(&path, content).unwrap();
+            let error = PicgrepConfig::load(&path).unwrap_err().to_string();
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert!(error.contains("delete it"), "{error}");
+        }
+
+        let below_a_file = PicgrepPaths::from_root(path.join("home"));
+        let error = below_a_file.ensure_dirs().unwrap_err().to_string();
+        let root = below_a_file.root().display().to_string();
+        assert!(error.contains(&root), "{error}");
     }
 
     #[test]

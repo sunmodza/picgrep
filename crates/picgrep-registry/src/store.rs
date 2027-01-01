@@ -113,6 +113,24 @@ impl Drop for TempDir {
     }
 }
 
+/// Returns `true` for names that picgrep gives to unfinished files. A pack may have an asset with
+/// another name that ends in `.part`.
+fn is_temp_file_name(name: &str) -> bool {
+    let is_hex = |text: &str, len: usize| {
+        text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    let Some(name) = name.strip_suffix(".part") else {
+        return false;
+    };
+    // The last two come from releases up to v0.3.6.
+    name.rsplit_once('.')
+        .is_some_and(|(_, suffix)| is_hex(suffix, 16))
+        || is_hex(name, 64)
+        || name
+            .strip_prefix("custom-")
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Deletes what killed processes left in `dir`. Younger files may belong to a running download.
 pub(crate) fn remove_stale_temp_files(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -120,7 +138,12 @@ pub(crate) fn remove_stale_temp_files(dir: &Path) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_temp = name.ends_with(".part") || name.starts_with(TEMP_DIR_PREFIX);
+        let is_folder = entry.file_type().is_ok_and(|t| t.is_dir());
+        let is_temp = if is_folder {
+            name.starts_with(TEMP_DIR_PREFIX)
+        } else {
+            is_temp_file_name(&name)
+        };
         let is_stale = || {
             let modified = entry.metadata().and_then(|m| m.modified()).ok();
             modified
@@ -128,7 +151,11 @@ pub(crate) fn remove_stale_temp_files(dir: &Path) {
                 .is_some_and(|age| age > STALE_AFTER)
         };
         if is_temp && is_stale() {
-            let _ = fs::remove_file(entry.path()).or_else(|_| fs::remove_dir_all(entry.path()));
+            let _ = if is_folder {
+                fs::remove_dir_all(entry.path())
+            } else {
+                fs::remove_file(entry.path())
+            };
         }
     }
 }
@@ -452,7 +479,7 @@ pub(crate) mod tests {
     #[test]
     fn errors_do_not_show_credentials() {
         let (port, _requests) = serve(|path| {
-            let answer = match path {
+            let answer = match path.split('?').next().unwrap() {
                 "/moved" => "HTTP/1.1 302 Found\r\nLocation: /refused\r\nContent-Length: 0",
                 "/refused" => "HTTP/1.1 403 Forbidden\r\nContent-Length: 0",
                 "/cut" => "HTTP/1.1 200 OK\r\nContent-Length: 9",
@@ -472,14 +499,18 @@ pub(crate) mod tests {
             (port, "odd"),
             (closed, "x"),
         ] {
-            // The HTTP library writes the `@` in the password as `%40`.
-            let url = format!("http://me:s3cr@et@127.0.0.1:{port}/{path}");
-            let error = fetch(&url, "m.onnx", None, &dest).err().unwrap();
-            let text = error.to_string();
-            assert!(!text.contains("s3cr") && !text.contains("me:"), "{text}");
-            let shown = format!("`http://127.0.0.1:{port}/{path}`");
-            assert!(text.contains(&shown), "{text}");
-            assert!(path != "moved" || text.contains("403"), "{text}");
+            for (url, shown) in [
+                // The HTTP library writes the `@` in the password as `%40`.
+                (format!("me:s3cr@et@127.0.0.1:{port}/{path}"), ""),
+                (format!("127.0.0.1:{port}/{path}?token=s3cr"), "?..."),
+            ] {
+                let error = fetch(&format!("http://{url}"), "m.onnx", None, &dest);
+                let text = error.err().unwrap().to_string();
+                assert!(!text.contains("s3cr") && !text.contains("me:"), "{text}");
+                let shown = format!("`http://127.0.0.1:{port}/{path}{shown}`");
+                assert!(text.contains(&shown), "{text}");
+                assert!(path != "moved" || text.contains("403"), "{text}");
+            }
         }
     }
 
@@ -570,28 +601,77 @@ pub(crate) mod tests {
         assert_eq!(names.len(), 16);
     }
 
+    fn make_old(path: &Path) {
+        let mut options = OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            // Folders can only be opened with this flag.
+            options.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        let two_days_ago = std::time::SystemTime::now() - 2 * STALE_AFTER;
+        let file = options.open(path).unwrap();
+        file.set_modified(two_days_ago).unwrap();
+    }
+
     #[test]
     fn only_old_temporary_files_are_removed() {
         let tmp = tempfile::tempdir().unwrap();
-        let two_days_ago = std::time::SystemTime::now() - 2 * STALE_AFTER;
+        let v036_weight = format!("{}.part", "a".repeat(64));
         for (name, is_old) in [
-            ("old.part", true),
-            ("new.part", false),
+            ("w.onnx.0123456789abcdef.part", true),
+            ("custom-4711.part", true),
+            (v036_weight.as_str(), true),
+            ("new.onnx.0123456789abcdef.part", false),
             ("old.onnx", true),
-            (".tmp-new", false),
+            // An asset may have such a name.
+            ("vocab.part", true),
+            ("custom-x.part", true),
+            ("x.onnx.0123456789ABCDEF.part", true),
         ] {
-            let file = File::create(tmp.path().join(name)).unwrap();
+            let path = tmp.path().join(name);
+            fs::write(&path, "x").unwrap();
             if is_old {
-                file.set_modified(two_days_ago).unwrap();
+                make_old(&path);
+            }
+        }
+        // And so may a registry.
+        for (name, is_old) in [
+            (".tmp-old", true),
+            (".tmp-new", false),
+            ("spare.part", true),
+            ("spare.0123456789abcdef.part", true),
+        ] {
+            let folder = tmp.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("manifest.yaml"), "x").unwrap();
+            if is_old {
+                make_old(&folder);
             }
         }
         remove_stale_temp_files(tmp.path());
+        assert!(tmp.path().join("spare.part/manifest.yaml").exists());
         let mut left: Vec<_> = fs::read_dir(tmp.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, [".tmp-new", "new.part", "old.onnx"]);
+        assert_eq!(
+            left,
+            [
+                ".tmp-new",
+                "custom-x.part",
+                "new.onnx.0123456789abcdef.part",
+                "old.onnx",
+                "spare.0123456789abcdef.part",
+                "spare.part",
+                "vocab.part",
+                "x.onnx.0123456789ABCDEF.part",
+            ]
+        );
     }
 
     #[test]
