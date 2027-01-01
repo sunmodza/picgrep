@@ -102,8 +102,13 @@ pub struct CacheStore {
 }
 
 impl CacheStore {
-    /// Opens (or creates) the SQLite WAL cache at `path`.
+    /// Opens (or creates) the SQLite WAL cache at `path`. A damaged file gives
+    /// [`CacheError::Damaged`] and is left as it is.
     pub fn open(path: &Path) -> Result<Self, CacheError> {
+        Self::open_file(path).map_err(|e| explain_damage(path, e))
+    }
+
+    fn open_file(path: &Path) -> Result<Self, CacheError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -164,14 +169,10 @@ impl CacheStore {
         self.read_stats().map_err(|e| self.explain_damage(e))
     }
 
-    /// Tells the user which file is damaged and what to do about it.
     fn explain_damage(&self, err: CacheError) -> CacheError {
         match &self.db_path {
-            Some(path) if err.is_damaged() => CacheError::Damaged {
-                path: path.clone(),
-                reason: err.to_string(),
-            },
-            _ => err,
+            Some(path) => explain_damage(path, err),
+            None => err,
         }
     }
 
@@ -221,6 +222,7 @@ impl CacheStore {
 
     /// Clears all entries from the cache and returns the number of deleted rows.
     /// A damaged file is replaced, and a damaged copy kept by [`Self::open_or_recreate`] is deleted.
+    /// For `picgrep cache clear` use [`Self::clear_file`], which also handles a file that does not open.
     pub fn clear_all(&self) -> Result<u64, CacheError> {
         let mut conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
         let count: i64 = conn
@@ -305,6 +307,18 @@ impl CacheStore {
         let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
         let mode: String = conn.query_row("PRAGMA journal_mode;", [], |r| r.get(0))?;
         Ok(mode)
+    }
+}
+
+/// Tells the user which file is damaged and what to do about it.
+fn explain_damage(path: &Path, err: CacheError) -> CacheError {
+    if err.is_damaged() {
+        CacheError::Damaged {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        }
+    } else {
+        err
     }
 }
 

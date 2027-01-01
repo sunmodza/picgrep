@@ -28,15 +28,18 @@ impl CacheStore {
     /// Opens the cache at `path` and keeps going when that fails, with one warning on stderr.
     /// A damaged file is moved to `<path>.corrupt` and a new one is started. If that is impossible,
     /// or the file cannot be opened for another reason, results are kept in memory for this run.
+    ///
+    /// Only for searches: commands about the cache itself would then report on an empty one. They use
+    /// [`Self::open`] and [`Self::clear_file`].
     pub fn open_or_recreate(path: &Path) -> Result<Self, CacheError> {
-        let mut err = match Self::open(path) {
+        let mut err = match Self::open_file(path) {
             Ok(store) => return Ok(store),
             Err(err) => err,
         };
         if err.is_damaged() {
             let replaced = set_aside(path)
                 .map_err(CacheError::from)
-                .and_then(|kept| Ok((Self::open(path)?, kept)));
+                .and_then(|kept| Ok((Self::open_file(path)?, kept)));
             match replaced {
                 Ok((store, kept)) => {
                     eprintln!(
@@ -54,6 +57,20 @@ impl CacheStore {
             path.display()
         );
         Self::open_in_memory()
+    }
+
+    /// Empties the cache at `path` and returns the number of deleted rows. A damaged file is deleted
+    /// and started again. `Ok` means that the file on disk is empty now: one that is locked or cannot
+    /// be replaced gives an error.
+    pub fn clear_file(path: &Path) -> Result<u64, CacheError> {
+        match Self::open_file(path) {
+            Ok(store) => store.clear_all(),
+            Err(err) if err.is_damaged() => {
+                remove_database(path)?;
+                Self::open_file(path)?.clear_all()
+            }
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -90,9 +107,13 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 fn remove_database(path: &Path) -> io::Result<()> {
-    DB_FILE_SUFFIXES
-        .iter()
-        .try_for_each(|suffix| remove_if_present(&with_suffix(path, suffix)))
+    DB_FILE_SUFFIXES.iter().try_for_each(|suffix| {
+        let file = with_suffix(path, suffix);
+        remove_if_present(&file).map_err(|e| {
+            let message = format!("cannot delete the damaged cache `{}`: {e}", file.display());
+            io::Error::new(e.kind(), message)
+        })
+    })
 }
 
 /// Deletes the copy that [`CacheStore::open_or_recreate`] may have left behind.
@@ -105,8 +126,10 @@ pub(crate) fn start_over(conn: &mut Connection, path: &Path) -> Result<(), Cache
     // Windows cannot delete a file that is still open, and this closes it.
     *conn = memory_connection()?;
     let removed = remove_database(path);
-    *conn = open_connection(path)?;
-    Ok(removed?)
+    let reopened = open_connection(path).map(|new| *conn = new);
+    // The reason why the file is still there says more than the damage found again.
+    removed?;
+    reopened
 }
 
 #[cfg(test)]
@@ -175,6 +198,7 @@ mod tests {
                 panic!("{case}: opened");
             };
             assert!(err.is_damaged(), "{case}: {err}");
+            assert!(err.to_string().contains("picgrep cache clear"), "{err}");
 
             let store = CacheStore::open_or_recreate(&path).unwrap();
             assert_works(&store);
@@ -230,6 +254,70 @@ mod tests {
         drop(store);
         let store = CacheStore::open(&path).unwrap();
         assert_eq!(store.stats().unwrap().total_entries, 1);
+    }
+
+    #[test]
+    fn clearing_works_on_healthy_and_damaged_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cache.sqlite");
+        filled_database(&path);
+        assert_eq!(CacheStore::clear_file(&path).unwrap(), 600);
+        assert_works(&CacheStore::open(&path).unwrap());
+
+        fs::write(&path, vec![0x5A; 9_000]).unwrap();
+        fs::write(with_suffix(&path, ".corrupt"), "older copy").unwrap();
+        assert_eq!(CacheStore::clear_file(&path).unwrap(), 0);
+        assert_works(&CacheStore::open(&path).unwrap());
+        assert!(!with_suffix(&path, ".corrupt").exists());
+    }
+
+    #[test]
+    fn clearing_never_reports_success_for_an_untouched_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cache.sqlite");
+        let garbage = vec![0x5A; 9_000];
+        fs::write(&path, &garbage).unwrap();
+        // A folder in the place of the `-shm` file cannot be deleted as a file on any platform.
+        let blocker = with_suffix(&path, "-shm");
+        fs::create_dir(&blocker).unwrap();
+        let err = CacheStore::clear_file(&path).unwrap_err().to_string();
+        assert!(err.contains("cache.sqlite"), "{err}");
+        assert_eq!(fs::read(&path).unwrap(), garbage);
+        fs::remove_dir(&blocker).unwrap();
+
+        // Not damaged, but it cannot be opened either.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(CacheStore::clear_file(&path).is_err());
+        assert!(CacheStore::open(&path).is_err());
+    }
+
+    /// Windows refuses to move or delete a file that another program holds open.
+    #[cfg(windows)]
+    #[test]
+    fn a_damaged_file_held_by_another_program() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const SHARE_READ_AND_WRITE: u32 = 3;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cache.sqlite");
+        fs::write(&path, vec![0x5A; 9_000]).unwrap();
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ_AND_WRITE)
+            .open(&path)
+            .unwrap();
+
+        // A search goes on in memory, but clearing must not claim success.
+        let store = CacheStore::open_or_recreate(&path).unwrap();
+        assert_eq!(store.stats().unwrap().db_path, None);
+        let err = CacheStore::clear_file(&path).unwrap_err().to_string();
+        assert!(err.contains("cache.sqlite"), "{err}");
+        assert_eq!(fs::metadata(&path).unwrap().len(), 9_000);
+
+        drop(holder);
+        CacheStore::clear_file(&path).unwrap();
+        assert_works(&CacheStore::open(&path).unwrap());
     }
 
     #[test]
