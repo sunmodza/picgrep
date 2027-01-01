@@ -15,6 +15,7 @@ class Picgrep < Formula
   end
 
   on_linux do
+    depends_on arch: :x86_64
     url "https://github.com/sunmodza/picgrep/releases/download/v0.3.6/picgrep-x86_64-unknown-linux-gnu.tar.gz"
     sha256 "107e4b9bb8c1e916950ceaf75cb322772be7115f3789ddf91b7ff284e1e5b5fd"
   end
