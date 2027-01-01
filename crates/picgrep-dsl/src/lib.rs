@@ -4,26 +4,42 @@ pub mod ast;
 pub mod error;
 pub mod eval;
 pub mod lexer;
+pub mod normalize;
 pub mod parser;
 pub mod scope;
+pub mod vocab;
 
 pub use ast::{AndSeparator, Expr, OcrExpr, OcrPattern, Quantifier, SpatialOperand, TermExpr};
 pub use error::{Diagnostic, DslError, Span};
 pub use eval::{
     evaluate, evaluate_partial, EvalContext, EvalResult, EvalTraceNode, MatchedBox, TriBool,
 };
+pub use normalize::normalize_expr;
 pub use parser::parse_query;
 pub use scope::{
-    check_scope, PackageRequirement, ResolvedAttr, ResolvedExpr, ResolvedOcr, ResolvedQuery,
-    ResolvedSpatialOperand, ResolvedTerm, ScopeNote,
+    check_scope, check_scope_with, PackageRequirement, ResolvedAttr, ResolvedExpr, ResolvedOcr,
+    ResolvedQuery, ResolvedSpatialOperand, ResolvedTerm, ScopeNote, ScopeNoteKind,
+};
+pub use vocab::{
+    choose_ocr_pack, choose_open_vocab_pack, enriches_crops, known_spelling, narrow_candidates,
+    PackChoice, PackPreferences,
 };
 
 use picgrep_core::Manifest;
 
 /// Convenience helper: parses and statically validates a query against installed manifests.
 pub fn compile_query(source: &str, manifests: &[Manifest]) -> Result<ResolvedQuery, DslError> {
+    compile_query_with(source, manifests, &PackPreferences::default())
+}
+
+/// [`compile_query`] with the user's preferred packs (`preferred_ocr`, `preferred_open_vocab`).
+pub fn compile_query_with(
+    source: &str,
+    manifests: &[Manifest],
+    prefs: &PackPreferences,
+) -> Result<ResolvedQuery, DslError> {
     let ast = parse_query(source)?;
-    check_scope(source, &ast, manifests)
+    check_scope_with(source, &ast, manifests, prefs)
 }
 
 #[cfg(test)]
@@ -907,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    fn eval_spatial_in_inside_above_below_near_right_of() {
+    fn eval_spatial_in_and_inside() {
         let manifests = starter_manifests();
         let mut ctx = EvalContext::new();
         ctx.insert(

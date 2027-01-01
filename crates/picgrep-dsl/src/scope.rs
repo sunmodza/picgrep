@@ -5,10 +5,40 @@ use serde::{Deserialize, Serialize};
 
 use crate::ast::{AndSeparator, Expr, OcrExpr, OcrPattern, Quantifier, SpatialOperand, TermExpr};
 use crate::error::{Diagnostic, DslError, Span};
+use crate::normalize::{is_bare_adjective, leading_object, normalize_expr};
+use crate::vocab::{
+    accepts_namespace, choose_ocr_pack, choose_open_vocab_pack, enriches_crops, is_attribute_pack,
+    known_spelling, narrow_candidates, PackChoice, PackPreferences, Prefix, Vocab,
+};
+
+/// Why a [`ScopeNote`] was produced. Callers use it to decide which notes to show in an ordinary run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeNoteKind {
+    /// A name was resolved to the class or tag it stands for (`couch` -> `sofa`, `Cat` -> `cat`).
+    Alias,
+    /// Several installed packs fit, or the requested one is missing, and one was picked.
+    PackChoice,
+    /// A bare word is in no fixed vocabulary, so an open-vocabulary model scores it. A typo looks like this too.
+    OpenVocabFallback,
+    /// The query is valid but may not mean what it looks like (`-red car`).
+    Hint,
+}
+
+impl ScopeNoteKind {
+    /// Returns `true` for notes to show on every run. The others belong to `--explain`.
+    pub fn always_shown(self) -> bool {
+        self == Self::OpenVocabFallback
+    }
+}
 
 /// Non-fatal informational notice produced during static scope checking (e.g., alias expansion or open-vocab fallback).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScopeNote {
+    pub kind: ScopeNoteKind,
+    /// The query term the note is about, as written, if there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term: Option<String>,
     pub message: String,
     pub span: Span,
 }
@@ -52,6 +82,9 @@ pub struct ResolvedAttr {
     pub canonical_name: String,
     pub package_id: String,
     pub conf_threshold: f32,
+    /// The pack adds attributes to each detected object, so its whole-image tags must not decide for the object.
+    #[serde(default)]
+    pub crop_enriched: bool,
 }
 
 /// Resolved OCR predicate bound to an installed OCR package.
@@ -109,7 +142,6 @@ pub enum ResolvedExpr {
     Group {
         inner: Box<ResolvedExpr>,
         quantifier: Option<Quantifier>,
-        anchors: Vec<FrameAnchor>,
     },
 }
 
@@ -129,14 +161,28 @@ pub fn check_scope(
     expr: &Expr,
     manifests: &[Manifest],
 ) -> Result<ResolvedQuery, DslError> {
+    check_scope_with(source, expr, manifests, &PackPreferences::default())
+}
+
+/// [`check_scope`] with the user's preferred packs.
+pub fn check_scope_with(
+    source: &str,
+    expr: &Expr,
+    manifests: &[Manifest],
+    prefs: &PackPreferences,
+) -> Result<ResolvedQuery, DslError> {
     let mut checker = ScopeChecker {
+        source,
         manifests,
+        vocab: Vocab { manifests },
+        prefs,
         diagnostics: Vec::new(),
         notes: Vec::new(),
         req_map: BTreeMap::new(),
+        negated: None,
     };
 
-    let normalized = checker.fold_whitespace_attributes(expr);
+    let normalized = normalize_expr(expr, manifests);
     let resolved = checker.resolve_expr(&normalized);
 
     if !checker.diagnostics.is_empty() {
@@ -160,151 +206,55 @@ pub fn check_scope(
 }
 
 struct ScopeChecker<'a> {
+    source: &'a str,
     manifests: &'a [Manifest],
+    vocab: Vocab<'a>,
+    prefs: &'a PackPreferences,
     diagnostics: Vec<Diagnostic>,
     notes: Vec<ScopeNote>,
     req_map: BTreeMap<String, PackageRequirement>,
+    /// The term or relation directly after a `-`, while it is being resolved. The minus binds to one term, so a
+    /// suggestion of several words needs parentheses there.
+    negated: Option<Span>,
+}
+
+/// Side of a spatial relation, used to word the help text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Subject,
+    Target,
 }
 
 impl<'a> ScopeChecker<'a> {
-    /// Folds bare enricher adjectives followed by whitespace + detector noun (e.g. `red mug` or `red mug left-of laptop`).
-    fn fold_whitespace_attributes(&self, expr: &Expr) -> Expr {
-        match expr {
-            Expr::And {
-                items,
-                separators,
-                span,
-            } => {
-                let folded_children: Vec<Expr> = items
-                    .iter()
-                    .map(|e| self.fold_whitespace_attributes(e))
-                    .collect();
-                let mut out_items = Vec::new();
-                let mut out_seps = Vec::new();
-                let mut i = 0;
-
-                while i < folded_children.len() {
-                    if i + 1 < folded_children.len()
-                        && separators.get(i) == Some(&AndSeparator::Whitespace)
-                        && self.is_bare_enricher_term(&folded_children[i])
-                    {
-                        if let Expr::Term(attr_term) = &folded_children[i] {
-                            match &folded_children[i + 1] {
-                                Expr::Term(target) if self.looks_like_detector_term(target) => {
-                                    let mut merged = target.clone();
-                                    merged.attrs.insert(0, attr_term.name.clone());
-                                    merged.span = attr_term.span.merge(merged.span);
-                                    out_items.push(Expr::Term(merged));
-                                    if i + 1 < separators.len() {
-                                        out_seps.push(separators[i + 1]);
-                                    }
-                                    i += 2;
-                                    continue;
-                                }
-                                Expr::Spatial {
-                                    lhs: SpatialOperand::Term(target),
-                                    relation,
-                                    rhs,
-                                    span: sp_span,
-                                } if self.looks_like_detector_term(target) => {
-                                    let mut merged = target.clone();
-                                    merged.attrs.insert(0, attr_term.name.clone());
-                                    merged.span = attr_term.span.merge(merged.span);
-                                    out_items.push(Expr::Spatial {
-                                        lhs: SpatialOperand::Term(merged),
-                                        relation: *relation,
-                                        rhs: rhs.clone(),
-                                        span: attr_term.span.merge(*sp_span),
-                                    });
-                                    if i + 1 < separators.len() {
-                                        out_seps.push(separators[i + 1]);
-                                    }
-                                    i += 2;
-                                    continue;
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-
-                    out_items.push(folded_children[i].clone());
-                    if i < separators.len() {
-                        out_seps.push(separators[i]);
-                    }
-                    i += 1;
-                }
-
-                if out_items.len() == 1 {
-                    out_items.pop().unwrap()
-                } else {
-                    // Ensure separators length matches items.len() - 1
-                    out_seps.truncate(out_items.len().saturating_sub(1));
-                    Expr::And {
-                        items: out_items,
-                        separators: out_seps,
-                        span: *span,
-                    }
-                }
-            }
-            Expr::Or { branches, span } => Expr::Or {
-                branches: branches
-                    .iter()
-                    .map(|b| self.fold_whitespace_attributes(b))
-                    .collect(),
-                span: *span,
-            },
-            Expr::Not { inner, span } => Expr::Not {
-                inner: Box::new(self.fold_whitespace_attributes(inner)),
-                span: *span,
-            },
-            Expr::Group {
-                inner,
-                quantifier,
-                anchors,
-                span,
-            } => Expr::Group {
-                inner: Box::new(self.fold_whitespace_attributes(inner)),
-                quantifier: *quantifier,
-                anchors: anchors.clone(),
-                span: *span,
-            },
-            other => other.clone(),
-        }
-    }
-
-    fn is_bare_enricher_term(&self, expr: &Expr) -> bool {
-        let Expr::Term(t) = expr else {
-            return false;
-        };
-        if t.prefix.is_some()
-            || !t.attrs.is_empty()
-            || t.confidence.is_some()
-            || t.quantifier.is_some()
-            || !t.anchors.is_empty()
+    /// Adds a note once, however often the query repeats the term.
+    fn note(&mut self, kind: ScopeNoteKind, term: Option<&str>, span: Span, message: String) {
+        if self
+            .notes
+            .iter()
+            .any(|n| n.kind == kind && n.message == message)
         {
-            return false;
+            return;
         }
-        let has_enricher = self
-            .manifests
-            .iter()
-            .any(|m| m.role == Role::Enricher && m.supports_term(&t.name));
-        let has_detector = self
-            .manifests
-            .iter()
-            .any(|m| m.role == Role::Detector && m.supports_term(&t.name));
-        has_enricher && !has_detector
+        self.notes.push(ScopeNote {
+            kind,
+            term: term.map(str::to_string),
+            message,
+            span,
+        });
     }
 
-    fn looks_like_detector_term(&self, term: &TermExpr) -> bool {
-        self.manifests.iter().any(|m| {
-            m.role == Role::Detector
-                && m.supports_term(&term.name)
-                && term
-                    .prefix
-                    .as_deref()
-                    .map(|p| m.namespace() == p || m.id == p)
-                    .unwrap_or(true)
-        })
+    /// The query text of `span`.
+    fn text(&self, span: Span) -> &'a str {
+        self.source.get(span.start..span.end).unwrap_or_default()
+    }
+
+    /// Words a suggested rewrite so that it keeps its meaning: after a minus, `-(blur sofa)` instead of `blur sofa`.
+    fn suggest(&self, rewrite: String) -> String {
+        if self.negated.is_some() {
+            format!("`-({rewrite})`")
+        } else {
+            format!("`{rewrite}`")
+        }
     }
 
     fn register_requirement(
@@ -354,7 +304,10 @@ impl<'a> ScopeChecker<'a> {
                 }
                 Some(ResolvedExpr::Or { branches: out })
             }
-            Expr::And { items, .. } => {
+            Expr::And {
+                items, separators, ..
+            } => {
+                self.note_negated_adjectives(items, separators);
                 let mut out = Vec::new();
                 for item in items {
                     if let Some(ri) = self.resolve_expr(item) {
@@ -364,22 +317,22 @@ impl<'a> ScopeChecker<'a> {
                 Some(ResolvedExpr::And { items: out })
             }
             Expr::Not { inner, .. } => {
-                let inner = self.resolve_expr(inner)?;
+                let outer = self.negated.replace(inner.span());
+                let resolved = self.resolve_expr(inner);
+                self.negated = outer;
                 Some(ResolvedExpr::Not {
-                    inner: Box::new(inner),
+                    inner: Box::new(resolved?),
                 })
             }
             Expr::Group {
-                inner,
-                quantifier,
-                anchors,
-                ..
+                inner, quantifier, ..
             } => {
-                let inner = self.resolve_expr(inner)?;
+                let outer = self.negated.take();
+                let resolved = self.resolve_expr(inner);
+                self.negated = outer;
                 Some(ResolvedExpr::Group {
-                    inner: Box::new(inner),
+                    inner: Box::new(resolved?),
                     quantifier: *quantifier,
-                    anchors: anchors.clone(),
                 })
             }
             Expr::Term(t) => self.resolve_term(t, false).map(ResolvedExpr::Term),
@@ -387,8 +340,8 @@ impl<'a> ScopeChecker<'a> {
             Expr::Spatial {
                 lhs, relation, rhs, ..
             } => {
-                let r_lhs = self.resolve_spatial_operand(lhs, *relation);
-                let r_rhs = self.resolve_spatial_operand(rhs, *relation);
+                let r_lhs = self.resolve_spatial_operand(lhs, *relation, Side::Subject);
+                let r_rhs = self.resolve_spatial_operand(rhs, *relation, Side::Target);
                 match (r_lhs, r_rhs) {
                     (Some(l), Some(r)) => Some(ResolvedExpr::Spatial {
                         lhs: l,
@@ -401,15 +354,57 @@ impl<'a> ScopeChecker<'a> {
         }
     }
 
+    /// `-red car` negates only `red`, so it still requires a car. Say so, because `red car` is one phrase.
+    fn note_negated_adjectives(&mut self, items: &[Expr], separators: &[AndSeparator]) {
+        for (pair, separator) in items.windows(2).zip(separators) {
+            let Expr::Not { inner, span } = &pair[0] else {
+                continue;
+            };
+            let Expr::Term(adjective) = inner.as_ref() else {
+                continue;
+            };
+            if *separator != AndSeparator::Whitespace || !is_bare_adjective(adjective, self.vocab) {
+                continue;
+            }
+            if let Some(object) = leading_object(&pair[1], self.vocab) {
+                let adj = &adjective.name;
+                let rest = self.text(pair[1].span());
+                let mut rewrite = format!("`-({adj} {rest})`");
+                // `adj:` can only stand directly before a plain name.
+                if object.attrs.is_empty() && object.prefix.is_none() {
+                    rewrite.push_str(&format!(" or `-{adj}:{rest}`"));
+                }
+                let message = format!(
+                    "`-{adj} {rest}` means the image is not {adj} and has `{rest}`; to exclude `{adj} {rest}` write {rewrite}"
+                );
+                self.note(ScopeNoteKind::Hint, Some(adj), *span, message);
+            }
+        }
+    }
+
     fn resolve_spatial_operand(
         &mut self,
         op: &SpatialOperand,
         relation: SpatialRelation,
+        side: Side,
     ) -> Option<ResolvedSpatialOperand> {
         match op {
             SpatialOperand::Term(t) => {
                 let rt = self.resolve_term(t, true)?;
                 if !rt.role.supports_spatial() {
+                    let name = &rt.raw_name;
+                    let help = match (rt.role, side) {
+                        (Role::Enricher, Side::Subject) => format!(
+                            "write `{name}` together with its object, e.g. `{name}:cup {relation} sofa`"
+                        ),
+                        (Role::Enricher, Side::Target) => format!(
+                            "write `{name}` together with its object, e.g. `cat {relation} {name}:sofa`"
+                        ),
+                        _ => format!(
+                            "combine image-level tags with AND instead of `{relation}`, e.g. {}",
+                            self.suggest(format!("{name} sofa"))
+                        ),
+                    };
                     self.diagnostics.push(
                         Diagnostic::new(
                             "E101",
@@ -423,10 +418,7 @@ impl<'a> ScopeChecker<'a> {
                                 rt.canonical_name, rt.package_id, rt.role
                             ),
                         )
-                        .with_help(format!(
-                            "combine image-level tags with AND instead of `{relation}`, e.g. `{} sofa`",
-                            rt.raw_name
-                        )),
+                        .with_help(help),
                     );
                     return None;
                 }
@@ -437,12 +429,7 @@ impl<'a> ScopeChecker<'a> {
     }
 
     fn resolve_ocr(&mut self, ocr: &OcrExpr) -> Option<ResolvedOcr> {
-        let ocr_pkgs: Vec<&Manifest> = self
-            .manifests
-            .iter()
-            .filter(|m| m.role == Role::Ocr)
-            .collect();
-        if ocr_pkgs.is_empty() {
+        let Some(choice) = choose_ocr_pack(self.manifests, self.prefs) else {
             self.diagnostics.push(
                 Diagnostic::new(
                     "E102",
@@ -453,8 +440,9 @@ impl<'a> ScopeChecker<'a> {
                 .with_help("install an OCR package first: `picgrep install ocr/rapid`"),
             );
             return None;
-        }
-        let pkg = ocr_pkgs[0];
+        };
+        self.note_pack_choice("`text:`", "preferred_ocr", Role::Ocr, &choice, ocr.span);
+        let pkg = choice.chosen;
         let conf = ocr.confidence.unwrap_or(pkg.default_conf);
         self.register_requirement(pkg, conf, None, None);
 
@@ -468,151 +456,313 @@ impl<'a> ScopeChecker<'a> {
         })
     }
 
-    fn resolve_term(&mut self, term: &TermExpr, in_spatial: bool) -> Option<ResolvedTerm> {
-        // Handle `prefix:name`: determine if prefix is a package namespace OR an attribute qualifier (`smiling:person`).
-        let mut explicit_namespace: Option<&str> = None;
-        let mut all_attrs: Vec<String> = term.attrs.clone();
-
-        if let Some(prefix) = &term.prefix {
-            let matches_namespace = self
+    /// Names every pack that fits, so that an installed pack is not ignored without a word.
+    fn note_pack_choice(
+        &mut self,
+        clause: &str,
+        config_key: &str,
+        role: Role,
+        choice: &PackChoice<'_>,
+        span: Span,
+    ) {
+        let preferred = match role {
+            Role::Ocr => self.prefs.ocr.as_deref(),
+            _ => self.prefs.open_vocab.as_deref(),
+        };
+        let chosen = &choice.chosen.id;
+        if let Some(preferred) = preferred {
+            if !self
                 .manifests
                 .iter()
-                .any(|m| m.namespace() == prefix || m.id == *prefix)
-                || (prefix == "semantic"
-                    && self.manifests.iter().any(|m| m.role == Role::OpenVocab));
-            if matches_namespace {
-                explicit_namespace = Some(prefix.as_str());
-            } else if prefix == "clip" || prefix == "semantic" {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "E105",
-                        format!("open-vocabulary query `{prefix}:\"{}\"` requires `clip/open`, which is not installed", term.name),
-                        term.span,
-                        "no installed package has role `open_vocab`",
-                    )
-                    .with_help("install CLIP open-vocabulary support: `picgrep install clip/open`"),
+                .any(|m| m.role == role && m.id == preferred)
+            {
+                let message = format!(
+                    "`{config_key}` names `{preferred}`, which is not an installed {role} package; using `{chosen}`"
                 );
-                return None;
-            } else {
-                // Check if prefix is an enricher/attribute tag (e.g. `smiling:person` or `red:mug`).
-                let matches_attr = self.manifests.iter().any(|m| {
-                    matches!(m.role, Role::Enricher | Role::Classifier) && m.supports_term(prefix)
-                });
-                if matches_attr {
-                    all_attrs.insert(0, prefix.clone());
-                } else {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "E103",
-                            format!("unknown namespace or attribute `{prefix}`"),
-                            term.span,
-                            format!("no installed package has namespace `{prefix}` and no enricher provides attribute `{prefix}`"),
-                        )
-                        .with_help("run `picgrep models` or `picgrep vocab` to inspect installed namespaces and attributes"),
-                    );
-                    return None;
-                }
+                self.note(ScopeNoteKind::PackChoice, None, span, message);
             }
         }
+        if choice.candidates.len() > 1 {
+            let message = format!(
+                "{clause} can be answered by {}; using `{chosen}` (set `{config_key}` in config.toml to choose another)",
+                id_list(&choice.candidates)
+            );
+            self.note(ScopeNoteKind::PackChoice, None, span, message);
+        }
+    }
 
-        // Find candidate manifests matching `term.name` (directly or via alias).
-        let mut candidates: Vec<&Manifest> = self
+    /// Picks the open-vocabulary pack for a prompt out of `packs` and notes the choice.
+    fn pick_open_vocab(
+        &mut self,
+        packs: impl IntoIterator<Item = &'a Manifest>,
+        namespace: Option<&str>,
+        span: Span,
+    ) -> Option<&'a Manifest> {
+        let choice = choose_open_vocab_pack(packs, namespace, self.prefs)?;
+        if let Some(ns) = namespace {
+            if ns == "clip" && choice.chosen.namespace() != ns {
+                let message = format!(
+                    "no installed package has namespace `clip`; using open-vocabulary package `{}`",
+                    choice.chosen.id
+                );
+                self.note(ScopeNoteKind::PackChoice, None, span, message);
+            }
+        }
+        self.note_pack_choice(
+            "an open-vocabulary prompt",
+            "preferred_open_vocab",
+            Role::OpenVocab,
+            &choice,
+            span,
+        );
+        Some(choice.chosen)
+    }
+
+    /// Splits `prefix:name` into a package namespace or an attribute. Reports an unusable prefix and returns `None`.
+    fn resolve_prefix(&mut self, term: &TermExpr, prefix: &str) -> Option<Prefix> {
+        let lower = prefix.to_ascii_lowercase();
+        let resolved = self.vocab.classify_prefix(prefix);
+
+        if resolved.is_none() && matches!(lower.as_str(), "clip" | "semantic") {
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "E105",
+                    format!("open-vocabulary query `{prefix}:\"{}\"` requires `clip/open`, which is not installed", term.name),
+                    term.span,
+                    "no installed package has role `open_vocab`",
+                )
+                .with_help("install CLIP open-vocabulary support: `picgrep install clip/open`"),
+            );
+            return None;
+        }
+
+        let name = &term.name;
+        let Some(resolved) = resolved else {
+            let help = if !term.quoted {
+                "run `picgrep models` or `picgrep vocab` to inspect installed namespaces and attributes"
+                    .to_string()
+            } else if lower == "text" {
+                format!("write `text:` in lower case, e.g. `text:\"{name}\"`")
+            } else {
+                format!("install the package that provides `{prefix}:` (see `picgrep search {lower}`), or write `clip:\"{name}\"` for an open-vocabulary prompt or `text:\"{name}\"` to read words in the image")
+            };
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "E103",
+                    format!("unknown namespace or attribute `{prefix}`"),
+                    term.span,
+                    format!("no installed package has namespace `{prefix}` and no enricher provides attribute `{prefix}`"),
+                )
+                .with_help(help),
+            );
+            return None;
+        };
+
+        let takes_prompts = match &resolved {
+            Prefix::Namespace(ns) => {
+                choose_open_vocab_pack(self.manifests, Some(ns), self.prefs).is_some()
+            }
+            Prefix::Attribute => false,
+        };
+        if term.quoted && !takes_prompts {
+            let help = if lower == "text" {
+                format!("write `text:` in lower case, e.g. `text:\"{name}\"`")
+            } else if self.declares_unquoted(&resolved, name) {
+                format!("write `{prefix}:{name}` without quotes, or `clip:\"{name}\"` for an open-vocabulary prompt")
+            } else {
+                format!("write `clip:\"{name}\"` for an open-vocabulary prompt or `text:\"{name}\"` to read words in the image")
+            };
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "E103",
+                    format!("`{prefix}:` cannot take a quoted prompt"),
+                    term.span,
+                    format!("`{prefix}` is not the namespace of an open-vocabulary package"),
+                )
+                .with_help(help),
+            );
+            return None;
+        }
+        Some(resolved)
+    }
+
+    /// Returns `true` if `prefix:name` is a class or tag that only needs the quotes removed.
+    fn declares_unquoted(&self, prefix: &Prefix, name: &str) -> bool {
+        let namespace = match prefix {
+            Prefix::Namespace(ns) => Some(ns.as_str()),
+            Prefix::Attribute => None,
+        };
+        is_identifier(name)
+            && known_spelling(self.manifests, name, |m| accepts_namespace(m, namespace)).is_some()
+    }
+
+    /// Packs that declare `term`, narrowed to one where a rule decides between them.
+    fn find_candidates(
+        &mut self,
+        term: &TermExpr,
+        name: &str,
+        namespace: Option<&str>,
+        needs_boxes: bool,
+    ) -> Vec<&'a Manifest> {
+        let declared: Vec<&'a Manifest> = self
             .manifests
             .iter()
-            .filter(|m| {
-                explicit_namespace
-                    .map(|ns| m.namespace() == ns || m.id == ns)
-                    .unwrap_or(true)
-            })
-            .filter(|m| m.supports_term(&term.name))
+            .filter(|m| accepts_namespace(m, namespace) && m.supports_term(name))
             .collect();
-
-        // Packs that share a namespace and role (e.g. `yolo/coco` + `yolo/coco-nano` after installing
-        // `@bundle/starter` and `@bundle/lite`) cannot be told apart by a `namespace:term` prefix, so use one of them.
-        if candidates.len() > 1 {
-            let kept = one_pack_per_namespace(&candidates);
-            if let [chosen] = kept.as_slice() {
-                let variants: Vec<String> =
-                    candidates.iter().map(|m| format!("`{}`", m.id)).collect();
-                self.notes.push(ScopeNote {
-                    message: format!(
-                        "term `{}` is provided by {}; using `{}`",
-                        term.name,
-                        variants.join(", "),
-                        chosen.id
-                    ),
-                    span: term.span,
-                });
-            }
-            candidates = kept;
+        // The tags of an open-vocabulary pack (`outdoor`) are only example prompts that every such pack can score.
+        // So the preference decides, and without one the first pack that lists the tag.
+        if !declared.is_empty() && declared.iter().all(|m| m.role == Role::OpenVocab) {
+            let others = self
+                .manifests
+                .iter()
+                .filter(|m| !declared.iter().any(|d| d.id == m.id));
+            return self
+                .pick_open_vocab(declared.iter().copied().chain(others), namespace, term.span)
+                .into_iter()
+                .collect();
+        }
+        if declared.len() < 2 {
+            return declared;
         }
 
+        let mut candidates = narrow_candidates(&declared);
         // If a term is used in a spatial context or has attributes/anchors and BOTH a detector and an enricher/classifier declare it
         // (e.g., `orange` is both a fruit in `yolo/coco` and a color in `core/color`!), prefer the detector!
-        if candidates.len() > 1
-            && (in_spatial
-                || !term.anchors.is_empty()
-                || !all_attrs.is_empty()
-                || term.quantifier.is_some())
-        {
+        if candidates.len() > 1 && needs_boxes {
             let detectors: Vec<&Manifest> = candidates
                 .iter()
                 .copied()
                 .filter(|m| m.role == Role::Detector)
                 .collect();
+            let detectors = narrow_candidates(&detectors);
             if detectors.len() == 1 {
                 candidates = detectors;
             }
         }
 
-        if candidates.len() > 1 {
-            let pkg_list = candidates
-                .iter()
-                .map(|m| format!("`{}`", m.id))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let suggestions = candidates
-                .iter()
-                .map(|m| format!("`{}:{}`", m.namespace(), term.name))
-                .collect::<Vec<_>>()
-                .join(" or ");
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "E104",
-                    format!(
-                        "ambiguous term `{}` found in multiple packages: {pkg_list}",
-                        term.name
-                    ),
-                    term.span,
-                    "multiple installed models provide this class/tag",
-                )
-                .with_help(format!("disambiguate with a namespace, e.g. {suggestions}")),
+        if let [chosen] = candidates.as_slice() {
+            let message = format!(
+                "term `{}` is provided by {}; using `{}`",
+                term.name,
+                id_list(&declared),
+                chosen.id
             );
+            self.note(
+                ScopeNoteKind::PackChoice,
+                Some(&term.name),
+                term.span,
+                message,
+            );
+        }
+        candidates
+    }
+
+    fn report_ambiguous(&mut self, term: &TermExpr, attrs: &[String], candidates: &[&Manifest]) {
+        // `smiling:yolo:person` is not valid, but the adjective can stand in front: `smiling yolo:person`.
+        let (adjectives, dropped): (Vec<&String>, Vec<&String>) =
+            attrs.iter().partition(|a| self.vocab.is_adjective(a));
+        let adjectives: String = adjectives.iter().map(|a| format!("{a} ")).collect();
+        let suggestions = candidates
+            .iter()
+            .map(|m| {
+                let rewrite = format!("{adjectives}{}:{}", m.namespace(), term.name);
+                match self.negated {
+                    // `-smiling yolo:person` would require a person, so show the whole negated clause.
+                    Some(clause) if !adjectives.is_empty() => {
+                        self.suggest(self.replace_name(clause, term, &rewrite))
+                    }
+                    _ => format!("`{rewrite}`"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" or ");
+        let mut help = format!("disambiguate with a namespace, e.g. {suggestions}");
+        if let Some(attr) = dropped.first() {
+            help.push_str(&format!(
+                "; `{attr}` cannot be combined with a namespace, so this leaves it out"
+            ));
+        }
+        if attrs.is_empty() && candidates.iter().any(|m| m.role == Role::Enricher) {
+            help.push_str(&format!(
+                "; for an object with this colour or attribute write `{0}:<object>`, e.g. `{0}:cat`",
+                term.name
+            ));
+        }
+        self.diagnostics.push(
+            Diagnostic::new(
+                "E104",
+                format!(
+                    "ambiguous term `{}` found in multiple packages: {}",
+                    term.name,
+                    id_list(candidates)
+                ),
+                term.span,
+                "multiple installed models provide this class/tag",
+            )
+            .with_help(help),
+        );
+    }
+
+    /// The query text of `clause` with `prefix:name` of `term` replaced. Counts, anchors and the rest of a relation stay.
+    fn replace_name(&self, clause: Span, term: &TermExpr, rewrite: &str) -> String {
+        let written = match &term.prefix {
+            Some(prefix) => format!("{prefix}:{}", term.name),
+            None => term.name.clone(),
+        };
+        let before = self.text(Span::new(clause.start, term.span.start));
+        let after = self.text(Span::new(term.span.end, clause.end));
+        let replaced = self.text(term.span).replacen(&written, rewrite, 1);
+        format!("{before}{replaced}{after}")
+    }
+
+    fn resolve_term(&mut self, term: &TermExpr, in_spatial: bool) -> Option<ResolvedTerm> {
+        // Handle `prefix:name`: determine if prefix is a package namespace OR an attribute qualifier (`smiling:person`).
+        let mut explicit_namespace: Option<String> = None;
+        let mut all_attrs: Vec<String> = term.attrs.clone();
+        if let Some(prefix) = &term.prefix {
+            match self.resolve_prefix(term, prefix)? {
+                Prefix::Namespace(ns) => explicit_namespace = Some(ns),
+                // Folded adjectives were written before the prefix: `red smiling:person`.
+                Prefix::Attribute => all_attrs.push(prefix.clone()),
+            }
+        }
+        let namespace = explicit_namespace.as_deref();
+
+        // Find the manifest matching `term.name` (directly or via alias). A quoted prompt is not vocabulary.
+        let spelling = if term.quoted {
+            None
+        } else {
+            known_spelling(self.manifests, &term.name, |m| {
+                accepts_namespace(m, namespace)
+            })
+        };
+        let needs_boxes = in_spatial
+            || !term.anchors.is_empty()
+            || !all_attrs.is_empty()
+            || term.quantifier.is_some();
+        let candidates = match &spelling {
+            Some(name) => self.find_candidates(term, name, namespace, needs_boxes),
+            None => Vec::new(),
+        };
+        if candidates.len() > 1 {
+            self.report_ambiguous(term, &all_attrs, &candidates);
             return None;
         }
 
-        let (chosen_manifest, canonical_name, is_open_vocab_fallback) = if let Some(m) =
-            candidates.first().copied()
+        let (chosen_manifest, canonical_name) = if let (Some(m), Some(name)) =
+            (candidates.first().copied(), &spelling)
         {
-            let canonical = m.resolve_alias(&term.name).to_string();
+            let canonical = m.resolve_alias(name).to_string();
             if canonical != term.name {
-                self.notes.push(ScopeNote {
-                    message: format!(
-                        "resolved alias `{}` -> `{canonical}` via `{}`",
-                        term.name, m.id
-                    ),
-                    span: term.span,
-                });
+                let message = format!(
+                    "resolved alias `{}` -> `{canonical}` via `{}`",
+                    term.name, m.id
+                );
+                self.note(ScopeNoteKind::Alias, Some(&term.name), term.span, message);
             }
-            (m, canonical, false)
-        } else if let Some(ns) = explicit_namespace {
-            if let Some(ov) = self
-                .manifests
-                .iter()
-                .find(|m| m.role == Role::OpenVocab && (m.namespace() == ns || ns == "semantic"))
-            {
-                (ov, term.name.clone(), true)
-            } else {
+            (m, canonical)
+        } else if let Some(ns) = namespace {
+            let Some(ov) = self.pick_open_vocab(self.manifests, Some(ns), term.span) else {
                 self.diagnostics.push(
                     Diagnostic::new(
                         "E105",
@@ -625,19 +775,11 @@ impl<'a> ScopeChecker<'a> {
                     )),
                 );
                 return None;
-            }
+            };
+            (ov, term.name.clone())
         } else {
             // Try fallback to an installed `open_vocab` package (e.g., `clip/open`).
-            if let Some(ov) = self.manifests.iter().find(|m| m.role == Role::OpenVocab) {
-                self.notes.push(ScopeNote {
-                    message: format!(
-                        "term `{}` not in fixed vocab; falling back to `{}` [open-vocab · slower]",
-                        term.name, ov.id
-                    ),
-                    span: term.span,
-                });
-                (ov, term.name.clone(), true)
-            } else {
+            let Some(ov) = self.pick_open_vocab(self.manifests, None, term.span) else {
                 self.diagnostics.push(
                     Diagnostic::new(
                         "E105",
@@ -648,82 +790,28 @@ impl<'a> ScopeChecker<'a> {
                     .with_help("run `picgrep vocab` to see available terms, or install `clip/open` for open-vocabulary matching"),
                 );
                 return None;
-            }
+            };
+            let message = format!(
+                "term `{}` not in fixed vocab; falling back to `{}` [open-vocab · slower]",
+                term.name, ov.id
+            );
+            self.note(
+                ScopeNoteKind::OpenVocabFallback,
+                Some(&term.name),
+                term.span,
+                message,
+            );
+            (ov, term.name.clone())
         };
 
-        // Non-spatial roles cannot take frame anchors (`@top`) or object-count quantifiers (`{2}`).
-        if !chosen_manifest.role.supports_spatial() && !term.anchors.is_empty() {
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "E106",
-                    format!(
-                        "{} tag `{}` cannot use frame anchor `{}`",
-                        chosen_manifest.role, term.name, term.anchors[0]
-                    ),
-                    term.span,
-                    format!(
-                        "`{}` from `{}` is an image-level tag with no bounding box",
-                        canonical_name, chosen_manifest.id
-                    ),
-                )
-                .with_help("remove the `@anchor` or use a detector class instead"),
-            );
-            return None;
-        }
-
-        // Resolve attached attributes (`red mug`, `smiling:person`).
-        let mut resolved_attrs = Vec::new();
-        let mut seen_attrs = BTreeSet::new();
-        for attr in &all_attrs {
-            let attr_manifest = self
-                .manifests
-                .iter()
-                .find(|m| m.role == Role::Enricher && m.supports_term(attr))
-                .or_else(|| {
-                    self.manifests
-                        .iter()
-                        .find(|m| m.role == Role::Classifier && m.supports_term(attr))
-                });
-            let Some(am) = attr_manifest else {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "E107",
-                        format!("unknown attribute `{attr}` on `{}`", term.name),
-                        term.span,
-                        "no installed enricher or classifier provides this attribute",
-                    )
-                    .with_help(
-                        "install `core/color` or an enricher package that defines this attribute",
-                    ),
-                );
-                return None;
-            };
-            let canonical_attr = am.resolve_alias(attr).to_string();
-            if seen_attrs.insert(canonical_attr.clone()) {
-                self.register_requirement(
-                    am,
-                    am.default_conf,
-                    None,
-                    Some(chosen_manifest.id.as_str()),
-                );
-                resolved_attrs.push(ResolvedAttr {
-                    raw_name: attr.clone(),
-                    canonical_name: canonical_attr,
-                    package_id: am.id.clone(),
-                    conf_threshold: am.default_conf,
-                });
-            }
-        }
+        self.check_image_level_use(term, &all_attrs, chosen_manifest, &canonical_name)?;
+        let resolved_attrs = self.resolve_attrs(term, &all_attrs, chosen_manifest)?;
 
         let conf = term.confidence.unwrap_or(chosen_manifest.default_conf);
         self.register_requirement(
             chosen_manifest,
             conf,
-            if is_open_vocab_fallback || chosen_manifest.role == Role::OpenVocab {
-                Some(canonical_name.as_str())
-            } else {
-                None
-            },
+            (chosen_manifest.role == Role::OpenVocab).then_some(canonical_name.as_str()),
             None,
         );
 
@@ -739,25 +827,144 @@ impl<'a> ScopeChecker<'a> {
             span: term.span,
         })
     }
+
+    /// Rejects what an image-level tag cannot answer: an anchor (`@top`), a count (`{2}`) or an attribute.
+    /// Returns `None` after reporting a problem.
+    fn check_image_level_use(
+        &mut self,
+        term: &TermExpr,
+        attrs: &[String],
+        manifest: &Manifest,
+        canonical_name: &str,
+    ) -> Option<()> {
+        let (role, name) = (manifest.role, &term.name);
+        if !role.supports_spatial() {
+            if let Some(anchor) = term.anchors.first() {
+                let advice = if role == Role::Enricher {
+                    format!(
+                        "put the anchor after the object, e.g. {}, or remove it",
+                        self.suggest(format!("{name} cup {anchor}"))
+                    )
+                } else {
+                    "remove the `@anchor` or use a detector class instead".to_string()
+                };
+                let help = format!(
+                    "{advice}; if the anchor is on a group, move `{name}` outside the parentheses"
+                );
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "E106",
+                        format!("{role} tag `{name}` cannot use frame anchor `{anchor}`"),
+                        term.span,
+                        format!(
+                            "`{canonical_name}` from `{}` is an image-level tag with no bounding box",
+                            manifest.id
+                        ),
+                    )
+                    .with_help(help),
+                );
+                return None;
+            }
+            if let Some(q) = term.quantifier.filter(|q| q.min >= 2) {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "E106",
+                        format!("{role} tag `{name}` cannot use count `{q}`"),
+                        term.span,
+                        format!(
+                            "`{canonical_name}` from `{}` is an image-level tag: it is present or absent, never counted",
+                            manifest.id
+                        ),
+                    )
+                    .with_help("remove the count or use a detector class instead"),
+                );
+                return None;
+            }
+        }
+        if let (Some(attr), false) = (attrs.first(), role == Role::Detector) {
+            let help = if role == Role::OpenVocab {
+                format!("for an open-vocabulary idea write `clip:\"{attr} {name}\"`")
+            } else {
+                format!(
+                    "to test both for the whole image write {}",
+                    self.suggest(format!("{attr}, {name}"))
+                )
+            };
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "E107",
+                    format!("attribute `{attr}` needs an object detector class, but `{name}` is not one"),
+                    term.span,
+                    format!("`{canonical_name}` from `{}` has role `{role}`", manifest.id),
+                )
+                .with_help(help),
+            );
+            return None;
+        }
+        Some(())
+    }
+
+    /// Resolves attached attributes (`red mug`, `smiling:person`).
+    fn resolve_attrs(
+        &mut self,
+        term: &TermExpr,
+        attrs: &[String],
+        target: &Manifest,
+    ) -> Option<Vec<ResolvedAttr>> {
+        let mut resolved_attrs = Vec::new();
+        let mut seen_attrs = BTreeSet::new();
+        for attr in attrs {
+            let manifests = self.manifests;
+            let found = known_spelling(manifests, attr, is_attribute_pack).and_then(|name| {
+                let declares = |role: Role| {
+                    manifests
+                        .iter()
+                        .find(|m| m.role == role && m.supports_term(&name))
+                };
+                let m = declares(Role::Enricher).or_else(|| declares(Role::Classifier))?;
+                Some((m, m.resolve_alias(&name).to_string()))
+            });
+            let Some((am, canonical_attr)) = found else {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "E107",
+                        format!("unknown attribute `{attr}` on `{}`", term.name),
+                        term.span,
+                        "no installed enricher or classifier provides this attribute",
+                    )
+                    .with_help(
+                        "install `core/color` or an enricher package that defines this attribute",
+                    ),
+                );
+                return None;
+            };
+            if seen_attrs.insert(canonical_attr.clone()) {
+                self.register_requirement(am, am.default_conf, None, Some(target.id.as_str()));
+                resolved_attrs.push(ResolvedAttr {
+                    raw_name: attr.clone(),
+                    canonical_name: canonical_attr,
+                    package_id: am.id.clone(),
+                    conf_threshold: am.default_conf,
+                    crop_enriched: enriches_crops(am),
+                });
+            }
+        }
+        Some(resolved_attrs)
+    }
 }
 
-/// Keeps one candidate per namespace and role: the shortest package ID (`yolo/coco` before `yolo/coco-nano`),
-/// then the cheapest, then the first alphabetically. This is the same default the query advisor picks.
-fn one_pack_per_namespace<'m>(candidates: &[&'m Manifest]) -> Vec<&'m Manifest> {
-    let rank = |m: &Manifest| (m.id.len(), m.cost, m.id.clone());
-    let mut kept: Vec<&'m Manifest> = Vec::new();
-    for &m in candidates {
-        match kept
-            .iter_mut()
-            .find(|k| k.namespace() == m.namespace() && k.role == m.role)
-        {
-            Some(k) => {
-                if rank(m) < rank(k) {
-                    *k = m;
-                }
-            }
-            None => kept.push(m),
-        }
-    }
-    kept
+fn id_list(manifests: &[&Manifest]) -> String {
+    manifests
+        .iter()
+        .map(|m| format!("`{}`", m.id))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Returns `true` if `name` can be written in a query without quotes.
+fn is_identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }

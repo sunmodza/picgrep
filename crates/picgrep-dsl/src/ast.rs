@@ -42,6 +42,15 @@ impl Quantifier {
         }
         true
     }
+
+    /// Verdict when `count` can still grow but never shrink, or `None` while it is open.
+    pub fn decided_at_least(&self, count: usize) -> Option<bool> {
+        match self.max {
+            Some(max) if count > max => Some(false),
+            None if count >= self.min => Some(true),
+            _ => None,
+        }
+    }
 }
 
 impl Default for Quantifier {
@@ -78,6 +87,9 @@ pub struct TermExpr {
     pub prefix: Option<String>,
     /// The primary identifier (e.g., `cat`, `blur`, `sofa`).
     pub name: String,
+    /// `true` when `name` was written as a quoted prompt (`clip:"wild animals"`). Such text is never looked up or changed.
+    #[serde(default)]
+    pub quoted: bool,
     /// Additional attribute qualifiers folded onto this term (e.g., `red` in `red mug`).
     pub attrs: Vec<String>,
     /// Optional explicit confidence threshold (`cat~0.7`).
@@ -86,6 +98,9 @@ pub struct TermExpr {
     pub quantifier: Option<Quantifier>,
     /// Frame region anchors (`@top`, `@center`, etc.).
     pub anchors: Vec<FrameAnchor>,
+    /// How many of `anchors`, counted from the first, were written before the term (`@center mug`).
+    #[serde(default)]
+    pub leading_anchors: usize,
     pub span: Span,
 }
 
