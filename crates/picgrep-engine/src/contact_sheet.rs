@@ -368,3 +368,61 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         _ => [0b00000; 7],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use picgrep_runners::LetterboxInfo;
+
+    use super::*;
+
+    /// A 1600x900 photo fills the width of a 320x240 tile, with 30 px of padding above and below.
+    const LANDSCAPE: LetterboxInfo = LetterboxInfo {
+        target_w: 320,
+        target_h: 240,
+        scale: 0.2,
+        pad_x: 0.0,
+        pad_y: 30.0,
+        orig_w: 1600,
+        orig_h: 900,
+    };
+
+    /// An 800x1600 photo fills the height of the tile, with 100 px of padding on both sides.
+    const PORTRAIT: LetterboxInfo = LetterboxInfo {
+        target_w: 320,
+        target_h: 240,
+        scale: 0.15,
+        pad_x: 100.0,
+        pad_y: 0.0,
+        orig_w: 800,
+        orig_h: 1600,
+    };
+
+    #[test]
+    fn a_full_image_box_covers_the_photo_but_not_its_padding() {
+        let full = BoundingBox::new(0.0, 0.0, 1.0, 1.0);
+        assert_eq!(map_box_to_tile(full, &LANDSCAPE), (0, 30, 320, 180));
+        assert_eq!(map_box_to_tile(full, &PORTRAIT), (100, 0, 120, 240));
+    }
+
+    #[test]
+    fn a_box_at_the_right_or_bottom_edge_stays_inside_the_tile() {
+        let right = BoundingBox::new(0.75, 0.5, 1.0, 1.0);
+        assert_eq!(map_box_to_tile(right, &LANDSCAPE), (240, 120, 80, 90));
+        let bottom = BoundingBox::new(0.5, 0.75, 1.0, 1.0);
+        assert_eq!(map_box_to_tile(bottom, &PORTRAIT), (160, 180, 60, 60));
+
+        // Even a box without any area is drawn on the last pixel, not past it.
+        let corner = BoundingBox::new(1.0, 1.0, 1.0, 1.0);
+        assert_eq!(map_box_to_tile(corner, &LANDSCAPE), (319, 210, 1, 1));
+        assert_eq!(map_box_to_tile(corner, &PORTRAIT), (220, 239, 1, 1));
+    }
+
+    #[test]
+    fn no_matches_is_an_error_and_writes_no_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let output = tmp.path().join("sheet.png");
+        let result = generate_contact_sheet(&[], &output, &ContactSheetOptions::default());
+        assert!(matches!(result, Err(EngineError::ContactSheet(_))));
+        assert!(!output.exists());
+    }
+}
