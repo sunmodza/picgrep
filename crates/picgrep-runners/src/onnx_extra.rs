@@ -1608,11 +1608,7 @@ impl HfJsonTokenizer {
             .or_else(|| vocab.get("[UNK]"))
             .copied()
             .unwrap_or(0);
-        let eos_id = vocab
-            .get("</s>")
-            .or_else(|| vocab.get("<eos>"))
-            .or_else(|| vocab.get("[SEP]"))
-            .copied();
+        let eos_id = end_token_id(&root, &vocab);
         let pad_id = vocab
             .get("<pad>")
             .or_else(|| vocab.get("[PAD]"))
@@ -1793,6 +1789,34 @@ impl HfJsonTokenizer {
         ids.truncate(self.max_len);
         ids
     }
+}
+
+/// The token that ends every prompt: what the file's own `post_processor` appends, otherwise a token
+/// with a usual name. The name alone can mislead: in SigLIP 2 `</s>` is an ordinary token next to the
+/// real end token `<eos>`.
+fn end_token_id(root: &serde_json::Value, vocab: &HashMap<String, i64>) -> Option<i64> {
+    let appended = root
+        .pointer("/post_processor/single")
+        .and_then(|s| s.as_array())
+        .and_then(|template| template.last())
+        .and_then(|last| last.pointer("/SpecialToken/id"))
+        .and_then(|name| name.as_str());
+    let is_special = |name: &str| {
+        root.get("added_tokens")
+            .and_then(|v| v.as_array())
+            .is_some_and(|added| {
+                added.iter().any(|t| {
+                    t.get("content").and_then(|c| c.as_str()) == Some(name)
+                        && t.get("special").and_then(|s| s.as_bool()) == Some(true)
+                })
+            })
+    };
+    let usual = ["</s>", "<eos>", "[SEP]"];
+    appended
+        .into_iter()
+        .chain(usual.into_iter().filter(|name| is_special(name)))
+        .chain(usual)
+        .find_map(|name| vocab.get(name).copied())
 }
 
 /// Reads `model.merges` of a BPE `tokenizer.json`, written as `"a b"` strings or `["a", "b"]` pairs.
@@ -2923,6 +2947,26 @@ mod tests {
         .unwrap();
         assert_eq!(&tok.encode("wild animals")[..3], &[10, 11, 1]);
         assert_eq!(tok.encode("Wild ANIMALS"), tok.encode("wild animals"));
+    }
+
+    #[test]
+    fn siglip_tokenizer_ends_prompts_with_the_real_end_token() {
+        // Like the SigLIP 2 file: `</s>` is an ordinary token, `<eos>` ends the prompt.
+        let vocab = r#"{"<pad>":0,"<eos>":1,"<unk>":3,"cat":10,"</s>":213}"#;
+        let added = r#"[{"id":1,"content":"<eos>","special":true},{"id":213,"content":"</s>","special":false}]"#;
+        let template = r#"{"type":"TemplateProcessing","single":[{"Sequence":{"id":"A","type_id":0}},{"SpecialToken":{"id":"<eos>","type_id":0}}]}"#;
+        for (extra, want) in [
+            (format!(r#","post_processor":{template}"#), 1),
+            (format!(r#","added_tokens":{added}"#), 1),
+            // Nothing in the file decides: the first usual name wins, as before.
+            (String::new(), 213),
+        ] {
+            let json = format!(
+                r#"{{"normalizer":{{"type":"Replace"}},"model":{{"type":"BPE","vocab":{vocab}}}{extra}}}"#
+            );
+            let tok = HfJsonTokenizer::from_json_str(&json, 16).unwrap();
+            assert_eq!(&tok.encode("cat")[..3], &[10, want, 0], "{extra}");
+        }
     }
 
     #[test]
