@@ -1253,6 +1253,7 @@ dependencies = [
  "picgrep-registry",
  "picgrep-runners",
  "picgrep-tui",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
