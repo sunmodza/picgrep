@@ -17,8 +17,8 @@ pub use eval::{
 pub use normalize::normalize_expr;
 pub use parser::parse_query;
 pub use scope::{
-    check_scope, check_scope_with, PackageRequirement, ResolvedAttr, ResolvedExpr, ResolvedOcr,
-    ResolvedQuery, ResolvedSpatialOperand, ResolvedTerm, ScopeNote, ScopeNoteKind,
+    check_scope_with, PackageRequirement, ResolvedAttr, ResolvedExpr, ResolvedOcr, ResolvedQuery,
+    ResolvedSpatialOperand, ResolvedTerm, ScopeNote, ScopeNoteKind,
 };
 pub use vocab::{
     choose_ocr_pack, choose_open_vocab_pack, enriches_crops, known_spelling, narrow_candidates,

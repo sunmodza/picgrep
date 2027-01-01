@@ -34,12 +34,12 @@ use picgrep_dsl::{
     compile_query_with, evaluate_partial, EvalContext, EvalTraceNode, MatchedBox, PackPreferences,
     ResolvedQuery, ScopeNote, TriBool,
 };
-use picgrep_runners::{build_runner, cosine_similarity, Runner};
+use picgrep_runners::{build_runner, cosine_similarity, Runner, RunnerError};
 pub use planner::{ExecutionPlan, PlanStage};
 pub use rank::{can_rank, rank_records};
 use rayon::prelude::*;
 use result_cache::{FileToSearch, NewStamp, ResultCache, StageKeys, DEFAULT_MAX_MEGAPIXELS};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use source::{PixelPool, SourceImage};
 pub use warnings::{SearchWarning, WarningKind, Warnings};
 
@@ -124,6 +124,7 @@ pub enum SearchInput {
 /// Single matched image record emitted as soon as found (FR-5.1, FR-5.2).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchRecord {
+    #[serde(serialize_with = "serialize_path")]
     pub path: PathBuf,
     pub blake3: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,12 +136,19 @@ pub struct MatchRecord {
 /// Per-image diagnostic record for `--explain` (FR-5.3).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageExplain {
+    #[serde(serialize_with = "serialize_path")]
     pub path: PathBuf,
     pub matched: bool,
     pub short_circuited: bool,
     pub stages_executed: Vec<String>,
     pub stages_cached: Vec<String>,
     pub trace: EvalTraceNode,
+}
+
+/// JSON holds only Unicode, so other file names get replacement characters. Such a path cannot be opened again, but
+/// otherwise one of them would cost the whole output.
+fn serialize_path<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
 }
 
 /// Complete run statistics and optional explainability traces.
@@ -557,7 +565,9 @@ impl Run<'_> {
             }
 
             let runner = self.engine.runner(&stage.package_id)?;
-            let output = match self.cached_output(run, runner, &source, stage_fetched)? {
+            let failed = |err| runner_error(&stage.package_id, err);
+            let cached = self.cached_output(run, runner, &source, stage_fetched);
+            let output = match cached.map_err(failed)? {
                 Some(hit) => {
                     count(&self.counts.cache_hits);
                     stages_cached.push(stage.package_id.clone());
@@ -569,8 +579,9 @@ impl Run<'_> {
                         Ok(img) => img,
                         Err(err) => return skip(&err),
                     };
-                    let (mut batch_out, per_image_ms) =
-                        runner.infer_batch_timed(&[img], run.floor, &stage.open_vocab_prompts)?;
+                    let (mut batch_out, per_image_ms) = runner
+                        .infer_batch_timed(&[img], run.floor, &stage.open_vocab_prompts)
+                        .map_err(failed)?;
                     let out = batch_out.pop().unwrap_or_default();
                     stages_executed.push(stage.package_id.clone());
                     let timing = (self.engine.provider.as_str(), per_image_ms);
@@ -592,7 +603,9 @@ impl Run<'_> {
                     Ok(img) => img,
                     Err(err) => return skip(&err),
                 };
-                runner.enrich_detections(img, &mut target.detections, stage.conf_floor)?;
+                runner
+                    .enrich_detections(img, &mut target.detections, stage.conf_floor)
+                    .map_err(failed)?;
             }
             ctx.insert(stage.package_id.clone(), output);
             verdict = evaluate_partial(&self.resolved.expr, &ctx).verdict;
@@ -631,7 +644,7 @@ impl Run<'_> {
         runner: &Arc<dyn Runner>,
         source: &SourceImage,
         fetched: &[Option<Payload>],
-    ) -> Result<Option<InferenceOutput>, EngineError> {
+    ) -> Result<Option<InferenceOutput>, RunnerError> {
         let keys = run.keys.to_read(source.blake3());
         let Some(mut hit) = self.cache.get(&keys, fetched) else {
             return Ok(None);
@@ -665,6 +678,17 @@ impl Run<'_> {
     }
 }
 
+/// A runner does not know which package has to be installed again.
+fn runner_error(package_id: &str, err: RunnerError) -> EngineError {
+    match err {
+        RunnerError::MissingWeight(path) => EngineError::MissingModelFile {
+            package_id: package_id.to_string(),
+            path,
+        },
+        err => err.into(),
+    }
+}
+
 fn warn_skipped(warnings: &Warnings, path: &Path, err: &dyn std::fmt::Display) {
     let message = format!("skipping `{}`: {err}", path.display());
     warnings.add(WarningKind::SkippedImage, Some(path), message);
@@ -683,7 +707,7 @@ mod tests {
 
     use image::{ImageBuffer, Rgb};
     use picgrep_core::{BoundingBox, CostTier, Detection, Role};
-    use picgrep_runners::{ColorRunner, DecodedImage, QualityRunner, RunnerError};
+    use picgrep_runners::{ColorRunner, DecodedImage, QualityRunner};
 
     use super::*;
 
@@ -967,6 +991,47 @@ mod tests {
             assert!(err.to_string().contains("no more files"), "{err}");
         }
         assert_eq!(found, [photo]);
+    }
+
+    #[test]
+    fn a_path_that_is_not_unicode_still_gives_valid_json() {
+        #[cfg(unix)]
+        let name = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(b"bad\xff.jpg".to_vec())
+        };
+        #[cfg(windows)]
+        let name = {
+            use std::os::windows::ffi::OsStringExt;
+            let name: Vec<u16> = "bad".encode_utf16().chain([0xD800]).collect();
+            std::ffi::OsString::from_wide(&name)
+        };
+        let record = MatchRecord {
+            path: name.clone().into(),
+            blake3: "00".into(),
+            similarity_score: None,
+            matched_boxes: Vec::new(),
+            outputs: BTreeMap::new(),
+        };
+        let explain = ImageExplain {
+            path: name.into(),
+            matched: false,
+            short_circuited: false,
+            stages_executed: Vec::new(),
+            stages_cached: Vec::new(),
+            trace: EvalTraceNode {
+                description: String::new(),
+                verdict: TriBool::False,
+                detail: String::new(),
+                children: Vec::new(),
+            },
+        };
+        for json in [
+            serde_json::to_value(record).unwrap(),
+            serde_json::to_value(explain).unwrap(),
+        ] {
+            assert!(json["path"].as_str().unwrap().starts_with("bad\u{fffd}"));
+        }
     }
 
     #[test]

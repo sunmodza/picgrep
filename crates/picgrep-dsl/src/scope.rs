@@ -161,16 +161,7 @@ pub struct ResolvedQuery {
     pub notes: Vec<ScopeNote>,
 }
 
-/// Checks and resolves an AST against installed model manifests (FR-3.3 & FR-3.4).
-pub fn check_scope(
-    source: &str,
-    expr: &Expr,
-    manifests: &[Manifest],
-) -> Result<ResolvedQuery, DslError> {
-    check_scope_with(source, expr, manifests, &PackPreferences::default())
-}
-
-/// [`check_scope`] with the user's preferred packs.
+/// Checks and resolves an AST against installed model manifests (FR-3.3 & FR-3.4), with the user's preferred packs.
 pub fn check_scope_with(
     source: &str,
     expr: &Expr,

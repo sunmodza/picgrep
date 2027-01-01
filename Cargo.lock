@@ -1243,7 +1243,6 @@ name = "picgrep-cli"
 version = "0.3.6"
 dependencies = [
  "clap",
- "hex",
  "image",
  "picgrep-cache",
  "picgrep-core",
@@ -1255,7 +1254,6 @@ dependencies = [
  "picgrep-tui",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "ureq",
 ]

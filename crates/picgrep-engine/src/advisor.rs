@@ -1,6 +1,6 @@
 //! Feasibility, pack-requirement, and VLM/vLLM handoff planner (`picgrep plan "<query>"`).
 //!
-//! Unlike [`crate::planner::ExecutionPlan::from_resolved`], which requires every model to already be installed,
+//! Unlike [`crate::planner::ExecutionPlan`], which requires every model to already be installed,
 //! [`advise_query`] parses any Scene Query DSL expression and evaluates it against:
 //! 1. Currently installed packages (`~/.picgrep/packages/`)
 //! 2. Available packages & bundles in configured registries (starter + private)

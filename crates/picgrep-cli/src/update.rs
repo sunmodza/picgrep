@@ -7,14 +7,14 @@
 
 use std::cmp::Ordering;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use picgrep_core::{offline_mode, PicgrepPaths};
+use picgrep_registry::sha256_file;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::output::outln;
 
@@ -362,7 +362,8 @@ fn expected_sha256(sums: &str, archive_name: &str) -> Result<String, String> {
 }
 
 fn verify_archive(archive_path: &Path, expected: &str) -> Result<(), String> {
-    let actual = sha256_file(archive_path)?;
+    let actual = sha256_file(archive_path)
+        .map_err(|e| format!("failed to read {} for hashing: {e}", archive_path.display()))?;
     if actual == expected {
         return Ok(());
     }
@@ -433,23 +434,6 @@ fn download_to_file(url: &str, dest: &Path) -> Result<(), String> {
     out.flush()
         .map_err(|e| format!("failed to flush {}: {e}", dest.display()))?;
     Ok(())
-}
-
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path)
-        .map_err(|e| format!("failed to open {} for hashing: {e}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("failed to read {} for hashing: {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex::encode(hasher.finalize()))
 }
 
 fn extract_archive(archive_path: &Path, dest_dir: &Path, ext: &str) -> Result<(), String> {

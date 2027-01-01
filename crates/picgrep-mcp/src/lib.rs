@@ -20,7 +20,8 @@ use picgrep_engine::{
     SearchOptions, WarningKind, Warnings,
 };
 use picgrep_registry::{
-    CustomPackSpec, InstallOptions, PackAddition, PackageManager, PackageSource, RegistryError,
+    redact_manifest, CustomPackSpec, InstallOptions, PackAddition, PackageManager, PackageSource,
+    RegistryError,
 };
 use picgrep_runners::{compute_visual_embedding, decode_image_file_with_limit, validate_pack_live};
 use serde::de::DeserializeOwned;
@@ -554,7 +555,9 @@ fn load_search_engine(pm: &PackageManager, no_cache: bool) -> Result<SearchEngin
 
 fn tool_models(paths: &PicgrepPaths) -> ToolResult {
     let pm = open_manager(paths)?;
-    let mut result = json!({ "models": pm.list_installed().map_err(text)? });
+    let mut models = pm.list_installed().map_err(text)?;
+    models.iter_mut().for_each(redact_manifest);
+    let mut result = json!({ "models": models });
     // The warning about them goes to stderr, which an agent does not see.
     let broken = pm.broken_packages().unwrap_or_default();
     if !broken.is_empty() {
@@ -680,8 +683,8 @@ fn tool_install(args: &Arguments, paths: &PicgrepPaths) -> ToolResult {
 /// Only names from a registry. A manifest file could come from the folder that the agent works in, and then
 /// nobody has approved the model behind it.
 fn check_package_argument(package: &str) -> Result<(), String> {
-    let id = match package.strip_prefix("@bundle/") {
-        Some(name) => format!("bundle/{name}"),
+    let id = match package.strip_prefix('@') {
+        Some(name) => format!("bundle/{}", name.strip_prefix("bundle/").unwrap_or(name)),
         None => package.to_string(),
     };
     // `corp/pack.yaml` is a valid id and also the path of a file.
@@ -943,10 +946,10 @@ fn check_is_new(sheet: &Path) -> Result<(), String> {
 }
 
 /// Leaves out the image embeddings. They are hundreds of numbers per image that only the cache needs.
-fn match_json(mut record: MatchRecord) -> Result<Value, String> {
-    // JSON cannot hold a path that is not valid Unicode, and the other matches must not be lost for one.
-    record.path = record.path.to_string_lossy().into_owned().into();
-    let mut record = serde_json::to_value(record).map_err(text)?;
+fn match_json(record: MatchRecord) -> Result<Value, String> {
+    // Through text, as in the CLI: `to_value` turns a confidence of 0.99 into 0.9900000095367432.
+    let json = serde_json::to_string(&record).map_err(text)?;
+    let mut record: Value = serde_json::from_str(&json).map_err(text)?;
     for output in record["outputs"].as_object_mut().into_iter().flatten() {
         if let Some(output) = output.1.as_object_mut() {
             output.remove("embedding");
@@ -1607,6 +1610,20 @@ mod tests {
         assert!(error.contains("already exists"), "{error}");
         assert_eq!(std::fs::read(&sheet).unwrap(), first);
 
+        // The image to compare with may lie outside of the searched folder.
+        let reference = photos.tmp.path().join("reference.ppm");
+        std::fs::copy(&photo, &reference).unwrap();
+        for image in [&reference, &photo] {
+            let arguments = json!({"similar":image,"paths":[photos.dir()],"contact_sheet":image});
+            let error = failure(&photos.home(), "picgrep_search", arguments);
+            assert!(error.contains("already exists"), "{error}");
+        }
+        assert_eq!(
+            std::fs::read(&reference).unwrap(),
+            std::fs::read(&photo).unwrap()
+        );
+        assert_eq!(files_below(&photos.dir()), before);
+
         let again = json!({"query":"blue","paths":[photos.dir()],"output_path":sheet});
         payload(&photos.home(), "picgrep_contact_sheet", again);
         assert_ne!(std::fs::read(&sheet).unwrap(), first);
@@ -1746,13 +1763,37 @@ mod tests {
             "vllm/qwen25-vl",
             "corp/evil.yaml",
             "@bundle/none",
-            "@starter",
+            "@none",
+            "@../none",
+            "@",
             "",
         ] {
             let arguments = json!({"package":package,"manifest_only":true});
             failure(&home, "picgrep_install", arguments);
         }
         assert_eq!(files_below(&home), before);
+
+        let arguments = json!({"package":"@starter","manifest_only":true});
+        let result = payload(&home, "picgrep_install", arguments);
+        assert_eq!(result["installed_count"], 4);
+    }
+
+    #[test]
+    fn models_are_listed_without_the_credentials_in_their_addresses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = PLUGIN
+            .replace("runner: plugin/stdio", "runner: onnx-yolo")
+            .replace("plugin:\n  transport: stdio\n  command: [echo]\n", "weights:\n  - name: m.onnx\n    url: https://me:s3cret@example.com/m.onnx\n    sha256: 0000000000000000000000000000000000000000000000000000000000000000\n");
+        let pm = PackageManager::new(PicgrepPaths::from_root(tmp.path())).unwrap();
+        let options = InstallOptions {
+            manifest_only: true,
+            ..Default::default()
+        };
+        let manifest = picgrep_core::Manifest::from_yaml(&manifest).unwrap();
+        pm.install_manifest(&manifest, &options).unwrap();
+        let listed = payload(tmp.path(), "picgrep_models", json!({})).to_string();
+        assert!(listed.contains("https://example.com/m.onnx"), "{listed}");
+        assert!(!listed.contains("s3cret"), "{listed}");
     }
 
     #[test]

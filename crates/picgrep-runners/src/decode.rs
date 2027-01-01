@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, Rgb, RgbImage, Rgba};
-use picgrep_core::{BoundingBox, LetterboxAlign};
+use picgrep_core::{one_line, BoundingBox, LetterboxAlign};
 use zune_jpeg::JpegDecoder;
 
 pub use self::embedding::compute_visual_embedding;
@@ -180,7 +180,7 @@ pub fn decode_image_bytes_reusing(
             if !layout.complete && !has_end() {
                 eprintln!(
                     "warning: image `{}` is truncated; results may be wrong",
-                    path.display()
+                    one_line(&path.display().to_string())
                 );
             }
         }

@@ -261,17 +261,6 @@ impl PicgrepConfig {
     pub fn untrust(&mut self, package_id: &str) -> bool {
         self.trusted_plugins.remove(package_id).is_some()
     }
-
-    /// Compares the version only. Use [`Self::is_trusted`], which also covers the command.
-    pub fn is_plugin_trusted(&self, package_id: &str, version: &str) -> bool {
-        self.trusted_plugins.get(package_id).map(String::as_str) == Some(version)
-    }
-
-    /// Records the version only, which [`Self::is_trusted`] does not accept. Use [`Self::trust`].
-    pub fn trust_plugin(&mut self, package_id: impl Into<String>, version: impl Into<String>) {
-        self.trusted_plugins
-            .insert(package_id.into(), version.into());
-    }
 }
 
 fn trust_value(manifest: &Manifest) -> Option<String> {
@@ -340,8 +329,9 @@ plugin:
     #[test]
     fn a_version_only_approval_must_be_given_again() {
         let good = plugin_manifest("good.py");
-        let mut cfg = PicgrepConfig::default();
-        cfg.trust_plugin("demo/plug", "1.0.0");
+        // What v0.3.6 wrote.
+        let mut cfg = load_str("[trusted_plugins]\n\"demo/plug\" = \"1.0.0\"");
+        assert_eq!(cfg.trusted_plugins["demo/plug"], "1.0.0");
         assert!(!cfg.is_trusted(&good));
         cfg.trust(&good).unwrap();
         assert!(cfg.is_trusted(&good));
@@ -475,13 +465,14 @@ url = "https://github.com/picgrep/registry"
             batch_size: 32,
             ..Default::default()
         };
-        cfg.trust_plugin("custom/dino", "0.2.0");
+        let plugin = plugin_manifest("good.py");
+        cfg.trust(&plugin).unwrap();
         cfg.save(&paths.config_file()).unwrap();
 
         let loaded = PicgrepConfig::load(&paths.config_file()).unwrap();
         assert_eq!(loaded, cfg);
-        assert!(loaded.is_plugin_trusted("custom/dino", "0.2.0"));
-        assert!(!loaded.is_plugin_trusted("custom/dino", "0.3.0"));
+        assert!(loaded.is_trusted(&plugin));
+        assert!(!loaded.is_trusted(&plugin_manifest("evil.py")));
     }
 
     #[test]

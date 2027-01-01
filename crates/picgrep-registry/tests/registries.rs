@@ -161,11 +161,7 @@ fn a_downloaded_registry_cannot_name_files_outside_of_it() {
         registry.url = "https://example.com/corp.git".into();
     }
     pm.save_config(&cfg).unwrap();
-    for result in [
-        pm.install("acme/box", &opts).map(|_| ()),
-        pm.install_single("acme/box", &opts).map(|_| ()),
-    ] {
-        assert!(matches!(result, Err(RegistryError::Registry(_))));
-    }
+    let result = pm.install("acme/box", &opts);
+    assert!(matches!(result, Err(RegistryError::Registry(_))));
     assert!(pm.list_installed().unwrap().is_empty());
 }

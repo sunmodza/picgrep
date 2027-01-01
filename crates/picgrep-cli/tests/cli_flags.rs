@@ -455,9 +455,11 @@ fn commercial_only_leaves_out_restricted_packs() {
         refused.stderr
     );
     s.run(&["install", &pack]).expect(0);
-    s.run(&["sharp", s.folder()]).expect(0);
-    let run = s.run(&["sharp", s.folder(), "--commercial-only"]).expect(2);
-    assert!(run.stderr.contains("E105"), "{}", run.stderr);
+    // The built-in pack knows the word too.
+    s.run(&["my:sharp", s.folder()]).expect(0);
+    let run = s.run(&["my:sharp", s.folder(), "--commercial-only"]);
+    let run = run.expect(2);
+    assert!(run.stderr.contains("E103"), "{}", run.stderr);
 }
 
 #[test]
@@ -819,6 +821,7 @@ fn credentials_in_a_model_url_are_not_printed() {
         add("refused.onnx", &["--skip-validate"]).expect(2),
         s.run(&["pack", "info", "my/new"]).expect(0),
         s.run(&["pack", "info", "my/new", "--json"]).expect(0),
+        s.run(&["models", "--json"]).expect(0),
     ] {
         let all = run.stdout + &run.stderr;
         assert!(all.contains(&shown) && !all.contains("s3cret"), "{all}");
@@ -980,7 +983,8 @@ fn a_guessed_word_is_reported_with_the_pack_that_knows_it() {
     for (word, pack) in [("hands_up", "pose/yolo"), ("laptop", "yolo/coco")] {
         // The model itself is missing, so the search cannot finish.
         let run = s.run(&[word, "."]).expect(2);
-        assert_eq!(run.stderr.matches("clip/open").count(), 1, "{}", run.stderr);
+        let warnings = run.stderr.matches("falling back to `clip/open`").count();
+        assert_eq!(warnings, 1, "{}", run.stderr);
         assert!(
             run.stderr.contains(&format!("picgrep install {pack}")),
             "{}",

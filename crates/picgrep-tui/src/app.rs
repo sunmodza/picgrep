@@ -114,9 +114,8 @@ impl TuiApp {
 
     pub fn from_paths(paths: PicgrepPaths, options: InteractiveOptions) -> Result<Self, String> {
         let pm = picgrep_registry::PackageManager::new(paths.clone()).map_err(|e| e.to_string())?;
-        if pm.list_installed().map(|m| m.is_empty()).unwrap_or(false) {
-            let _ = pm.ensure_builtins_installed();
-        }
+        // In a home that cannot be written, the installed packs still work.
+        let _ = pm.ensure_builtins_installed();
         let mut manifests = pm.list_installed().map_err(|e| e.to_string())?;
         if options.commercial_only {
             manifests.retain(Manifest::is_commercial_friendly);

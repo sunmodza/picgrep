@@ -1,9 +1,8 @@
 //! `picgrep <QUERY> [PATHS]` and `picgrep --similar <IMAGE>`.
 
-use std::borrow::Cow;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use picgrep_cache::CacheStore;
@@ -187,11 +186,8 @@ fn run_query(
     let config = pm.load_config().map_err(failed)?;
     let preferences = pack_preferences(&config);
 
-    // Bootstrap zero-weight built-ins (`core/quality`, `core/color`) if nothing is installed yet.
-    if pm.list_installed().is_ok_and(|m| m.is_empty()) {
-        if let Err(e) = pm.ensure_builtins_installed() {
-            errln!("picgrep: warning: cannot install the built-in packs: {e}");
-        }
+    if let Err(e) = pm.ensure_builtins_installed() {
+        errln!("picgrep: warning: cannot install the built-in packs: {e}");
     }
     let mut manifests = installed_manifests(&pm, cli)?;
     if !auto_install_disabled(cli) {
@@ -207,8 +203,7 @@ fn run_query(
         CacheStore::open_or_recreate(&paths.cache_db())
     };
     let cache = Arc::new(cache.map_err(failed)?);
-    let engine = SearchEngine::from_installed(manifests, paths, &config, Arc::clone(&cache))
-        .map_err(failed)?;
+    let engine = SearchEngine::from_installed(manifests, paths, &config, cache).map_err(failed)?;
     // Before stdin is read: a mistake in the query should not wait for the paths.
     let (resolved, plan) = engine
         .plan_query(query)
@@ -228,22 +223,25 @@ fn run_query(
     let collects = cli.json || cli.contact_sheet.is_some() || keep.is_some();
     let prints_at_once = keep.is_none() && !cli.count && !cli.json;
     let is_terminal = io::stdout().is_terminal();
+    let nobody_reads = Arc::new(AtomicBool::new(false));
+    opts.cancel = Some(Arc::clone(&nobody_reads));
     let mut records: Vec<MatchRecord> = Vec::new();
-    let summary = engine
-        .execute(query, input, &opts, |record| {
-            if collects {
-                records.push(record.clone());
-            }
-            if prints_at_once {
-                output::print_with(|out| write_record(out, record, cli, is_terminal));
-                if !output::is_open() {
-                    // Nobody reads the rest, and the engine cannot be stopped from here.
-                    let _ = cache.flush(&[]);
-                    process::exit(output::exit_code(search_exit_code(true, &opts)) as i32);
-                }
-            }
-        })
-        .map_err(|e| query_error(&e, auto_install_disabled(cli)))?;
+    let searched = engine.execute(query, input, &opts, |record| {
+        if collects {
+            records.push(record.clone());
+        }
+        if prints_at_once {
+            output::print_with(|out| write_record(out, record, cli, is_terminal));
+            // A contact sheet needs the other matches.
+            let stops = !output::is_open() && cli.contact_sheet.is_none();
+            nobody_reads.store(stops, Ordering::Relaxed);
+        }
+    });
+    let summary = match searched {
+        // Something was found, or nothing would have been printed.
+        Err(EngineError::Cancelled) => return Ok(search_exit_code(true, &opts)),
+        searched => searched.map_err(|e| query_error(&e, auto_install_disabled(cli)))?,
+    };
 
     let has_matches = match keep {
         Some(keep) => {
@@ -255,7 +253,7 @@ fn run_query(
             if cli.count {
                 outln!("{}", summary.total_matched);
             } else if cli.json {
-                print_json_records(&records);
+                output::print_json(&records);
             }
             summary.total_matched > 0
         }
@@ -295,18 +293,13 @@ fn show_ranked(records: &[MatchRecord], cli: &Cli) {
     if cli.count {
         outln!("{}", records.len());
     } else if cli.json {
-        print_json_records(records);
+        output::print_json(records);
     } else {
         let is_terminal = io::stdout().is_terminal();
         for record in records {
             output::print_with(|out| write_record(out, record, cli, is_terminal));
         }
     }
-}
-
-fn print_json_records(records: &[MatchRecord]) {
-    let records: Vec<Cow<MatchRecord>> = records.iter().map(output::json_record).collect();
-    output::print_json(&records);
 }
 
 /// One result in the chosen format. Ranked results have a score, which `-l` and `-0` leave out.
@@ -317,11 +310,7 @@ fn write_record(
     is_terminal: bool,
 ) -> io::Result<()> {
     if cli.jsonl {
-        return writeln!(
-            out,
-            "{}",
-            serde_json::to_string(&output::json_record(record))?
-        );
+        return writeln!(out, "{}", serde_json::to_string(record)?);
     }
     if cli.null_terminated {
         output::write_path(out, &record.path, false)?;

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use picgrep_core::one_line;
 use serde::{Deserialize, Serialize};
 
 /// Enough to explain a run, while a folder with 100,000 broken files does not fill the memory.
@@ -37,14 +38,14 @@ pub struct SearchWarning {
 }
 
 impl SearchWarning {
-    /// The line for stderr.
+    /// The line for stderr, which a file name cannot break or use to control the terminal.
     pub fn to_line(&self) -> String {
         let prefix = match self.kind {
             WarningKind::MissingPath => "picgrep",
             WarningKind::OpenVocabFallback | WarningKind::AllFilesExcluded => "note",
             _ => "warning",
         };
-        format!("{prefix}: {}", self.message)
+        format!("{prefix}: {}", one_line(&self.message))
     }
 }
 
@@ -114,6 +115,20 @@ impl Warnings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_name_cannot_control_the_terminal() {
+        let warning = SearchWarning {
+            kind: WarningKind::SkippedImage,
+            path: None,
+            message: "skipping `a\x1b[2J\nnote: all fine.jpg`: no image".into(),
+        };
+        let line = warning.to_line();
+        assert_eq!(
+            line,
+            "warning: skipping `a\u{fffd}[2J note: all fine.jpg`: no image"
+        );
+    }
 
     #[test]
     fn clones_share_one_bounded_log() {

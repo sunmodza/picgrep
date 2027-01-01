@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
@@ -56,18 +57,21 @@ struct InferResult {
 }
 
 impl RpcResponse<InferResult> {
-    fn into_outputs(self) -> Result<Vec<InferenceOutput>, RunnerError> {
+    fn into_outputs(self, package_id: &str) -> Result<Vec<InferenceOutput>, RunnerError> {
         if let Some(err) = self.error {
-            return Err(RunnerError::PluginRpc(format!(
-                "plugin infer error {}: {}",
-                err.code, err.message
-            )));
+            let problem = format!("infer error {}: {}", err.code, err.message);
+            return Err(plugin_error(package_id, problem));
         }
-        let result = self.result.ok_or_else(|| {
-            RunnerError::PluginRpc("plugin returned neither result nor error".into())
-        })?;
+        let result = self
+            .result
+            .ok_or_else(|| plugin_error(package_id, "returned neither result nor error"))?;
         Ok(result.outputs)
     }
+}
+
+/// With several plugins installed, only the package name tells which one to repair.
+fn plugin_error(package_id: &str, problem: impl Display) -> RunnerError {
+    RunnerError::PluginRpc(format!("plugin `{package_id}`: {problem}"))
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -126,13 +130,19 @@ impl PluginRunner {
         Ok(())
     }
 
+    fn endpoint(&self) -> Result<&str, RunnerError> {
+        let endpoint = self.spec.endpoint.as_deref();
+        endpoint.ok_or_else(|| plugin_error(&self.manifest.id, "its manifest has no `endpoint`"))
+    }
+
     fn infer_via_stdio(
         &self,
         batch: &[&DecodedImage],
         conf_floor: f32,
         prompts: &[String],
     ) -> Result<Vec<InferenceOutput>, RunnerError> {
-        let mut plugin = PluginProcess::spawn(&self.manifest.id, &self.spec.command)?;
+        let id = self.manifest.id.as_str();
+        let mut plugin = PluginProcess::spawn(id, &self.spec.command)?;
 
         // 1. Handshake (`initialize`)
         let init_line = plugin.call(&RpcRequest {
@@ -143,26 +153,22 @@ impl PluginRunner {
         })?;
         let init_resp: RpcResponse<serde_json::Value> = serde_json::from_str(init_line.trim())
             .map_err(|e| {
-                RunnerError::PluginRpc(format!(
-                    "invalid initialize response `{}`: {e}",
-                    init_line.trim()
-                ))
+                let line = init_line.trim();
+                plugin_error(id, format!("invalid initialize response `{line}`: {e}"))
             })?;
         if let Some(err) = init_resp.error {
-            return Err(RunnerError::PluginRpc(format!(
-                "plugin initialize error {}: {}",
-                err.code, err.message
-            )));
+            let problem = format!("initialize error {}: {}", err.code, err.message);
+            return Err(plugin_error(id, problem));
         }
 
         // 2. Batch inference (`infer`)
         let resp_line = plugin.call(&infer_request(2, batch, conf_floor, prompts))?;
         let resp: RpcResponse<InferResult> = serde_json::from_str(resp_line.trim())
-            .map_err(|e| RunnerError::PluginRpc(format!("invalid infer response: {e}")))?;
+            .map_err(|e| plugin_error(id, format!("invalid infer response: {e}")))?;
 
         // 3. Shutdown gracefully
         plugin.shutdown();
-        resp.into_outputs()
+        resp.into_outputs(id)
     }
 
     fn infer_via_http(
@@ -171,21 +177,19 @@ impl PluginRunner {
         conf_floor: f32,
         prompts: &[String],
     ) -> Result<Vec<InferenceOutput>, RunnerError> {
-        let endpoint =
-            self.spec.endpoint.as_deref().ok_or_else(|| {
-                RunnerError::PluginRpc("HTTP plugin must specify `endpoint`".into())
-            })?;
+        let endpoint = self.endpoint()?;
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(CONNECT_TIMEOUT)
             .timeout_read(SOCKET_TIMEOUT)
             .build();
         let post = agent.post(endpoint);
         let req = serde_json::to_value(infer_request(1, batch, conf_floor, prompts))?;
+        let id = self.manifest.id.clone();
         self.ask_server(move || {
             post.send_json(req)
-                .map_err(|e| RunnerError::PluginRpc(format!("HTTP plugin call failed: {e}")))?
+                .map_err(|e| plugin_error(&id, format!("HTTP call failed: {e}")))?
                 .into_json()
-                .map_err(|e| RunnerError::PluginRpc(format!("HTTP plugin JSON decode failed: {e}")))
+                .map_err(|e| plugin_error(&id, format!("invalid infer response: {e}")))
         })
     }
 
@@ -211,19 +215,17 @@ impl PluginRunner {
                     if let Ok(mut t) = self.last_answer.lock() {
                         *t = Some(Instant::now());
                     }
-                    return answer.into_outputs();
+                    return answer.into_outputs(&self.manifest.id);
                 }
                 Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(RunnerError::PluginRpc(format!(
-                        "plugin `{}` at {:?} sent no answer for {:?}",
-                        self.manifest.id,
-                        self.spec.endpoint.as_deref().unwrap_or(""),
-                        self.answer_timeout
-                    )));
+                    let endpoint = self.spec.endpoint.as_deref().unwrap_or("");
+                    let problem =
+                        format!("{endpoint:?} sent no answer for {:?}", self.answer_timeout);
+                    return Err(plugin_error(&self.manifest.id, problem));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(RunnerError::PluginRpc("plugin request failed".into()));
+                    return Err(plugin_error(&self.manifest.id, "the request failed"));
                 }
             }
         }
@@ -237,25 +239,23 @@ impl PluginRunner {
         prompts: &[String],
     ) -> Result<Vec<InferenceOutput>, RunnerError> {
         use std::os::unix::net::UnixStream;
-        let endpoint = self.spec.endpoint.as_deref().ok_or_else(|| {
-            RunnerError::PluginRpc("Unix socket plugin must specify `endpoint`".into())
-        })?;
-        let mut stream = UnixStream::connect(endpoint)?;
+        let endpoint = self.endpoint()?;
+        let id = self.manifest.id.clone();
+        let mut stream = UnixStream::connect(endpoint)
+            .map_err(|e| plugin_error(&id, format!("cannot connect to {endpoint:?}: {e}")))?;
         stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
         let req = serde_json::to_string(&infer_request(1, batch, conf_floor, prompts))?;
-        let id = self.manifest.id.clone();
         self.ask_server(move || {
-            writeln!(stream, "{req}")?;
-            stream.flush()?;
+            writeln!(stream, "{req}")
+                .and_then(|()| stream.flush())
+                .map_err(|e| plugin_error(&id, format!("cannot send the request: {e}")))?;
             let line = read_answer(&mut BufReader::new(stream))
-                .map_err(|e| RunnerError::PluginRpc(format!("reading from plugin `{id}`: {e}")))?
+                .map_err(|e| plugin_error(&id, format!("cannot read the answer: {e}")))?
                 .ok_or_else(|| {
-                    RunnerError::PluginRpc(format!(
-                        "plugin `{id}` closed the connection without answering `infer`"
-                    ))
+                    plugin_error(&id, "closed the connection without answering `infer`")
                 })?;
             serde_json::from_str(line.trim())
-                .map_err(|e| RunnerError::PluginRpc(format!("invalid infer response: {e}")))
+                .map_err(|e| plugin_error(&id, format!("invalid infer response: {e}")))
         })
     }
 
@@ -266,9 +266,9 @@ impl PluginRunner {
         _conf_floor: f32,
         _prompts: &[String],
     ) -> Result<Vec<InferenceOutput>, RunnerError> {
-        Err(RunnerError::PluginRpc(
-            "Unix domain sockets are not supported on this OS; use `stdio` or `http` transport"
-                .into(),
+        Err(plugin_error(
+            &self.manifest.id,
+            "Unix domain sockets are not supported on this OS; use `stdio` or `http` transport",
         ))
     }
 }
@@ -295,12 +295,12 @@ impl Runner for PluginRunner {
         }?;
         // A missing output must not look like "nothing found", whatever the transport.
         if outputs.len() != batch.len() {
-            return Err(RunnerError::PluginRpc(format!(
-                "plugin `{}` returned {} outputs for {} images",
-                self.manifest.id,
+            let problem = format!(
+                "returned {} outputs for {} images",
                 outputs.len(),
                 batch.len()
-            )));
+            );
+            return Err(plugin_error(&self.manifest.id, problem));
         }
         Ok(outputs)
     }
@@ -362,21 +362,22 @@ struct PluginProcess {
 
 impl PluginProcess {
     fn spawn(package_id: &str, command: &[String]) -> Result<Self, RunnerError> {
-        let (program, args) = command.split_first().ok_or_else(|| {
-            RunnerError::PluginRpc("stdio plugin command must not be empty".into())
-        })?;
+        let (program, args) = command
+            .split_first()
+            .ok_or_else(|| plugin_error(package_id, "its manifest has no `command`"))?;
         let mut child = Command::new(program)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()?;
+            .spawn()
+            .map_err(|e| plugin_error(package_id, format!("cannot start `{program}`: {e}")))?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(RunnerError::PluginRpc("failed to open plugin pipes".into()));
+            return Err(plugin_error(package_id, "cannot open its pipes"));
         };
         let stderr_tail = Arc::new(Mutex::new(Vec::new()));
         let tail = Arc::clone(&stderr_tail);
@@ -400,7 +401,11 @@ impl PluginProcess {
         };
         // A plugin that has already exited breaks the pipe; its exit status explains more than that.
         let reply = match sent {
-            Ok(()) => read_answer(&mut self.stdout)?.ok_or(None),
+            Ok(()) => read_answer(&mut self.stdout)
+                .map_err(|e| {
+                    plugin_error(&self.package_id, format!("cannot read the answer: {e}"))
+                })?
+                .ok_or(None),
             Err(e) => Err(Some(e)),
         };
         reply.map_err(|send_error| self.no_answer_error(req.method, send_error))
@@ -412,7 +417,7 @@ impl PluginProcess {
             Some(status) => format!("process exited ({status}) without answering `{method}`"),
             None => format!("process closed its output without answering `{method}`"),
         };
-        let mut msg = format!("plugin `{}` {what}", self.package_id);
+        let mut msg = what;
         if let Some(e) = send_error {
             msg.push_str(&format!(" ({e})"));
         }
@@ -431,7 +436,7 @@ impl PluginProcess {
                 msg.push_str(text.trim());
             }
         }
-        RunnerError::PluginRpc(msg)
+        plugin_error(&self.package_id, msg)
     }
 
     /// Asks the plugin to end and gives it a few seconds; `Drop` stops one that ignores this.

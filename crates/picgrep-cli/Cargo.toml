@@ -20,7 +20,6 @@ directml = ["picgrep-runners/directml"]
 
 [dependencies]
 clap.workspace = true
-hex.workspace = true
 image.workspace = true
 picgrep-cache.workspace = true
 picgrep-core.workspace = true
@@ -32,7 +31,6 @@ picgrep-runners.workspace = true
 picgrep-tui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tempfile.workspace = true
 ureq.workspace = true
 
