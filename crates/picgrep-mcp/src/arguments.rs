@@ -37,9 +37,20 @@ impl Arguments {
         self.0.get(name).and_then(Value::as_bool).unwrap_or(false)
     }
 
-    /// A number that is too large for `T` becomes `None`, which the limits in the schemas rule out.
-    pub(crate) fn number<T: TryFrom<u64>>(&self, name: &str) -> Option<T> {
-        T::try_from(self.0.get(name)?.as_u64()?).ok()
+    pub(crate) fn number(&self, name: &str) -> Option<u64> {
+        self.0.get(name)?.as_u64()
+    }
+
+    /// A count that is too large for `usize` becomes the largest one: agents send `i64::MAX` for "all".
+    pub(crate) fn count(&self, name: &str) -> Option<usize> {
+        let number = self.number(name)?;
+        Some(usize::try_from(number).unwrap_or(usize::MAX))
+    }
+
+    /// Like [`Self::count`], for sizes in pixels and columns.
+    pub(crate) fn size(&self, name: &str) -> Option<u32> {
+        let number = self.number(name)?;
+        Some(u32::try_from(number).unwrap_or(u32::MAX))
     }
 
     pub(crate) fn fraction(&self, name: &str) -> Option<f32> {
@@ -111,15 +122,19 @@ fn check_value(name: &str, rules: &Value, value: &Value) -> Result<Value, String
         Some("boolean") if value.is_boolean() => Ok(value.clone()),
         Some("boolean") => Err(wrong_type("true or false")),
         Some("integer") => {
-            // Up to here every whole number has its own floating point value.
-            const MAX_EXACT: f64 = 9_007_199_254_740_992.0;
-            let whole = |n: &f64| n.fract() == 0.0 && n.abs() <= MAX_EXACT;
             let number = value
                 .as_f64()
-                .filter(whole)
+                .filter(|n| n.fract() == 0.0)
                 .ok_or_else(|| wrong_type("a whole number"))?;
             check_range(name, rules, number)?;
-            Ok(Value::from(number as i64))
+            Ok(if value.is_u64() || value.is_i64() {
+                value.clone()
+            } else if number < 0.0 {
+                Value::from(number as i64)
+            } else {
+                // `2.0`, or a number beyond every integer type, which becomes the largest one.
+                Value::from(number as u64)
+            })
         }
         Some("number") => {
             let number = value.as_f64().ok_or_else(|| wrong_type("a number"))?;
@@ -284,8 +299,8 @@ mod tests {
     fn harmless_differences_between_clients_are_accepted() {
         let given = json!({"paths":["a"], "query":null, "limit":2.0, "top":null});
         let args = check_json("picgrep_search", given).unwrap();
-        assert_eq!(args.number::<usize>("limit"), Some(2));
-        assert_eq!(args.number::<usize>("top"), None);
+        assert_eq!(args.count("limit"), Some(2));
+        assert_eq!(args.count("top"), None);
         assert_eq!(args.text("query"), None);
         // Defaults come from the schema.
         assert!(args.flag("recursive") && !args.flag("no_cache"));
@@ -296,5 +311,24 @@ mod tests {
         assert_eq!(args.expect_text("scale"), "raw255");
         assert_eq!(args.expect_text("color_order"), "rgb");
         assert_eq!(args.fraction("conf"), Some(0.35));
+    }
+
+    #[test]
+    fn huge_numbers_mean_no_limit() {
+        for huge in [json!(i64::MAX), json!(u64::MAX), json!(1e300)] {
+            let given = json!({"paths":["a"],"query":"red","limit":huge,"top":huge});
+            let args = check_json("picgrep_search", given).unwrap();
+            for name in ["limit", "top"] {
+                assert!(args.count(name) >= usize::try_from(i64::MAX).ok(), "{huge}");
+            }
+        }
+        // Without loss, although a floating point number cannot hold it.
+        let odd = json!({"paths":["a"],"limit":9_007_199_254_740_993u64});
+        let args = check_json("picgrep_search", odd).unwrap();
+        assert_eq!(args.number("limit"), Some(9_007_199_254_740_993));
+
+        let given = json!({"paths":["a"],"query":"red","output_path":"s.png","columns":i64::MAX});
+        let args = check_json("picgrep_contact_sheet", given).unwrap();
+        assert_eq!(args.size("columns"), Some(u32::MAX));
     }
 }

@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
@@ -27,8 +28,10 @@ const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 
 /// Far more than any request needs, so that a line without an end cannot fill the memory.
 const MAX_LINE_BYTES: u64 = 16 * 1024 * 1024;
-/// Cancelled searches that may still run in the background. Each one can hold models in memory.
+/// Cancelled searches that may still run in the background when a new one starts. Each one can hold models in memory.
 const MAX_ABANDONED: usize = 2;
+/// How often a search that waits for them looks whether one has ended.
+const ABANDONED_CHECK: Duration = Duration::from_millis(20);
 /// Like the main thread on Linux. The default for threads is smaller.
 const TOOL_STACK_BYTES: usize = 8 * 1024 * 1024;
 
@@ -323,8 +326,15 @@ fn run_job(
     abandoned: &mut Vec<JoinHandle<()>>,
 ) -> Option<Value> {
     abandoned.retain(|thread| !thread.is_finished());
-    if abandoned.len() >= MAX_ABANDONED {
-        let _ = abandoned.remove(0).join();
+    // Only for these, because the other tools are quick and need little memory.
+    let is_search = matches!(
+        job.tool.as_str(),
+        "picgrep_search" | "picgrep_contact_sheet"
+    );
+    while is_search && abandoned.len() >= MAX_ABANDONED && !job.cancelled.is_set() {
+        // A cancellation ends the wait at once.
+        let _ = job.events.recv_timeout(ABANDONED_CHECK);
+        abandoned.retain(|thread| !thread.is_finished());
     }
     if job.cancelled.is_set() {
         return None;
@@ -592,6 +602,7 @@ mod tests {
     }
 
     /// A session that stays open. Its tools report their start and run until the test releases them.
+    /// Only `picgrep_vocab` ends at once.
     struct Live {
         input: Option<PipeWriter>,
         output: Receiver<Value>,
@@ -630,7 +641,9 @@ mod tests {
             let (starts, released) = (Mutex::new(starts), Mutex::new(released));
             let tool = move |tool: &str, _: &Map<String, Value>, _: &Cancelled| {
                 lock(&starts).send(tool.to_string()).unwrap();
-                let _ = lock(&released).recv_timeout(PATIENCE);
+                if tool != "picgrep_vocab" {
+                    let _ = lock(&released).recv_timeout(PATIENCE);
+                }
                 json!("done")
             };
             let server = thread::spawn(move || {
@@ -695,6 +708,36 @@ mod tests {
         live.release.send(()).unwrap();
         assert_eq!(live.next_id(), 3);
         assert!(live.finish().is_empty());
+    }
+
+    #[test]
+    fn only_a_search_waits_for_cancelled_searches_and_the_wait_can_be_cancelled() {
+        let mut live = Live::start();
+        for id in [1, 2] {
+            live.send(&call(id, "picgrep_search"));
+            live.wait_for_start();
+            live.send(&cancel(id));
+        }
+        // Both still run, and a quick tool does not wait for them.
+        live.send(&call(3, "picgrep_vocab"));
+        assert_eq!(live.wait_for_start(), "picgrep_vocab");
+        assert_eq!(live.next_id(), 3);
+
+        live.send(&call(4, "picgrep_contact_sheet"));
+        let early = live.started.recv_timeout(Duration::from_millis(100));
+        assert_eq!(early, Err(RecvTimeoutError::Timeout));
+        live.send(&cancel(4));
+        live.send(&call(5, "picgrep_vocab"));
+        assert_eq!(live.wait_for_start(), "picgrep_vocab");
+        assert_eq!(live.next_id(), 5);
+
+        // The next search starts as soon as one of the old ones has ended.
+        live.send(&call(6, "picgrep_search"));
+        live.release.send(()).unwrap();
+        assert_eq!(live.wait_for_start(), "picgrep_search");
+        live.release.send(()).unwrap();
+        live.release.send(()).unwrap();
+        assert_eq!(live.finish(), [6]);
     }
 
     #[test]

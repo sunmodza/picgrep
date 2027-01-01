@@ -274,7 +274,7 @@ fn define_tools() -> Value {
                     },
                     "sha256": {
                         "type": "string",
-                        "description": "Expected SHA-256 of the model file, as hex. Any other file is refused."
+                        "description": "Expected SHA-256 of the model file, as 64 hexadecimal digits. Any other file is refused."
                     },
                     "license": {
                         "type": "string",
@@ -700,6 +700,20 @@ fn variant<T: DeserializeOwned>(args: &Arguments, name: &str) -> Result<T, Strin
     serde_json::from_value(args.expect_text(name).into()).map_err(|e| format!("`{name}`: {e}"))
 }
 
+/// A blank value is an error, because without it the model would be installed unchecked and nobody would notice.
+fn expected_sha256(args: &Arguments) -> Result<Option<String>, String> {
+    let Some(given) = args.text("sha256") else {
+        return Ok(None);
+    };
+    let hash = given.trim();
+    if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(Some(hash.to_string()));
+    }
+    Err(format!(
+        "`sha256` must be 64 hexadecimal digits, got `{given}`. Leave it out to install without a check."
+    ))
+}
+
 fn tool_add_pack(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancelled) -> ToolResult {
     let owned = |name: &str| args.non_blank(name).map(str::to_string);
     let spec = CustomPackSpec {
@@ -709,11 +723,11 @@ fn tool_add_pack(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancelled) 
         runner: owned("runner"),
         classes: args.texts("classes"),
         tags: args.texts("tags"),
-        sha256: owned("sha256"),
+        sha256: expected_sha256(args)?,
         license: owned("license"),
         description: owned("description"),
         default_conf: args.fraction("conf"),
-        input_size: args.number::<u32>("input_size").map(|side| [side, side]),
+        input_size: args.size("input_size").map(|side| [side, side]),
         cost: None,
         preprocess: PreprocessSpec {
             color_order: variant(args, "color_order")?,
@@ -848,7 +862,7 @@ fn tool_search(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancelled) ->
         warnings: warnings.clone(),
         ..Default::default()
     };
-    let (top, limit) = (args.number::<usize>("top"), args.number::<usize>("limit"));
+    let (top, limit) = (args.count("top"), args.count("limit"));
     let input = SearchInput::Paths(scan_paths);
     let pm = open_manager(paths)?;
 
@@ -980,9 +994,9 @@ fn tool_contact_sheet(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancel
     let out_path = PathBuf::from(args.expect_text("output_path"));
     let defaults = ContactSheetOptions::default();
     let sheet_opts = ContactSheetOptions {
-        tile_width: args.number("tile_width").unwrap_or(defaults.tile_width),
-        tile_height: args.number("tile_height").unwrap_or(defaults.tile_height),
-        columns: args.number("columns"),
+        tile_width: args.size("tile_width").unwrap_or(defaults.tile_width),
+        tile_height: args.size("tile_height").unwrap_or(defaults.tile_height),
+        columns: args.size("columns"),
         draw_boxes: args.flag("draw_boxes"),
         draw_labels: args.flag("draw_labels"),
         ..defaults
@@ -1000,7 +1014,7 @@ fn tool_contact_sheet(args: &Arguments, paths: &PicgrepPaths, cancelled: &Cancel
     let warnings = Warnings::silent();
     let opts = SearchOptions {
         recursive: args.flag("recursive"),
-        limit: args.number("limit"),
+        limit: args.count("limit"),
         output_path: Some(out_path.clone()),
         warnings: warnings.clone(),
         ..Default::default()
@@ -1395,6 +1409,10 @@ mod tests {
             (json!({"limit":1}), vec!["red.ppm"]),
             (json!({"top":1}), vec!["red.ppm"]),
             (json!({"top":2,"limit":1}), vec!["red.ppm"]),
+            (
+                json!({"top":i64::MAX,"limit":i64::MAX}),
+                vec!["red.ppm", "red2.ppm"],
+            ),
             (json!({"exclude":["sub/"]}), vec!["red.ppm"]),
             (json!({"invert_match":true}), vec!["blue.ppm"]),
             (json!({"no_cache":true}), vec!["red.ppm", "red2.ppm"]),
@@ -1677,6 +1695,26 @@ mod tests {
             manifest.preprocess.color_order,
             picgrep_core::ColorOrder::Bgr
         );
+    }
+
+    #[test]
+    fn add_pack_never_ignores_an_expected_checksum() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let model = tmp.path().join("model.onnx");
+        std::fs::write(&model, "abc").unwrap();
+        let add = |sha256: Value| json!({"id":"my/y","from":model,"classes":["a"],"skip_validate":true,"sha256":sha256});
+        payload(&home, "picgrep_models", json!({}));
+        let before = files_below(&home);
+        for wrong in ["", "  ", "ba7816bf", &"z".repeat(64), &"0".repeat(64)] {
+            let error = failure(&home, "picgrep_add_pack", add(json!(wrong)));
+            let is_named = error.contains("`sha256`") || error.contains("checksum mismatch");
+            assert!(is_named, "{wrong}: {error}");
+            assert_eq!(files_below(&home), before, "{wrong}");
+        }
+        let right = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        payload(&home, "picgrep_add_pack", add(json!(right)));
+        payload(&home, "picgrep_add_pack", add(json!(null)));
     }
 
     const PLUGIN: &str = "id: corp/plug\nversion: 1.0.0\nlicense: MIT\nrole: detector\ncost: high\nrunner: plugin/stdio\nclasses: [widget]\nplugin:\n  transport: stdio\n  command: [echo]\n";
