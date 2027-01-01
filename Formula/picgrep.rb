@@ -1,23 +1,23 @@
 class Picgrep < Formula
   desc "ripgrep for images — fast, pluggable Vision Grep CLI in Rust"
   homepage "https://sunmodza.github.io/picgrep/"
-  version "0.3.6"
+  version "0.3.7"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/sunmodza/picgrep/releases/download/v0.3.6/picgrep-aarch64-apple-darwin.tar.gz"
-      sha256 "ab14680aa42fbd2b7994314d679c6049352aadb3020e94381bb225f1f4a3e4dd"
+      url "https://github.com/sunmodza/picgrep/releases/download/v0.3.7/picgrep-aarch64-apple-darwin.tar.gz"
+      sha256 "34bcfc1c3db04f65c91e258245f0afa5bcae32a47403a32947cf8a0899a70a6a"
     else
-      url "https://github.com/sunmodza/picgrep/releases/download/v0.3.6/picgrep-x86_64-apple-darwin.tar.gz"
-      sha256 "e6d1b02e9b273f4379943bde846583fae71d1667703ff77a900bcca1a5152fd5"
+      url "https://github.com/sunmodza/picgrep/releases/download/v0.3.7/picgrep-x86_64-apple-darwin.tar.gz"
+      sha256 "39b728052aa62564ad7043e00ae90a883ead6d166fbf8af1c77b3f7b5e258924"
     end
   end
 
   on_linux do
     depends_on arch: :x86_64
-    url "https://github.com/sunmodza/picgrep/releases/download/v0.3.6/picgrep-x86_64-unknown-linux-gnu.tar.gz"
-    sha256 "107e4b9bb8c1e916950ceaf75cb322772be7115f3789ddf91b7ff284e1e5b5fd"
+    url "https://github.com/sunmodza/picgrep/releases/download/v0.3.7/picgrep-x86_64-unknown-linux-gnu.tar.gz"
+    sha256 "d400cfe4a8769b7ceec0ba3227ecba00f2f5cd9cd4561072710031a5e1ff0dfd"
   end
 
   def install
