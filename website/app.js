@@ -171,21 +171,199 @@
     return tokens;
   }
 
-  // Rust's regex crate has no look-around or back-references. Everything else is close enough to JavaScript.
+  // Checks a pattern by the rules of Rust's regex crate (regex-syntax, ast/parse.rs). JavaScript's own RegExp cannot
+  // do it: it reads `{` and `\h` as plain text, and rejects `a{2}{3}` and `(?R)`. Names inside `\p{...}` and the size
+  // limit for compiled patterns are not checked.
   function regexProblem(pattern) {
-    const bare = pattern.replace(/\\\\/g, "");
-    if (/\(\?<?[=!]/.test(bare)) return "look-around is not supported";
-    if (/\\[1-9]/.test(bare)) return "backreferences are not supported";
-    const js = pattern
-      .replace(/\(\?P</g, "(?<")
-      .replace(/\(\?[imsxuU-]+\)/g, "")
-      .replace(/\(\?[imsxuU-]+:/g, "(?:")
-      .replace(/([*+?}])[*+]+/g, "$1");
+    const chars = [...pattern];
+    const outerVerbose = []; // one entry per open group
+    const names = new Set();
+    let pos = 0;
+    let verbose = false; // (?x): white space and comments do not count
+    let repeatable = false; // is there something before this position that `*` could repeat?
+    class Problem extends Error {}
+    const fail = (message) => { throw new Problem(message); };
+    const more = () => pos < chars.length;
+    const startsWith = (text) => chars.slice(pos, pos + text.length).join("") === text;
+    const skipSpace = () => {
+      while (verbose && more() && /[\s#]/.test(chars[pos])) {
+        if (chars[pos] === "#") while (more() && chars[pos] !== "\n") pos++;
+        else pos++;
+      }
+    };
+    const next = () => { pos++; skipSpace(); return more(); };
+    const peek = () => { const at = pos; next(); const c = chars[pos]; pos = at; return c; };
+
+    function hexEscape(kind) {
+      let digits = "";
+      const digit = () => {
+        if (!more() || !/^[0-9A-Fa-f]$/.test(chars[pos])) fail(`\`\\${kind}\` needs hexadecimal digits`);
+        digits += chars[pos];
+      };
+      next();
+      if (chars[pos] === "{") {
+        while (next() && chars[pos] !== "}") digit();
+        if (!more() || !digits) fail(`\`\\${kind}{\` needs hexadecimal digits and a closing \`}\``);
+        next();
+      } else {
+        for (let n = { x: 2, u: 4, U: 8 }[kind]; n > 0; n--) { digit(); next(); }
+      }
+      const code = parseInt(digits, 16);
+      if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) fail(`\`\\${kind}\` does not name a character`);
+      return { literal: String.fromCodePoint(code) };
+    }
+
+    function parseEscape() {
+      pos++;
+      if (!more()) fail("a single `\\` at the end");
+      const c = chars[pos];
+      if (/^[0-9]$/.test(c)) fail("backreferences are not supported");
+      if ("xuU".includes(c)) return hexEscape(c);
+      if ("pP".includes(c)) {
+        if (!next()) fail(`\`\\${c}\` needs a class name`);
+        if (chars[pos] === "{") {
+          while (next() && chars[pos] !== "}");
+          if (!more()) fail(`unclosed \`\\${c}{\``);
+          pos++;
+        } else {
+          if (!/^[CLMNPSZ]$/i.test(chars[pos])) fail(`unknown Unicode class \`\\${c}${chars[pos]}\``);
+          next();
+        }
+        return { set: true };
+      }
+      pos++;
+      if ("dswDSW".includes(c)) return { set: true };
+      if (/^[\x00-\x7f]$/.test(c) && !/[A-Za-z<>]/.test(c)) return { literal: c };
+      const special = { a: "\x07", f: "\f", t: "\t", n: "\n", r: "\r", v: "\v" };
+      if (Object.hasOwn(special, c)) return { literal: special[c] };
+      if (c === "b" && chars[pos] === "{" && /^[A-Za-z-]$/.test(peek() ?? "")) {
+        let name = "";
+        while (next() && /^[A-Za-z-]$/.test(chars[pos])) name += chars[pos];
+        if (chars[pos] !== "}" || !["start", "end", "start-half", "end-half"].includes(name)) fail("unknown word boundary `\\b{...}`");
+        pos++;
+        return { assertion: true };
+      }
+      if ("bBAz<>".includes(c)) return { assertion: true };
+      return fail(`unknown escape \`\\${c}\``);
+    }
+
+    function parseClass() {
+      const unclosed = "unclosed character class `[`";
+      const nextInside = () => next() || fail(unclosed);
+      const item = () => (chars[pos] === "\\" ? parseEscape() : { literal: chars[pos++] });
+      let depth = 0;
+      do {
+        skipSpace();
+        if (!more()) fail(unclosed);
+        const named = depth && chars.slice(pos, pos + 12).join("")
+          .match(/^\[:\^?(alnum|alpha|ascii|blank|cntrl|digit|graph|lower|print|punct|space|upper|word|xdigit):\]/);
+        if (named) {
+          pos += named[0].length;
+        } else if (chars[pos] === "[") {
+          depth++;
+          nextInside();
+          if (chars[pos] === "^") nextInside();
+          // `-` and `]` are plain characters at the start.
+          if (chars[pos] === "]") nextInside();
+          else while (chars[pos] === "-") nextInside();
+        } else if (chars[pos] === "]") {
+          depth--;
+          pos++;
+        } else if (["&&", "--", "~~"].some(startsWith)) {
+          pos += 2;
+        } else {
+          const from = item();
+          skipSpace();
+          if (!more()) fail(unclosed);
+          if (chars[pos] !== "-" || ["]", "-"].includes(peek())) {
+            if (from.assertion) fail("a word boundary or anchor cannot stand inside `[...]`");
+            continue;
+          }
+          nextInside();
+          const to = item();
+          if (!from.literal || !to.literal) fail("a range such as `a-z` needs a single character on both sides");
+          if (from.literal.codePointAt(0) > to.literal.codePointAt(0)) fail(`the range \`${from.literal}-${to.literal}\` is the wrong way round`);
+        }
+      } while (depth);
+    }
+
+    function parseGroup() {
+      const outer = verbose;
+      next();
+      if (["?=", "?!", "?<=", "?<!"].some(startsWith)) fail("look-around is not supported");
+      const named = ["?P<", "?<"].find(startsWith);
+      if (named) {
+        pos += named.length;
+        const end = chars.indexOf(">", pos);
+        const name = chars.slice(pos, end).join("");
+        if (end < 0 || !/^[\p{Alphabetic}_][\p{Alphabetic}\p{N}_.[\]]*$/u.test(name)) fail("invalid group name");
+        if (names.has(name)) fail(`duplicate group name \`${name}\``);
+        names.add(name);
+        pos = end + 1;
+      } else if (startsWith("?")) {
+        const end = chars.findIndex((c, k) => k > pos && ":)".includes(c));
+        const flags = chars.slice(pos + 1, end).join("");
+        const [on, off] = flags.split("-");
+        const valid = end > 0 && /^[imsUuRx]*(-[imsUuRx]+)?$/.test(flags) && new Set(flags).size === flags.length;
+        if (!valid || (!flags && chars[end] === ")")) fail("unknown group or flag after `(?`");
+        if (on.includes("x")) verbose = true;
+        if (off?.includes("x")) verbose = false;
+        pos = end + 1;
+        if (chars[end] === ")") return;
+      }
+      outerVerbose.push(outer);
+    }
+
+    function parseCount() {
+      const number = () => {
+        let digits = "";
+        while (more() && /\s/.test(chars[pos])) pos++;
+        while (more() && /^[0-9]$/.test(chars[pos])) { digits += chars[pos]; next(); }
+        while (more() && /\s/.test(chars[pos])) next();
+        if (!digits || Number(digits) > 0xffffffff) fail("`{` must start a count such as `{2}` or `{1,3}`; write `\\{` for the character");
+        return Number(digits);
+      };
+      next();
+      const min = number();
+      let max = min;
+      if (chars[pos] === ",") {
+        next();
+        max = chars[pos] === "}" ? Infinity : number();
+      }
+      if (chars[pos] !== "}") fail("unclosed count `{`");
+      if (min > max) fail(`the count \`{${min},${max}}\` is the wrong way round`);
+      next();
+      if (chars[pos] === "?") pos++;
+    }
+
     try {
-      new RegExp(js);
-      return null;
+      for (skipSpace(); more(); skipSpace()) {
+        const c = chars[pos];
+        if ("?*+{".includes(c)) {
+          if (!repeatable) fail(`there is nothing before \`${c}\` to repeat`);
+          if (c === "{") parseCount();
+          else if (chars[++pos] === "?") pos++;
+        } else if (c === "(") {
+          parseGroup();
+          repeatable = false;
+        } else if (c === "|") {
+          pos++;
+          repeatable = false;
+        } else {
+          if (c === "[") parseClass();
+          else if (c === "\\") parseEscape();
+          else pos++;
+          if (c === ")") {
+            if (!outerVerbose.length) fail("`)` without `(`");
+            verbose = outerVerbose.pop();
+          }
+          repeatable = true;
+        }
+      }
+      return outerVerbose.length ? "unclosed group `(`" : null;
     } catch (e) {
-      return e.message.replace(/^Invalid regular expression: /, "");
+      if (e instanceof Problem) return e.message;
+      throw e;
     }
   }
 
@@ -399,7 +577,7 @@
       case "not": {
         const inner = node.inner;
         const plain = inner.t === "ocr" || inner.t === "group" || (inner.t === "term" && !inner.attrs.length) ||
-          (inner.t === "spatial" && !(inner.lhs.attrs || []).length);
+          (inner.t === "spatial" && !inner.lhs.attrs?.length && !inner.rhs.attrs?.length);
         return plain ? `-${formatQuery(inner)}` : `-(${formatQuery(inner)})`;
       }
       case "spatial":
@@ -563,7 +741,10 @@
     if (leaf.status !== "local" && leaf.status !== "attr-unknown") return null;
     if (leaf.q && leaf.q.min === 0) return null;
     const attrs = leaf.status === "local" ? { attrs: leaf.attrs, prefix: leaf.prefix } : { attrs: [], prefix: leaf.namespace };
-    return { ...leaf, ...attrs, q: leaf.q && { min: leaf.q.min, max: null } };
+    const loose = { ...leaf, ...attrs, q: leaf.q && { min: leaf.q.min, max: null } };
+    // `orange near forklift` means the fruit, but `orange` alone could also be the color: name the pack that was meant.
+    if (leaf.tagNamesake && !loose.prefix && !loose.attrs.length && !loose.anchors.length && !loose.q) loose.prefix = leaf.tagNamesake;
+    return loose;
   }
 
   function isFullyLocal(node) {
@@ -697,6 +878,7 @@
           needsFix(term, expr, pack, `\`${term.name}\` is a whole-image tag (${pack.id}), but ${why}.${hint}`);
           return;
         }
+        term.tagNamesake = detectors.length < matches.length;
         matches = detectors;
       }
 
@@ -736,6 +918,8 @@
         const { pack, canon } = matches[0];
         if (canon.toLowerCase() !== term.name.toLowerCase()) notes.push(`Alias \`${term.name}\` -> \`${canon}\` (${pack.id})`);
         term.status = attrsKnown ? "local" : "attr-unknown";
+        // The namespace to write when this name alone could also mean a whole-image tag.
+        term.tagNamesake = term.tagNamesake ? pack.namespace : null;
         usePack(pack, canon, expr, "Ready via");
         return;
       }
@@ -1293,8 +1477,12 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
 
   const BUILDER_FIELDS = [
     "id", "version", "role", "runner", "cost", "license", "desc", "vocab", "aliases", "weight-url", "sha",
-    "color", "scale", "activation", "box-format"
+    "input-size", "color", "scale", "activation", "box-format"
   ];
+  // Sizes that most models of a runner use; the runners themselves fall back to the same numbers.
+  const INPUT_SIZES = { "onnx-yolo": "640", "onnx-detr": "640", "onnx-pose": "640", "onnx-seg": "512" };
+  const MAX_INPUT_SIDE = 8192; // same limit as Manifest::validate
+  const defaultInputSize = (runner) => (runner.startsWith("plugin/") ? "" : INPUT_SIZES[runner] || "224");
   const BUILDER_PRESETS = {
     yolo: {
       id: "safety/ppe-v1", version: "1.0.0", role: "detector", runner: "onnx-yolo",
@@ -1303,7 +1491,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       vocab: "hard_hat, safety_vest, forklift",
       aliases: "helmet:hard_hat, vest:safety_vest",
       "weight-url": "https://huggingface.co/your-org/ppe-onnx/resolve/main/ppe_v1.onnx",
-      color: "rgb", scale: "unit"
+      "input-size": "640", color: "rgb", scale: "unit"
     },
     classifier: {
       id: "content/scene-v1", version: "1.0.0", role: "classifier", runner: "onnx-classifier",
@@ -1312,7 +1500,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       vocab: "studio_photo, outdoor_scene, ui_screenshot, whiteboard",
       aliases: "screenshot:ui_screenshot",
       "weight-url": "https://huggingface.co/your-org/scene-clf/resolve/main/scene_v1.onnx",
-      color: "rgb", scale: "imagenet"
+      "input-size": "224", color: "rgb", scale: "imagenet"
     },
     plugin: {
       id: "community/qwen25vl-adapter", version: "0.1.0", role: "open_vocab", runner: "plugin/http",
@@ -1320,16 +1508,19 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       desc: "Tier-2 adapter in front of Qwen2.5-VL that answers the picgrep JSON-RPC infer method.",
       vocab: "wearing_helmet, cracked_screen, smiling",
       aliases: "",
-      "weight-url": "http://127.0.0.1:8000/v1/picgrep/infer",
+      "weight-url": "",
       color: "rgb", scale: "unit"
     }
   };
 
   // Same rule as Manifest::is_commercial_friendly in crates/picgrep-core/src/manifest.rs.
   function isCommercialLicense(license) {
-    const lic = license.toLowerCase();
-    if (["nc", "agpl", "non-commercial", "noncommercial", "research"].some((m) => lic.includes(m))) return false;
-    return ["mit", "apache", "bsd", "isc", "mpl", "cc0", "unlicense", "zlib"].some((m) => lic.includes(m));
+    // Whole words only: "Limited" contains "mit" and "Licence" contains "nc".
+    const words = license.toLowerCase().split(/[^\p{Alphabetic}\p{N}]+/u).filter(Boolean);
+    const joined = words.join("");
+    if (joined.includes("noncommercial") || joined.includes("research")) return false;
+    if (words.some((w) => /^(nc|limited|evaluation)$|^a?gpl/.test(w))) return false;
+    return words.some((w) => /^(mit|isc|zlib|ncsa|unlicense|cc0|0bsd|(apache|bsd|mpl)\d*)$/.test(w));
   }
 
   const isPlainFileName = (name) => /^[A-Za-z0-9_][A-Za-z0-9._%+-]*$/.test(name) && !name.includes("..") && !name.endsWith(".");
@@ -1373,17 +1564,24 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     // Source of the model
     const weightName = source.split(/[?#]/)[0].split("/").pop();
     const command = runner === "plugin/stdio" ? splitCommand(source) : [];
-    if (!isTier2) {
-      if (source.includes("your-org")) errors.push("Replace the placeholder weight URL with the address of your own model.");
-      else if (!/^https:\/\/[^/\s]+\/\S+$/.test(source)) errors.push("The weight URL must be an `https://` address (Hugging Face / GitHub Releases).");
+    if (source.includes("your-org")) {
+      errors.push(`Replace the placeholder weight URL with ${isTier2 ? "the endpoint or command of your own adapter" : "the address of your own model"}.`);
+    } else if (!isTier2) {
+      if (!/^https:\/\/[^/\s]+\/\S+$/.test(source)) errors.push("The weight URL must be an `https://` address (Hugging Face / GitHub Releases).");
       else if (!isPlainFileName(weightName) || isReservedName(weightName)) errors.push("The weight URL must end in a plain file name such as `model.onnx`.");
-      if (!sha) errors.push("Fill in the SHA-256 of your weight file.");
-      else if (sha === EMPTY_FILE_SHA) errors.push("Replace the placeholder SHA-256: this is the hash of an empty file.");
-      else if (!/^[0-9a-f]{64}$/.test(sha)) errors.push("`sha256` must be exactly 64 hex characters.");
     } else if (runner === "plugin/http") {
       if (!/^https?:\/\/[^/\s]+/.test(source)) errors.push("A plugin/http pack needs the `http://` or `https://` endpoint of your adapter.");
     } else if (!command.length || /^https?:\/\//i.test(source)) {
-      errors.push("A plugin/stdio pack needs the command that starts your plugin, e.g. `uv run python server.py`, not a URL.");
+      errors.push("A plugin/stdio pack needs the command that starts your plugin, e.g. `uv tool run --no-config my-plugin`, not a URL.");
+    }
+    const [, width, height = width] = form["input-size"].trim().match(/^(\d+)(?:\s*[x,]\s*(\d+))?$/i) || [];
+    if (!isTier2) {
+      if (![width, height].every((side) => side >= 1 && side <= MAX_INPUT_SIDE)) {
+        errors.push(`\`input_size\` must be the size in pixels that the model expects, e.g. \`640\` or \`640x480\` (width x height), at most ${MAX_INPUT_SIDE}.`);
+      }
+      if (!sha) errors.push("Fill in the SHA-256 of your weight file.");
+      else if (sha === EMPTY_FILE_SHA) errors.push("Replace the placeholder SHA-256: this is the hash of an empty file.");
+      else if (!/^[0-9a-f]{64}$/.test(sha)) errors.push("`sha256` must be exactly 64 hex characters.");
     }
 
     // Vocabulary
@@ -1398,16 +1596,20 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     if (role !== "open_vocab" && !vocab.length) errors.push("List the classes or tags of the model: without them nothing can be queried.");
     const known = new Set(runner === "onnx-pose" ? [...vocab, ...POSE_TAGS] : vocab);
     const aliased = new Set(aliases.map(([, target]) => target));
-    const queryable = (name) => /^[a-z_][a-z0-9_]*(-[a-z0-9_]+)*$/.test(name) && !SPATIAL_OPS.has(name);
+    const queryable = (name) => IDENT_RE.test(name) && name === name.toLowerCase() && !SPATIAL_OPS.has(name);
     const suggest = (name) => {
-      const fixed = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[_-]+|[_-]+$/g, "").replace(/^(?=\d)/, "_");
-      return queryable(fixed) ? ` Try \`${fixed}\`, or add an alias for it.` : "";
+      const fixed = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[_-]+|[_-]+$/g, "");
+      return queryable(fixed) ? ` Try \`${fixed}\`, or add an alias for it.` : " Add an alias for it.";
     };
     for (const name of vocab) {
-      if (!queryable(name) && !aliased.has(name)) errors.push(`\`${name}\` cannot be typed in a query.${suggest(name)}`);
+      if (aliased.has(name)) continue;
+      if (!queryable(name)) errors.push(`\`${name}\` is not a lower-case query word.${suggest(name)}`);
+      else if (/^\d/.test(name)) {
+        warnings.push(`picgrep 0.3.6 and older cannot query \`${name}\`, because it starts with a digit. An alias such as \`one_girl:1girl\` helps those users.`);
+      }
     }
     for (const [alias, target] of aliases) {
-      if (!queryable(alias)) errors.push(`Alias \`${alias}\` cannot be typed in a query.`);
+      if (!queryable(alias)) errors.push(`Alias \`${alias}\` is not a lower-case query word.`);
       if (known.has(alias)) errors.push(`Alias \`${alias}\` hides the class or tag of the same name.`);
       if (!known.has(target)) errors.push(`Alias \`${alias}\` points to \`${target}\`, which is not in the list of classes or tags.`);
     }
@@ -1434,8 +1636,8 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       `est_ms: ${{ very_low: "0.5", low: "6.0", medium: "14.0" }[cost] || "80.0"}`
     ];
 
-    if (role === "detector") yaml.push("input_size: [640, 640]");
     if (!isTier2) {
+      yaml.push(`input_size: [${Number(width) || 0}, ${Number(height) || 0}]`);
       yaml.push("preprocess:", `  color_order: ${form.color}`, `  scale: ${form.scale}`);
       if (runner === "onnx-yolo") {
         const yolox = form.color === "bgr" && form.scale === "raw255";
@@ -1477,6 +1679,16 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     if (!allowed.includes(runner.value)) runner.value = allowed[0];
   }
 
+  // Follows the runner until the user enters another size.
+  let suggestedInputSize = "640";
+  function suggestInputSize() {
+    const field = document.getElementById("pb-input-size");
+    const size = defaultInputSize(document.getElementById("pb-runner").value);
+    if (!size) return;
+    if (!field.value.trim() || field.value.trim() === suggestedInputSize) field.value = size;
+    suggestedInputSize = size;
+  }
+
   function updatePackBuilder() {
     const form = Object.fromEntries(BUILDER_FIELDS.map((f) => [f, document.getElementById(`pb-${f}`).value]));
     const pack = buildPack(form);
@@ -1484,14 +1696,19 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
     const show = (id, visible) => { document.getElementById(id).style.display = visible ? "" : "none"; };
     const isTier2 = form.runner.startsWith("plugin/");
     show("pb-sha-field", !isTier2);
+    show("pb-input-size-field", !isTier2);
     show("pb-color-field", !isTier2);
     show("pb-scale-field", !isTier2);
     show("pb-activation-field", ACTIVATION_RUNNERS.has(form.runner));
     show("pb-box-format-field", form.runner === "onnx-detr");
     document.getElementById("pb-weight-url-label").textContent = {
       "plugin/http": "endpoint of your adapter (must speak the picgrep JSON-RPC)",
-      "plugin/stdio": "command that starts your plugin, e.g. uv run python server.py"
+      "plugin/stdio": "command that starts your plugin"
     }[form.runner] || "weight URL (Hugging Face / GitHub Releases)";
+    document.getElementById("pb-weight-url").placeholder = {
+      "plugin/http": "http://127.0.0.1:8000/v1/picgrep/infer",
+      "plugin/stdio": "uv tool run --no-config my-plugin"
+    }[form.runner] || "https://huggingface.co/<org>/<repo>/resolve/main/model.onnx";
 
     document.getElementById("pb-target-path").textContent = pack.targetPath;
     document.getElementById("pb-yaml-preview").textContent = pack.yaml;
@@ -1640,6 +1857,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
       document.getElementById("pack-builder-form").addEventListener("input", updatePackBuilder);
       document.getElementById("pack-builder-form").addEventListener("change", (e) => {
         if (e.target.id === "pb-role") keepRunnerAllowed();
+        if (["pb-role", "pb-runner"].includes(e.target.id)) suggestInputSize();
         updatePackBuilder();
       });
       document.querySelectorAll("[data-builder-preset]").forEach((btn) => {
@@ -1647,6 +1865,7 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
           const preset = BUILDER_PRESETS[btn.dataset.builderPreset];
           if (!preset) return;
           for (const field of BUILDER_FIELDS) document.getElementById(`pb-${field}`).value = preset[field] ?? "";
+          suggestedInputSize = preset["input-size"] ?? "";
           updatePackBuilder();
         });
       });
@@ -1770,9 +1989,10 @@ $ vllm serve Qwen/Qwen2.5-VL-7B-Instruct --port 8000</div>
   // website/tests load this file with a `module` object; browsers have none.
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
-      state, shellQuote, shellChain, tokenizeQuery, parseQuery, formatQuery, adviseQueryClient, resolveTermInPack,
-      vocabOf, registryStats, formatSize, installLines, copyText, renderPacks, renderPlan, renderUseCases,
-      renderRegistryStats, openPackModal, closePackModal, BUILDER_PRESETS, RUNNERS_BY_ROLE, buildPack, isCommercialLicense
+      state, shellQuote, shellChain, tokenizeQuery, parseQuery, foldAttributes, formatQuery, regexProblem,
+      adviseQueryClient, resolveTermInPack, vocabOf, registryStats, formatSize, installLines, copyText, renderPacks, renderPlan,
+      renderUseCases, renderRegistryStats, openPackModal, closePackModal, BUILDER_PRESETS, RUNNERS_BY_ROLE, defaultInputSize,
+      buildPack, isCommercialLicense
     };
   }
 })();

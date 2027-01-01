@@ -76,10 +76,20 @@ test("half-typed queries are marked incomplete, wrong ones are not", () => {
   }
 });
 
-test("Rust regex syntax that JavaScript lacks is accepted", () => {
-  for (const pattern of ["(?i)total", "(?P<year>\\d{4})", "(?i:a)b", "a\\.b", "[a-z]+"]) {
-    assert.notEqual(plan(`text:/${pattern}/`).readiness, "error", pattern);
-  }
+test("patterns are checked by the rules of the Rust regex crate", () => {
+  const valid = [
+    "(?i)total", "(?P<year>\\d{4})", "(?<year>\\d{4})", "(?i:a)b", "a\\.b", "[a-z]+", "a{2}{3}", "a**", "^*", "(?R)", "(?i-u:a)", "a{2,}?", "a{ 2 , 3 }",
+    "}", "]", "a|", "()", "\\-\\#\\%", "\\x41\\x{1F600}\\u0041", "\\pL\\p{Thai}", "\\b{start}INV", "\\<a\\>", "[]a]", "[^]]", "[-a]", "[a-]", "[[:alpha:]_]",
+    "[a-z&&[^b]]", "[\\]\\d.]", "(?x) a # note )\n b"
+  ];
+  const invalid = [
+    "{", "x{", "a{1", "a{,3}", "a{3,1}", "a{x}", "*a", "a|*", "(*)", "(?i)*", "(?)", "(?z)", "(?i-)", "(?ii)", "(", ")", "(a", "[a", "[]", "[z-a]", "[a-\\d]", "[\\b]",
+    "\\h", "\\Z", "\\e", "\\0", "\\1", "\\x4", "\\x{}", "\\uD800", "\\b{foo}", "(?=a)", "(?<!a)", "(?P=a)", "(?<1>a)", "(?<a>.)(?<a>.)"
+  ];
+  for (const pattern of valid) assert.equal(app.regexProblem(pattern), null, pattern);
+  for (const pattern of invalid) assert.ok(app.regexProblem(pattern), pattern);
+  assert.equal(plan("text:/a{2}{3}/").readiness, "install");
+  assert.equal(plan("text:/x{/").error.code, "E005");
 });
 
 test("every default class is ready with the starter packs", () => {
@@ -187,6 +197,18 @@ test("the pre-filter keeps every image that the full query could match", () => {
     "red, unicorn, cup": "red, cup",
     "red cup unicorn": "red cup",
     "-(red cup) unicorn": "-(red cup)",
+    "-(cat on red sofa) unicorn": "-(cat on red sofa)",
+    "-(red cat on sofa) unicorn": "-(red cat on sofa)",
+    "-(cat on sofa) unicorn": "-cat on sofa",
+    // Alone, `orange` could be the color or the fruit.
+    "orange near forklift": "yolo:orange",
+    "-blur orange near pallet": "-blur yolo:orange",
+    "dancing:orange": "yolo:orange",
+    "red orange near forklift": "red orange",
+    "orange{2} near forklift": "orange{2,}",
+    "orange @top near forklift": "orange @top",
+    "core:orange forklift": "core:orange",
+    "unicorn{0} on sofa": "sofa",
     "(cat | dog) unicorn -blur": "(cat | dog) -blur",
     'text:"a\\"b" unicorn': 'text:"a\\"b"',
     "text:/a\\/b/ unicorn": "text:/a\\/b/",
@@ -200,50 +222,66 @@ test("the pre-filter keeps every image that the full query could match", () => {
   }
 });
 
-// Evaluates a query on a made-up image: how many of each object it contains.
+// Evaluates a query on a made-up image, a list of objects with attributes and a position, like eval.rs.
+const ATTRIBUTES = ["red", "dancing"];
 function matches(node, image) {
+  const found = (leaf) => {
+    const attrs = [...leaf.attrs, ...(ATTRIBUTES.includes(leaf.prefix) ? [leaf.prefix] : [])];
+    return image.objects.filter((o) => o.name === leaf.name && attrs.every((a) => o.attrs.includes(a)));
+  };
+  const allows = (leaf, count) => count >= (leaf.q?.min ?? 1) && count <= (leaf.q ? leaf.q.max ?? Infinity : Infinity);
   switch (node.t) {
     case "and": return node.items.every((n) => matches(n, image));
     case "or": return node.items.some((n) => matches(n, image));
     case "not": return !matches(node.inner, image);
     case "group": return matches(node.inner, image);
-    default: {
-      const count = image[node.prefix ? `${node.prefix}:${node.name}` : node.name] || 0;
-      const { min, max } = node.q || { min: 1, max: null };
-      return count >= min && (max === null || count <= max);
+    case "spatial": {
+      const [subjects, targets] = [found(node.lhs), found(node.rhs)];
+      const near = (a, b) => a !== b && Math.abs(a.x - b.x) <= 1;
+      const related = subjects.filter((a) => targets.some((b) => near(a, b)));
+      const used = related.length ? targets.filter((b) => subjects.some((a) => near(a, b))) : targets;
+      return allows(node.lhs, related.length) && allows(node.rhs, used.length);
     }
+    default: return image.tags.includes(node.name) || allows(node, found(node).length);
   }
 }
 
-test("the pre-filter is a superset for random queries and images", () => {
+test("the pre-filter is a valid superset for random queries and images", () => {
   let seed = 7;
   const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
-  const terms = ["cat", "dog", "sharp", "unicorn", "pallet", "dancing:person", "person"];
-  const counts = ["", "", "{0}", "{1,2}", "{2,}", "?"];
+  const objects = ["cat", "orange", "unicorn", "pallet", "person"];
+  const term = () => ["", "", "", "red ", "red:", "dancing:"][random(6)] + objects[random(objects.length)] + ["", "", "", "{0}", "{1,2}", "{2,}", "?"][random(7)];
   const query = (depth) => {
-    const pick = random(depth > 2 ? 2 : 6);
-    if (pick < 2) {
-      const term = terms[random(terms.length)];
-      return term === "sharp" ? term : term + counts[random(counts.length)];
-    }
-    if (pick === 2) return `-(${query(depth + 1)})`;
-    const op = pick === 3 ? " | " : ", ";
-    return `(${query(depth + 1)}${op}${query(depth + 1)})`;
+    const pick = random(depth > 2 ? 4 : 9);
+    if (pick < 2) return term();
+    if (pick === 2) return `${term()} near ${term()}`;
+    if (pick === 3) return ["sharp", "red"][random(2)];
+    if (pick < 6) return `-(${query(depth + 1)})`;
+    return `(${query(depth + 1)}${pick === 6 ? " | " : ", "}${query(depth + 1)})`;
   };
+  const read = (text) => app.foldAttributes(app.parseQuery(text));
   let checked = 0;
-  for (let i = 0; i < 1500; i++) {
+  for (let i = 0; i < 4000; i++) {
     const text = query(0);
-    const { prefilter } = plan(text, STARTER);
+    const installed = [CORE, STARTER][random(2)];
+    const { prefilter, missingPacks } = plan(text, installed);
     if (!prefilter) continue;
-    const [full, loose] = [app.parseQuery(text), app.parseQuery(prefilter)];
+    // The command on the page has to run once the recommended packs are there, unless they make the query itself ambiguous.
+    const later = [...installed, ...ids(missingPacks)];
+    if (plan(text, later).readiness === "fix") continue;
+    const again = plan(prefilter, later);
+    assert.equal(again.readiness, "ready", `${text} -> ${prefilter}: ${again.warnings} ${again.error?.message}`);
+    const [full, loose] = [read(text), read(prefilter)];
     for (let j = 0; j < 20; j++) {
-      const person = random(4);
-      const image = { cat: random(4), dog: random(3), sharp: random(2), unicorn: random(3), pallet: random(3), person, "dancing:person": random(person + 1) };
+      const image = {
+        tags: ["sharp", "red"].filter(() => random(2)),
+        objects: Array.from({ length: random(7) }, () => ({ name: objects[random(objects.length)], x: random(4), attrs: ATTRIBUTES.filter(() => random(2)) }))
+      };
       if (matches(full, image)) assert.ok(matches(loose, image), `${text} -> ${prefilter} on ${JSON.stringify(image)}`);
       checked++;
     }
   }
-  assert.ok(checked > 5000);
+  assert.ok(checked > 5000, String(checked));
 });
 
 test("only presets that need a vLLM are labelled Hybrid, and the collision preset collides", () => {

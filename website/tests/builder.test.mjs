@@ -14,7 +14,8 @@ const VALID = {
   activation: "", "box-format": ""
 };
 const build = (changes = {}) => app.buildPack({ ...VALID, ...changes });
-const PLUGIN = { ...app.BUILDER_PRESETS.plugin, sha: "", activation: "", "box-format": "" };
+const UNTOUCHED_PLUGIN = { ...app.BUILDER_PRESETS.plugin, sha: "", "input-size": "", activation: "", "box-format": "" };
+const PLUGIN = { ...UNTOUCHED_PLUGIN, "weight-url": "http://127.0.0.1:8000/v1/picgrep/infer" };
 
 /** Reads the small YAML subset that the builder writes. */
 function parse(yaml) {
@@ -71,7 +72,15 @@ test("untouched presets ask for the real model instead of looking valid", () => 
     assert.equal(errors.length, 2, name);
     assert.match(errors[0], /placeholder weight URL/);
   }
+  const { errors } = app.buildPack(UNTOUCHED_PLUGIN);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /endpoint of your adapter/);
   assert.deepEqual(plain(app.buildPack(PLUGIN).errors), []);
+  // Switching the first template to a plugin must not turn its example URL into an endpoint or a command.
+  for (const runner of app.RUNNERS_BY_ROLE.open_vocab) {
+    const switched = app.buildPack({ ...PLUGIN, runner, "weight-url": app.BUILDER_PRESETS.yolo["weight-url"] });
+    assert.match(switched.errors[0], /placeholder/, runner);
+  }
   assert.doesNotMatch(readSite("submit.html"), /VALID MANIFEST|e3b0c44/);
 });
 
@@ -90,7 +99,11 @@ test("unusable packs are rejected", () => {
     [{ aliases: "helmet:hat" }, /points to `hat`/],
     [{ aliases: "helmet" }, /must look like/],
     [{ aliases: "forklift:hard_hat" }, /hides/],
-    [{ vocab: "near", aliases: "" }, /cannot be typed/],
+    [{ vocab: "near", aliases: "" }, /not a lower-case query word/],
+    [{ "input-size": "" }, /input_size/],
+    [{ "input-size": "0" }, /input_size/],
+    [{ "input-size": "640x" }, /input_size/],
+    [{ "input-size": "640x9000" }, /at most 8192/],
     [{ role: "classifier" }, /cannot fill the role/],
     [{ role: "open_vocab" }, /cannot fill the role/]
   ];
@@ -102,26 +115,32 @@ test("unusable packs are rejected", () => {
 });
 
 test("names that cannot be typed get a suggestion or need an alias", () => {
-  const { errors } = build({ vocab: "Hard Hat, Safety-Vest, 1girl", aliases: "" });
-  assert.deepEqual(plain(errors.map((e) => e.match(/Try `([^`]*)`/)[1])), ["hard_hat", "safety-vest", "_1girl"]);
+  const { errors } = build({ vocab: "Hard Hat, Safety-Vest, 123", aliases: "" });
+  assert.deepEqual(plain(errors.map((e) => e.match(/Try `([^`]*)`/)?.[1] ?? null)), ["hard_hat", "safety-vest", null]);
   assert.deepEqual(plain(build({ vocab: "Hard Hat", aliases: "hard_hat:Hard Hat" }).errors), []);
+  // Releases up to 0.3.6 cannot query a name that starts with a digit, later ones can.
+  const digit = build({ vocab: "1girl, 3d-printer", aliases: "one_girl:1girl" });
+  assert.deepEqual(plain(digit.errors), []);
+  assert.equal(digit.warnings.length, 1);
+  assert.match(digit.warnings[0], /0\.3\.6 and older cannot query `3d-printer`/);
 });
 
+// Expected answers of Manifest::is_commercial_friendly for a manifest without the `commercial_use` flag.
+const LICENSES = {
+  "Apache-2.0": true, "Apache 2.0": true, Apache2: true, MIT: true, "MIT Licence": true, "MIT OR Apache-2.0": true,
+  "BSD-3-Clause": true, BSD3: true, "0BSD": true, "MPL-2.0": true, "CC0-1.0": true, Zlib: true, Unlicense: true, ISC: true, NCSA: true,
+  Proprietary: false, "GPL-3.0": false, "GPL-2.0 AND MIT": false, GPLv3: false, "AGPL-3.0": false, "AGPL-3.0 OR MIT": false, "LGPL-3.0": false,
+  "CC-BY-NC-4.0": false, "CC BY 4.0": false, "Research-Only": false, "MIT (research use)": false,
+  "NVIDIA-NonCommercial": false, "MIT, non commercial": false, "NVIDIA Limited License": false, "Permission granted": false,
+  "Apache-2.0 for evaluation": false, "smithy": false
+};
+
 test("commercial_use follows Manifest::is_commercial_friendly", () => {
-  const expected = {
-    "Apache-2.0": true, MIT: true, "BSD-3-Clause": true, "MPL-2.0": true, "CC0-1.0": true, Zlib: true, Unlicense: true, ISC: true,
-    Proprietary: false, "GPL-3.0": false, "AGPL-3.0": false, "CC-BY-NC-4.0": false, "Research-Only": false, "NVIDIA-NonCommercial": false
-  };
-  for (const [license, ok] of Object.entries(expected)) {
+  for (const [license, ok] of Object.entries(LICENSES)) {
     const pack = build({ license });
     assert.equal(parse(pack.yaml).commercial_use, ok, license);
     assert.equal(pack.warnings.length, ok ? 0 : 1, license);
   }
-  const source = fs.readFileSync(path.join(SITE, "../crates/picgrep-core/src/manifest.rs"), "utf8");
-  const rule = source.slice(source.indexOf("fn is_commercial_friendly")).split("\n    }\n")[0];
-  const words = new Set([...rule.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]));
-  const js = app.isCommercialLicense.toString();
-  assert.deepEqual([...new Set([...js.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]))].sort(), [...words].sort());
 });
 
 test("plugin commands are kept as typed", () => {
@@ -148,7 +167,21 @@ test("the form offers every Tier-1 runner except the documented ones", () => {
   }
 });
 
+test("the suggested input size is filled in for every runner", () => {
+  for (const runner of Object.values(app.RUNNERS_BY_ROLE).flat()) {
+    const size = app.defaultInputSize(runner);
+    assert.equal(size === "", runner.startsWith("plugin/"), runner);
+    if (size) assert.match(build({ "input-size": size }).yaml, new RegExp(`^input_size: \\[${size}, ${size}\\]$`, "m"), runner);
+  }
+  assert.deepEqual(["onnx-yolo", "onnx-seg", "onnx-classifier"].map(app.defaultInputSize), ["640", "512", "224"]);
+  for (const preset of Object.values(app.BUILDER_PRESETS)) assert.equal(preset["input-size"] ?? "", app.defaultInputSize(preset.runner));
+});
+
 test("runner options reach the manifest", () => {
+  const size = (text, runner) => build({ runner, "input-size": text }).yaml.match(/^input_size: .*$/m)[0];
+  assert.equal(size("192", "onnx-pose"), "input_size: [192, 192]");
+  assert.equal(size("640 x 480", "onnx-detr"), "input_size: [640, 480]");
+  assert.doesNotMatch(app.buildPack(PLUGIN).yaml, /input_size/);
   const detr = parse(build({ runner: "onnx-detr", activation: "sigmoid", "box-format": "cxcywh" }).yaml).preprocess;
   assert.deepEqual(detr, { color_order: "rgb", scale: "unit", activation: "sigmoid", box_format: "cxcywh" });
   const yolox = parse(build({ color: "bgr", scale: "raw255" }).yaml).preprocess;
@@ -176,6 +209,23 @@ test("picgrep accepts every manifest that the form calls valid", { skip: !proces
         encoding: "utf8", env: { ...process.env, PICGREP_HOME: path.join(home, "home"), PICGREP_OFFLINE: "1" }
       });
       assert.match(out, new RegExp(pack.id), pack.yaml);
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// Needs a binary with the whole-word license rule, so it is part of the optional comparison too.
+test("picgrep gives the same answer for every license", { skip: !process.env.PICGREP_BIN && "set PICGREP_BIN to run" }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "picgrep-license-"));
+  try {
+    const file = path.join(home, "manifest.yaml");
+    for (const [license, ok] of Object.entries(LICENSES)) {
+      fs.writeFileSync(file, build({ license }).yaml.replace(/^commercial_use: .*\n/m, ""));
+      const out = execFileSync(process.env.PICGREP_BIN, ["install", file, "--manifest-only"], {
+        encoding: "utf8", env: { ...process.env, PICGREP_HOME: path.join(home, "home"), PICGREP_OFFLINE: "1" }
+      });
+      assert.equal(out.includes("commercial-ok"), ok, `${license}: ${out}`);
     }
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
