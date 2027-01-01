@@ -6,6 +6,7 @@ mod discover;
 pub mod error;
 mod excludes;
 pub mod planner;
+mod query_text;
 mod rank;
 mod result_cache;
 mod similar;
@@ -19,8 +20,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub use advisor::{
-    advise_query, AdvisoryStage, ClauseAnalysis, ClauseCoverage, PackSummary, PlanReadiness,
-    QueryPlanReport, VlmRequirement,
+    advise_query, advise_query_with, pack_for_term, AdvisoryStage, ClauseAnalysis, ClauseCoverage,
+    PackSummary, PlanReadiness, QueryPlanReport, VlmRequirement, STARTER_PACKS,
 };
 pub use contact_sheet::{check_contact_sheet, generate_contact_sheet, ContactSheetOptions};
 pub use discover::missing_paths;

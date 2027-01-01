@@ -1,21 +1,31 @@
 //! Feasibility, pack-requirement, and VLM/vLLM handoff planner (`picgrep plan "<query>"`).
 //!
-//! Unlike [`crate::planner::build_plan`], which requires every model to already be installed,
+//! Unlike [`crate::planner::ExecutionPlan::from_resolved`], which requires every model to already be installed,
 //! [`advise_query`] parses any Scene Query DSL expression and evaluates it against:
 //! 1. Currently installed packages (`~/.picgrep/packages/`)
 //! 2. Available packages & bundles in configured registries (starter + private)
 //! 3. Uncovered semantic/open-world terms that require Open-Vocab (`clip/open`),
-//!    a custom ONNX / Tier-2 grounding model, or a Vision-Language Model (**vLLM**).
+//!    a custom ONNX model, or a Vision-Language Model (**vLLM**).
+//!
+//! The scope checker of `picgrep-dsl` decides about every term, so the plan and a search agree about a query.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use picgrep_core::{BundleManifest, CostTier, Manifest, Role};
 use picgrep_dsl::{
-    parse_query, AndSeparator, Expr, OcrExpr, OcrPattern, Quantifier, SpatialOperand, TermExpr,
+    check_scope_with, compile_query_with, known_spelling, narrow_candidates, normalize_expr,
+    parse_query, Diagnostic, DslError, Expr, OcrExpr, PackPreferences, Quantifier, ResolvedExpr,
+    ResolvedQuery, ResolvedSpatialOperand, ResolvedTerm, ScopeNoteKind, SpatialOperand, TermExpr,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::query_text::{format_ocr, format_query, format_term};
 use crate::EngineError;
+
+/// The packs of `@bundle/starter` that picgrep may install by itself. They are also the first choice when
+/// several packs could answer a term.
+pub const STARTER_PACKS: [&str; 4] = ["core/quality", "core/color", "yolo/coco", "ocr/rapid"];
 
 /// Overall execution readiness status returned by `picgrep plan`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,7 +196,8 @@ impl QueryPlanReport {
             if let Some(prefilter) = &self.hybrid_prefilter_query {
                 out.push_str("\nRecommended Hybrid Workflow (picgrep Pre-Filter -> vLLM):\n");
                 out.push_str(&format!(
-                    "  1. Filter fast with picgrep:\n     $ picgrep -r --jsonl --contact-sheet candidates.jpg \"{prefilter}\" ./images\n"
+                    "  1. Filter fast with picgrep:\n     $ picgrep -r --jsonl --contact-sheet candidates.jpg {} ./images\n",
+                    shell_quote(prefilter)
                 ));
                 let vlm_terms: Vec<&str> = self
                     .vlm_requirements
@@ -200,7 +211,7 @@ impl QueryPlanReport {
             } else {
                 out.push_str("\nRecommended Workflow:\n");
                 out.push_str(
-                    "  No deterministic pre-filter terms in this query. Add cheap filters (e.g., `-blur`, `person`, `text:...`) or send directly to a vLLM Tier-2 plugin / OpenAI-compatible Vision endpoint.\n",
+                    "  No deterministic pre-filter terms in this query. Add cheap filters (e.g., `-blur`, `person`, `text:...`) or send directly to an OpenAI-compatible vLLM Vision endpoint.\n",
                 );
             }
         }
@@ -250,40 +261,87 @@ pub fn advise_query(
     available: &[Manifest],
     bundles: &[BundleManifest],
 ) -> Result<QueryPlanReport, EngineError> {
+    advise_query_with(
+        query,
+        installed,
+        available,
+        bundles,
+        &PackPreferences::default(),
+    )
+}
+
+/// [`advise_query`] with the user's preferred packs, see [`crate::pack_preferences`].
+pub fn advise_query_with(
+    query: &str,
+    installed: &[Manifest],
+    available: &[Manifest],
+    bundles: &[BundleManifest],
+    prefs: &PackPreferences,
+) -> Result<QueryPlanReport, EngineError> {
     let ast = parse_query(query)?;
 
     let installed_ids: BTreeSet<String> = installed.iter().map(|m| m.id.clone()).collect();
-    let mut catalog: BTreeMap<String, Manifest> = BTreeMap::new();
-    for m in available {
-        catalog.insert(m.id.clone(), m.clone());
-    }
-    for m in installed {
-        catalog.insert(m.id.clone(), m.clone());
-    }
-    let catalog_vec: Vec<Manifest> = catalog.values().cloned().collect();
+    // Installed packs first and in their order, because the compiler takes the first of several equal ones.
+    let missing = available.iter().filter(|m| !installed_ids.contains(&m.id));
+    let catalog: Vec<Manifest> = installed.iter().chain(missing).cloned().collect();
 
-    let mut advisor = AdvisorCtx {
-        installed_ids: &installed_ids,
-        catalog: &catalog_vec,
-        pack_terms: BTreeMap::new(),
-        vlm_reqs: BTreeMap::new(),
-        clauses: Vec::new(),
-        warnings: Vec::new(),
-        notes: Vec::new(),
-        deterministic_fragments: Vec::new(),
-        has_query_fix_issue: false,
+    // Packs that are not installed can turn a word into an adjective (`smiling person`). A query that already
+    // runs must keep the meaning it has.
+    let runs_now = compile_query_with(query, installed, prefs).is_ok_and(|q| !falls_back(&q));
+    let normalized = normalize_expr(&ast, if runs_now { installed } else { &catalog });
+
+    let analyze = |together: Vec<String>| {
+        let mut advisor = AdvisorCtx {
+            query,
+            installed,
+            installed_ids: &installed_ids,
+            catalog: &catalog,
+            prefs,
+            together,
+            pack_terms: BTreeMap::new(),
+            vlm_reqs: BTreeMap::new(),
+            clauses: Vec::new(),
+            warnings: Vec::new(),
+            notes: Vec::new(),
+            has_query_fix_issue: false,
+        };
+        let checked = advisor.check(&normalized);
+        let is_used =
+            |m: &&Manifest| installed_ids.contains(&m.id) || advisor.pack_terms.contains_key(&m.id);
+        let used: Vec<Manifest> = catalog.iter().filter(is_used).cloned().collect();
+        (advisor, checked, used)
     };
-
-    let normalized = advisor.fold_whitespace_attributes(&ast);
-    advisor.visit_expr(&normalized, false);
+    let (mut advisor, mut checked, mut used) = analyze(Vec::new());
+    if advisor.vlm_reqs.is_empty() && !advisor.has_query_fix_issue {
+        let collides = compile_query_with(query, &used, prefs)
+            .is_err_and(|err| err.diagnostics.iter().any(|d| d.code == "E104"));
+        if collides {
+            // Two packs to install know the same word. One pack that knows more of the query may be enough.
+            let mut words = Vec::new();
+            collect_words(&normalized, &mut words);
+            (advisor, checked, used) = analyze(words);
+        }
+    }
+    let mut hybrid_prefilter_query = None;
+    if advisor.vlm_reqs.is_empty() {
+        // The terms are fine one by one; this also checks them together.
+        if !advisor.has_query_fix_issue {
+            match compile_query_with(query, &used, prefs) {
+                Ok(resolved) => advisor.add_notes(&resolved, &[ScopeNoteKind::Hint]),
+                Err(err) => advisor.add_fix(describe(first_diagnostic(err).as_ref())),
+            }
+        }
+    } else {
+        hybrid_prefilter_query = prefilter_over(&checked)
+            .map(|expr| format_query(&expr, &catalog))
+            .filter(|text| compile_query_with(text, &used, prefs).is_ok_and(|q| !falls_back(&q)));
+    }
 
     let mut installed_packs_used = Vec::new();
     let mut missing_packs_to_install = Vec::new();
-
     for (pkg_id, terms) in &advisor.pack_terms {
-        if let Some(m) = catalog.get(pkg_id) {
+        if let Some(m) = catalog.iter().find(|m| m.id == *pkg_id) {
             let is_inst = installed_ids.contains(pkg_id);
-            let download_bytes = total_download_bytes(m);
             let summary = PackSummary {
                 id: m.id.clone(),
                 version: m.version.clone(),
@@ -293,7 +351,7 @@ pub fn advise_query(
                 license: m.license.clone(),
                 commercial_friendly: m.is_commercial_friendly(),
                 installed: is_inst,
-                download_bytes,
+                download_bytes: total_download_bytes(m),
                 matched_terms: terms.iter().cloned().collect(),
             };
             if is_inst {
@@ -316,7 +374,7 @@ pub fn advise_query(
     sort_packs(&mut missing_packs_to_install);
 
     let recommended_install_commands =
-        build_install_commands(&missing_packs_to_install, bundles, &installed_ids);
+        build_install_commands(&missing_packs_to_install, bundles, &installed_ids, &catalog);
 
     let vlm_requirements: Vec<VlmRequirement> = advisor.vlm_reqs.into_values().collect();
 
@@ -405,19 +463,6 @@ pub fn advise_query(
         PlanReadiness::Ready
     };
 
-    let hybrid_prefilter_query =
-        if !vlm_requirements.is_empty() && !advisor.deterministic_fragments.is_empty() {
-            let mut dedup = Vec::new();
-            for f in &advisor.deterministic_fragments {
-                if !dedup.contains(f) {
-                    dedup.push(f.clone());
-                }
-            }
-            Some(dedup.join(" "))
-        } else {
-            None
-        };
-
     Ok(QueryPlanReport {
         query: query.to_string(),
         readiness,
@@ -434,12 +479,88 @@ pub fn advise_query(
     })
 }
 
-fn manifest_resolve_term(m: &Manifest, lower: &str) -> Option<String> {
-    if m.supports_term(lower) {
-        Some(m.resolve_alias(lower).to_string())
-    } else {
-        None
+/// The pack to recommend for a bare word, e.g. for a search that failed because nothing installed knows it.
+/// Open-vocabulary packs are left out: they accept any word.
+pub fn pack_for_term<'m>(term: &str, available: &'m [Manifest]) -> Option<&'m Manifest> {
+    best_pack(available, term, &[], |m| m.role != Role::OpenVocab)
+}
+
+/// The best pack among those that know `term`: the default detector, else the one that knows most of the words
+/// `together`, else the cheapest.
+fn best_pack<'m>(
+    packs: &'m [Manifest],
+    term: &str,
+    together: &[String],
+    accepts: impl Fn(&Manifest) -> bool,
+) -> Option<&'m Manifest> {
+    let name = known_spelling(packs, term, &accepts)?;
+    let candidates: Vec<&Manifest> = packs
+        .iter()
+        .filter(|m| accepts(m) && m.supports_term(&name))
+        .collect();
+    narrow_candidates(&candidates).into_iter().min_by_key(|m| {
+        let known = together.iter().filter(|word| m.supports_term(word));
+        (
+            m.id != "yolo/coco",
+            Reverse(known.count()),
+            m.cost,
+            (m.default_est_ms() * 10.0) as u32,
+            m.id.len(),
+            m.id.clone(),
+        )
+    })
+}
+
+/// Every object, tag and attribute that the query names.
+fn collect_words(expr: &Expr, words: &mut Vec<String>) {
+    let mut add = |term: &TermExpr| {
+        words.extend(term.attrs.iter().chain([&term.name]).cloned());
+    };
+    match expr {
+        Expr::Term(term) => add(term),
+        Expr::Spatial { lhs, rhs, .. } => {
+            for side in [lhs, rhs] {
+                if let SpatialOperand::Term(term) = side {
+                    add(term);
+                }
+            }
+        }
+        Expr::Or {
+            branches: items, ..
+        }
+        | Expr::And { items, .. } => items.iter().for_each(|item| collect_words(item, words)),
+        Expr::Not { inner, .. } | Expr::Group { inner, .. } => collect_words(inner, words),
+        Expr::Ocr(_) => {}
     }
+}
+
+fn falls_back(query: &ResolvedQuery) -> bool {
+    let mut notes = query.notes.iter();
+    notes.any(|note| note.kind == ScopeNoteKind::OpenVocabFallback)
+}
+
+fn first_diagnostic(err: DslError) -> Option<Diagnostic> {
+    err.diagnostics.into_iter().next()
+}
+
+/// A problem of the query in one line.
+fn describe(problem: Option<&Diagnostic>) -> String {
+    let Some(problem) = problem else {
+        return "The query cannot run.".to_string();
+    };
+    let middle = match problem.code.as_str() {
+        "E101" | "E106" => ": whole-image tags have no bounding boxes",
+        "E104" => "; the name collides",
+        _ => "",
+    };
+    let help = problem.help.as_deref().unwrap_or(&problem.label);
+    format!("{}{middle}; {help}", problem.message)
+}
+
+/// Quotes `text` for the shell of this system, PowerShell or a POSIX shell.
+fn shell_quote(text: &str) -> String {
+    let quote = if cfg!(windows) { "''" } else { r"'\''" };
+    format!("'{}'", text.replace('\'', quote))
 }
 
 fn total_download_bytes(m: &Manifest) -> u64 {
@@ -454,6 +575,7 @@ fn build_install_commands(
     missing: &[PackSummary],
     bundles: &[BundleManifest],
     installed_ids: &BTreeSet<String>,
+    catalog: &[Manifest],
 ) -> Vec<String> {
     if missing.is_empty() {
         return Vec::new();
@@ -464,6 +586,10 @@ fn build_install_commands(
     let mut best_bundle: Option<&BundleManifest> = None;
     for b in bundles {
         let b_set: BTreeSet<String> = b.packages.iter().cloned().collect();
+        // A filtered catalog (`--commercial-only`) lacks packs that the bundle would install.
+        if !b_set.iter().all(|id| catalog.iter().any(|m| m.id == *id)) {
+            continue;
+        }
         if missing_set.is_subset(&b_set) {
             let extra = b_set
                 .iter()
@@ -494,671 +620,695 @@ fn build_install_commands(
     cmds
 }
 
-struct AnalyzeOutcome {
-    full_deterministic: bool,
-    prefilter_fragment: Option<String>,
+/// A part of the query with what the local packs can answer.
+struct Checked {
+    expr: Expr,
+    /// The packs answer this part completely.
+    is_local: bool,
+    parts: Vec<Checked>,
+    /// For a term, or each side of a relation: what remains once an unknown attribute or the relation is dropped.
+    loose: Vec<Option<Expr>>,
+}
+
+/// The loosest local query: it accepts every image that the full query accepts. `None` means that the packs know
+/// nothing useful. Negation swaps it with [`prefilter_under`], so an unknown term in an OR or a NOT cannot simply
+/// be left out.
+fn prefilter_over(node: &Checked) -> Option<Expr> {
+    match &node.expr {
+        Expr::And { .. } => join_all(node.parts.iter().map(prefilter_over)),
+        Expr::Or { .. } => join_any(node.parts.iter().map(prefilter_over), true),
+        Expr::Not { .. } => negate(prefilter_under(&node.parts[0])),
+        Expr::Group { quantifier, .. } => match quantifier {
+            Some(_) if node.is_local => Some(node.expr.clone()),
+            Some(q) if q.min == 0 => None,
+            _ => prefilter_over(&node.parts[0]),
+        },
+        _ if node.is_local => Some(node.expr.clone()),
+        _ => join_all(node.loose.iter().cloned()),
+    }
+}
+
+/// The tightest local query: it accepts no image that the full query rejects.
+fn prefilter_under(node: &Checked) -> Option<Expr> {
+    match &node.expr {
+        Expr::And { .. } => {
+            let parts: Option<Vec<Expr>> = node.parts.iter().map(prefilter_under).collect();
+            join_all(parts?.into_iter().map(Some))
+        }
+        Expr::Or { .. } => join_any(node.parts.iter().map(prefilter_under), false),
+        Expr::Not { .. } => negate(prefilter_over(&node.parts[0])),
+        Expr::Group {
+            quantifier: None, ..
+        } => prefilter_under(&node.parts[0]),
+        _ => node.is_local.then(|| node.expr.clone()),
+    }
+}
+
+fn negate(inner: Option<Expr>) -> Option<Expr> {
+    inner.map(|inner| Expr::Not {
+        span: inner.span(),
+        inner: Box::new(inner),
+    })
+}
+
+/// Joins the known parts with AND.
+fn join_all(parts: impl Iterator<Item = Option<Expr>>) -> Option<Expr> {
+    let mut items = Vec::new();
+    for part in parts.flatten() {
+        match part {
+            Expr::And { items: inner, .. } => items.extend(inner),
+            other => items.push(other),
+        }
+    }
+    let span = items.first()?.span();
+    Some(if items.len() == 1 {
+        items.remove(0)
+    } else {
+        Expr::And {
+            items,
+            separators: Vec::new(),
+            span,
+        }
+    })
+}
+
+/// Joins the known parts with OR. With `needs_all` one unknown part makes the result unknown.
+fn join_any(parts: impl Iterator<Item = Option<Expr>>, needs_all: bool) -> Option<Expr> {
+    let mut branches = Vec::new();
+    for part in parts {
+        match part {
+            Some(Expr::Or { branches: b, .. }) => branches.extend(b),
+            Some(other) => branches.push(other),
+            None if needs_all => return None,
+            None => {}
+        }
+    }
+    let span = branches.first()?.span();
+    Some(if branches.len() == 1 {
+        branches.remove(0)
+    } else {
+        Expr::Or { branches, span }
+    })
+}
+
+/// Where a term stands. Only inside a relation it needs the relation for its error message.
+#[derive(Clone, Copy)]
+enum Place {
+    Alone,
+    Subject(picgrep_core::SpatialRelation),
+    Target(picgrep_core::SpatialRelation),
 }
 
 struct AdvisorCtx<'a> {
+    query: &'a str,
+    installed: &'a [Manifest],
     installed_ids: &'a BTreeSet<String>,
+    /// Every installed or available pack, the installed ones first.
     catalog: &'a [Manifest],
+    prefs: &'a PackPreferences,
+    /// Words that one pack should know together, see [`best_pack`]. Usually empty.
+    together: Vec<String>,
     pack_terms: BTreeMap<String, BTreeSet<String>>,
     vlm_reqs: BTreeMap<String, VlmRequirement>,
     clauses: Vec<ClauseAnalysis>,
     warnings: Vec<String>,
     notes: Vec<String>,
-    deterministic_fragments: Vec<String>,
     has_query_fix_issue: bool,
 }
 
 impl<'a> AdvisorCtx<'a> {
-    fn is_known_namespace(&self, prefix: &str) -> bool {
-        self.catalog.iter().any(|m| {
-            m.namespace().eq_ignore_ascii_case(prefix) || m.id.eq_ignore_ascii_case(prefix)
-        })
-    }
-
-    fn split_prefix_and_attrs(&self, term: &TermExpr) -> (Option<String>, Vec<String>) {
-        let mut ns = None;
-        let mut attrs = term.attrs.clone();
-        if let Some(pref) = &term.prefix {
-            if self.is_known_namespace(pref) {
-                ns = Some(pref.clone());
-            } else {
-                attrs.insert(0, pref.clone());
+    fn check(&mut self, expr: &Expr) -> Checked {
+        let parts: Vec<Checked> = match expr {
+            Expr::Or {
+                branches: items, ..
             }
-        }
-        (ns, attrs)
-    }
-
-    fn is_pure_enricher_term(&self, term: &TermExpr) -> bool {
-        if term.prefix.is_some()
-            || !term.attrs.is_empty()
-            || !term.anchors.is_empty()
-            || term.quantifier.is_some()
-        {
-            return false;
-        }
-        let lower = term.name.to_ascii_lowercase();
-        let has_enricher = self
-            .catalog
-            .iter()
-            .any(|m| m.role == Role::Enricher && m.supports_term(&lower));
-        let has_detector = self
-            .catalog
-            .iter()
-            .any(|m| m.role == Role::Detector && m.supports_term(&lower));
-        has_enricher && !has_detector
-    }
-
-    fn is_detector_target(&self, term: &TermExpr) -> bool {
-        let lower = term.name.to_ascii_lowercase();
-        let (ns, _) = self.split_prefix_and_attrs(term);
-        self.catalog.iter().any(|m| {
-            if let Some(ns) = &ns {
-                if !m.namespace().eq_ignore_ascii_case(ns) && !m.id.eq_ignore_ascii_case(ns) {
-                    return false;
-                }
-            }
-            m.role == Role::Detector && m.supports_term(&lower)
-        })
-    }
-
-    fn fold_whitespace_attributes(&self, expr: &Expr) -> Expr {
-        match expr {
-            Expr::Or { branches, span } => Expr::Or {
-                branches: branches
-                    .iter()
-                    .map(|b| self.fold_whitespace_attributes(b))
-                    .collect(),
-                span: *span,
-            },
-            Expr::Not { inner, span } => Expr::Not {
-                inner: Box::new(self.fold_whitespace_attributes(inner)),
-                span: *span,
-            },
-            Expr::Group {
-                inner,
-                quantifier,
-                anchors,
-                span,
-            } => Expr::Group {
-                inner: Box::new(self.fold_whitespace_attributes(inner)),
-                quantifier: *quantifier,
-                anchors: anchors.clone(),
-                span: *span,
-            },
-            Expr::And {
-                items,
-                separators,
-                span,
-            } => {
-                let folded: Vec<Expr> = items
-                    .iter()
-                    .map(|i| self.fold_whitespace_attributes(i))
-                    .collect();
-                let mut new_items = Vec::new();
-                let mut new_seps = Vec::new();
-                let mut idx = 0usize;
-                while idx < folded.len() {
-                    if idx + 1 < folded.len()
-                        && matches!(separators.get(idx), Some(AndSeparator::Whitespace))
-                    {
-                        if let Expr::Term(attr_term) = &folded[idx] {
-                            if self.is_pure_enricher_term(attr_term) {
-                                match &folded[idx + 1] {
-                                    Expr::Term(target) if self.is_detector_target(target) => {
-                                        let mut merged = target.clone();
-                                        merged.attrs.insert(0, attr_term.name.clone());
-                                        new_items.push(Expr::Term(merged));
-                                        if let Some(sep) = separators.get(idx + 1) {
-                                            new_seps.push(*sep);
-                                        }
-                                        idx += 2;
-                                        continue;
-                                    }
-                                    Expr::Spatial {
-                                        lhs: SpatialOperand::Term(target),
-                                        relation,
-                                        rhs,
-                                        span: sp_span,
-                                    } if self.is_detector_target(target) => {
-                                        let mut merged = target.clone();
-                                        merged.attrs.insert(0, attr_term.name.clone());
-                                        new_items.push(Expr::Spatial {
-                                            lhs: SpatialOperand::Term(merged),
-                                            relation: *relation,
-                                            rhs: rhs.clone(),
-                                            span: *sp_span,
-                                        });
-                                        if let Some(sep) = separators.get(idx + 1) {
-                                            new_seps.push(*sep);
-                                        }
-                                        idx += 2;
-                                        continue;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                    new_items.push(folded[idx].clone());
-                    if let Some(sep) = separators.get(idx) {
-                        new_seps.push(*sep);
-                    }
-                    idx += 1;
-                }
-                if new_items.len() == 1 {
-                    new_items.pop().unwrap()
-                } else {
-                    Expr::And {
-                        items: new_items,
-                        separators: new_seps,
-                        span: *span,
-                    }
-                }
-            }
-            other => other.clone(),
-        }
-    }
-
-    fn visit_expr(&mut self, expr: &Expr, negated: bool) {
-        match expr {
-            Expr::Or { branches, .. } => {
-                for b in branches {
-                    self.visit_expr(b, negated);
-                }
-            }
-            Expr::And { items, .. } => {
-                for it in items {
-                    self.visit_expr(it, negated);
-                }
-            }
-            Expr::Not { inner, .. } => {
-                self.visit_expr(inner, !negated);
-            }
-            Expr::Group { inner, .. } => {
-                self.visit_expr(inner, negated);
-            }
-            Expr::Term(term) => {
-                self.analyze_term(term, false, negated);
-            }
-            Expr::Ocr(ocr) => {
-                self.analyze_ocr(ocr, negated);
-            }
+            | Expr::And { items, .. } => items.iter().map(|item| self.check(item)).collect(),
+            Expr::Not { inner, .. } | Expr::Group { inner, .. } => vec![self.check(inner)],
+            Expr::Term(term) => return self.check_term(term, Place::Alone),
+            Expr::Ocr(ocr) => return self.check_ocr(ocr),
             Expr::Spatial {
                 lhs, relation, rhs, ..
             } => {
-                let lhs_res = match lhs {
-                    SpatialOperand::Term(t) => self.analyze_term(t, true, false),
-                    SpatialOperand::Ocr(o) => self.analyze_ocr(o, false),
+                let sides = [
+                    self.check_operand(lhs, Place::Subject(*relation)),
+                    self.check_operand(rhs, Place::Target(*relation)),
+                ];
+                return Checked {
+                    expr: expr.clone(),
+                    is_local: sides.iter().all(|side| side.is_local),
+                    parts: Vec::new(),
+                    loose: sides.into_iter().flat_map(|side| side.loose).collect(),
                 };
-                let rhs_res = match rhs {
-                    SpatialOperand::Term(t) => self.analyze_term(t, true, false),
-                    SpatialOperand::Ocr(o) => self.analyze_ocr(o, false),
-                };
-                if lhs_res.full_deterministic && rhs_res.full_deterministic {
-                    let frag = format!(
-                        "{} {} {}",
-                        format_operand(lhs),
-                        relation.as_str(),
-                        format_operand(rhs)
-                    );
-                    let frag = if negated { format!("-({frag})") } else { frag };
-                    self.deterministic_fragments.push(frag);
-                } else if !negated {
-                    if let Some(f) = lhs_res.prefilter_fragment {
-                        self.deterministic_fragments.push(f);
-                    }
-                    if let Some(f) = rhs_res.prefilter_fragment {
-                        self.deterministic_fragments.push(f);
-                    }
-                }
             }
+        };
+        Checked {
+            expr: expr.clone(),
+            is_local: parts.iter().all(|part| part.is_local),
+            parts,
+            loose: Vec::new(),
         }
     }
 
-    fn analyze_ocr(&mut self, ocr: &OcrExpr, negated: bool) -> AnalyzeOutcome {
-        let expr_str = format_ocr(ocr);
-        let matched = self
-            .catalog
-            .iter()
-            .filter(|m| m.role == Role::Ocr)
-            .min_by_key(|m| {
+    fn check_operand(&mut self, operand: &SpatialOperand, place: Place) -> Checked {
+        match operand {
+            SpatialOperand::Term(term) => self.check_term(term, place),
+            SpatialOperand::Ocr(ocr) => self.check_ocr(ocr),
+        }
+    }
+
+    fn check_ocr(&mut self, ocr: &OcrExpr) -> Checked {
+        let text = format_ocr(ocr);
+        let installed = picgrep_dsl::choose_ocr_pack(self.installed, self.prefs);
+        let pack = installed.map(|choice| choice.chosen).or_else(|| {
+            let packs = self.catalog.iter().filter(|m| m.role == Role::Ocr);
+            packs.min_by_key(|m| {
                 (
-                    !self.installed_ids.contains(&m.id),
+                    Some(&m.id) != self.prefs.ocr.as_ref(),
+                    m.id != "ocr/rapid",
+                    m.is_tier2(),
                     m.cost,
                     (m.default_est_ms() * 10.0) as u32,
                     m.id.clone(),
                 )
-            });
-
-        if let Some(m) = matched {
-            let is_inst = self.installed_ids.contains(&m.id);
-            self.pack_terms
-                .entry(m.id.clone())
-                .or_default()
-                .insert(expr_str.clone());
-            self.clauses.push(ClauseAnalysis {
-                expression: expr_str.clone(),
-                coverage: if is_inst {
-                    ClauseCoverage::Installed
-                } else {
-                    ClauseCoverage::AvailableInRegistry
-                },
-                package_id: Some(m.id.clone()),
-                canonical_term: None,
-                role: Some(Role::Ocr),
-                note: if is_inst {
-                    format!("Handled by installed OCR pack `{}`", m.id)
-                } else {
-                    format!("Install `{}` to enable deterministic OCR matching", m.id)
-                },
-            });
-            let frag = if negated {
-                format!("-{expr_str}")
-            } else {
-                expr_str.clone()
-            };
-            self.deterministic_fragments.push(frag);
-            AnalyzeOutcome {
-                full_deterministic: true,
-                prefilter_fragment: Some(expr_str),
-            }
-        } else {
-            self.vlm_reqs.insert(
-                expr_str.clone(),
-                VlmRequirement {
-                    term: expr_str.clone(),
-                    needs_bounding_boxes: !ocr.anchors.is_empty(),
-                    clip_fallback_possible: false,
-                    reason: "No OCR package is available in configured registries.".into(),
-                    recommendation:
-                        "Install an OCR pack (e.g. `ocr/rapid`) or use a VLM/vLLM model with strong OCR (e.g. Qwen2.5-VL)."
-                            .into(),
-                },
+            })
+        });
+        let Some(pack) = pack else {
+            self.add_vlm(
+                text,
+                !ocr.anchors.is_empty(),
+                false,
+                "No OCR package is available in configured registries.".into(),
+                "Install an OCR pack (e.g. `ocr/rapid`) or use a VLM/vLLM model with strong OCR (e.g. Qwen2.5-VL).",
             );
-            self.clauses.push(ClauseAnalysis {
-                expression: expr_str,
-                coverage: ClauseCoverage::NeedsVlm,
-                package_id: None,
-                canonical_term: None,
-                role: None,
-                note: "No OCR pack in registry; requires OCR pack or VLM/vLLM.".into(),
-            });
-            AnalyzeOutcome {
-                full_deterministic: false,
-                prefilter_fragment: None,
+            return leaf(Expr::Ocr(ocr.clone()), false, None);
+        };
+        let note = if self.installed_ids.contains(&pack.id) {
+            format!("Handled by installed OCR pack `{}`", pack.id)
+        } else {
+            format!("Install `{}` to enable deterministic OCR matching", pack.id)
+        };
+        self.add_covered(pack, text.clone(), text, None, note);
+        leaf(
+            Expr::Ocr(ocr.clone()),
+            true,
+            loosen(ocr.quantifier).map(|quantifier| {
+                Expr::Ocr(OcrExpr {
+                    quantifier,
+                    ..ocr.clone()
+                })
+            }),
+        )
+    }
+
+    fn check_term(&mut self, term: &TermExpr, place: Place) -> Checked {
+        let unusable = || leaf(Expr::Term(term.clone()), false, None);
+
+        // 1. What the installed packs say. A guess by an open-vocabulary model is not an answer here.
+        let now = self.resolve(term, place, self.installed);
+        if let Ok(resolved) = &now {
+            if !falls_back(resolved) {
+                return self.accept(term, resolved, None);
+            }
+        }
+        let problem = now.err();
+        if problem.as_ref().is_some_and(|p| p.code == "E104") {
+            self.add_term_fix(term, problem);
+            return unusable();
+        }
+
+        // 2. Which packs are missing.
+        let prefix = self.read_prefix(term);
+        if term.quoted || matches!(&prefix, Prefix::Prompt) {
+            return match self.prompt_pack(term) {
+                PromptPack::Found(pack) => self.try_with(term, place, &[pack], None),
+                PromptPack::NeedsAdapter(id) => {
+                    self.add_vlm(
+                        format_term(term),
+                        false,
+                        false,
+                        format!("`{id}` is a Tier-2 template."),
+                        &format!(
+                            "`{id}` only works with your own adapter that speaks picgrep JSON-RPC."
+                        ),
+                    );
+                    unusable()
+                }
+                PromptPack::None => {
+                    self.add_term_fix(term, problem);
+                    unusable()
+                }
+            };
+        }
+        let (namespace, attrs) = match &prefix {
+            Prefix::Namespace(ns) => (Some(ns.as_str()), term.attrs.clone()),
+            Prefix::Attribute(attr) => {
+                (None, [&term.attrs[..], std::slice::from_ref(attr)].concat())
+            }
+            Prefix::None | Prefix::Prompt => (None, term.attrs.clone()),
+        };
+
+        let mut missing = Vec::new();
+        let mut unknown_attrs = Vec::new();
+        for attr in &attrs {
+            let is_attribute = |m: &Manifest| matches!(m.role, Role::Enricher | Role::Classifier);
+            let is_enricher = |m: &Manifest| m.role == Role::Enricher;
+            if known_spelling(self.installed, attr, is_attribute).is_some() {
+                continue;
+            }
+            let pack = best_pack(self.catalog, attr, &self.together, is_enricher)
+                .or_else(|| best_pack(self.catalog, attr, &self.together, is_attribute));
+            match pack {
+                Some(pack) => missing.push(pack),
+                None => unknown_attrs.push(attr.clone()),
+            }
+        }
+
+        let in_namespace = |m: &Manifest| {
+            m.role != Role::OpenVocab
+                && namespace.map_or(true, |ns| m.namespace() == ns || m.id == ns)
+        };
+        let is_detector = |m: &Manifest| m.role == Role::Detector && in_namespace(m);
+        // Boxes are needed here, so a detector wins over a tag of the same name (`orange` the fruit).
+        let needs_object = !matches!(place, Place::Alone)
+            || !term.anchors.is_empty()
+            || !attrs.is_empty()
+            || term.quantifier.is_some_and(|q| q.min >= 2);
+        let name = &term.name;
+        let knows = |accepts: &dyn Fn(&Manifest) -> bool| {
+            known_spelling(self.installed, name, accepts).is_some()
+        };
+        let detector =
+            best_pack(self.catalog, name, &self.together, is_detector).filter(|_| needs_object);
+        let pack = detector.or_else(|| best_pack(self.catalog, name, &self.together, in_namespace));
+        let is_installed = if detector.is_some() {
+            knows(&is_detector)
+        } else {
+            knows(&in_namespace)
+        };
+        match pack {
+            Some(pack) if !is_installed => missing.push(pack),
+            Some(_) => {}
+            None => {
+                self.add_unknown_term(term, place, &unknown_attrs);
+                return unusable();
+            }
+        }
+        if unknown_attrs.is_empty() {
+            return self.try_with(term, place, &missing, None);
+        }
+        let is_folded = matches!(prefix, Prefix::Attribute(_));
+        let object = TermExpr {
+            attrs: Vec::new(),
+            prefix: term.prefix.clone().filter(|_| !is_folded),
+            ..term.clone()
+        };
+        self.try_with(term, place, &missing, Some((object, unknown_attrs)))
+    }
+
+    /// Checks `term` again with the packs to install. `without_attrs` is its object alone when no pack knows some of
+    /// its attributes.
+    fn try_with(
+        &mut self,
+        term: &TermExpr,
+        place: Place,
+        missing: &[&Manifest],
+        without_attrs: Option<(TermExpr, Vec<String>)>,
+    ) -> Checked {
+        let missing = missing.iter().copied().cloned();
+        let packs: Vec<Manifest> = self.installed.iter().cloned().chain(missing).collect();
+        let (checked, place) = match (&without_attrs, place) {
+            // An object with an attribute needs boxes, also after the attribute is dropped.
+            (Some((object, _)), Place::Alone) => {
+                (object, Place::Subject(picgrep_core::SpatialRelation::Near))
+            }
+            (Some((object, _)), _) => (object, place),
+            (None, _) => (term, place),
+        };
+        match self.resolve(checked, place, &packs) {
+            Ok(resolved) if !falls_back(&resolved) => self.accept(term, &resolved, without_attrs),
+            Ok(_) => {
+                self.add_unknown_term(term, place, &[]);
+                leaf(Expr::Term(term.clone()), false, None)
+            }
+            Err(problem) => {
+                match &without_attrs {
+                    Some((_, attrs)) if problem.code == "E101" => {
+                        let (attr, name) = (&attrs[0], &term.name);
+                        let message = format!(
+                            "attribute `{attr}` needs an object, but `{name}` is one of the whole-image tags"
+                        );
+                        self.add_term_fix(
+                            term,
+                            Some(Diagnostic {
+                                code: "E107".into(),
+                                message,
+                                help: Some(format!("remove `{attr}` or name an object")),
+                                ..problem
+                            }),
+                        );
+                    }
+                    _ => self.add_term_fix(term, Some(problem)),
+                }
+                leaf(Expr::Term(term.clone()), false, None)
             }
         }
     }
 
-    fn analyze_term(&mut self, term: &TermExpr, in_spatial: bool, negated: bool) -> AnalyzeOutcome {
-        let lower = term.name.to_ascii_lowercase();
-        let expr_str = format_term(term);
-        let (namespace, attrs) = self.split_prefix_and_attrs(term);
+    /// Lets the scope checker decide about one term in its place.
+    fn resolve(
+        &self,
+        term: &TermExpr,
+        place: Place,
+        manifests: &[Manifest],
+    ) -> Result<ResolvedQuery, Diagnostic> {
+        let term = SpatialOperand::Term(term.clone());
+        let expr = match (term, place) {
+            (SpatialOperand::Term(term), Place::Alone) => Expr::Term(term),
+            (term, Place::Subject(relation) | Place::Target(relation)) => Expr::Spatial {
+                span: term.span(),
+                lhs: term.clone(),
+                relation,
+                rhs: term,
+            },
+            (SpatialOperand::Ocr(ocr), Place::Alone) => Expr::Ocr(ocr),
+        };
+        check_scope_with(self.query, &expr, manifests, self.prefs).map_err(|err| {
+            let mut problems = err.diagnostics;
+            // Both sides are the same term, and each side gets its own advice.
+            let problem = match place {
+                Place::Target(_) => problems.pop(),
+                _ => (!problems.is_empty()).then(|| problems.swap_remove(0)),
+            };
+            problem.expect("a scope error has a diagnostic")
+        })
+    }
 
-        let mut all_attrs_deterministic = true;
-        for attr in &attrs {
-            if !self.analyze_inline_attr(attr, &term.name) {
-                all_attrs_deterministic = false;
-            }
-        }
-
-        let mut candidates: Vec<(&Manifest, String)> = Vec::new();
-        for m in self.catalog {
-            if m.role == Role::OpenVocab {
+    /// Records the packs that answer `term`.
+    fn accept(
+        &mut self,
+        term: &TermExpr,
+        query: &ResolvedQuery,
+        without_attrs: Option<(TermExpr, Vec<String>)>,
+    ) -> Checked {
+        self.add_notes(query, &[ScopeNoteKind::Alias, ScopeNoteKind::PackChoice]);
+        let Some(resolved) = resolved_term(&query.expr) else {
+            return leaf(Expr::Term(term.clone()), false, None);
+        };
+        let target = &term.name;
+        for attr in &resolved.attrs {
+            let Some(pack) = self.pack(&attr.package_id) else {
                 continue;
-            }
-            if let Some(ns) = &namespace {
-                if !m.namespace().eq_ignore_ascii_case(ns) && !m.id.eq_ignore_ascii_case(ns) {
-                    continue;
-                }
-            }
-            if let Some(canon) = manifest_resolve_term(m, &lower) {
-                candidates.push((m, canon));
-            }
-        }
-
-        if in_spatial {
-            let det_only: Vec<(&Manifest, String)> = candidates
-                .iter()
-                .filter(|(m, _)| m.role == Role::Detector)
-                .cloned()
-                .collect();
-            if !det_only.is_empty() {
-                candidates = det_only;
-            } else if !candidates.is_empty() {
-                let (m, _) = &candidates[0];
-                let msg = format!(
-                    "`{}` comes from `{}` (role `{}`), which produces whole-image tags rather than bounding boxes and cannot be used in a spatial relation.",
-                    term.name, m.id, m.role
-                );
-                self.warnings.push(msg.clone());
-                self.has_query_fix_issue = true;
-                self.clauses.push(ClauseAnalysis {
-                    expression: expr_str,
-                    coverage: ClauseCoverage::NeedsQueryFix,
-                    package_id: Some(m.id.clone()),
-                    canonical_term: Some(candidates[0].1.clone()),
-                    role: Some(m.role),
-                    note: msg,
-                });
-                return AnalyzeOutcome {
-                    full_deterministic: false,
-                    prefilter_fragment: None,
-                };
-            }
-        }
-
-        if candidates.len() > 1 && namespace.is_none() {
-            let installed_cands: Vec<(&Manifest, String)> = candidates
-                .iter()
-                .filter(|(m, _)| self.installed_ids.contains(&m.id))
-                .cloned()
-                .collect();
-            // Deduplicate size variants within the same namespace (e.g., `yolo/coco` vs `yolo/coco-nano`),
-            // preferring the canonical default (`yolo/coco`) or shortest/fastest pack per namespace.
-            let mut by_ns: BTreeMap<String, (&Manifest, String)> = BTreeMap::new();
-            let has_installed_cands = !installed_cands.is_empty();
-            let pool = if !has_installed_cands {
-                candidates.clone()
-            } else {
-                installed_cands
             };
-            for (m, canon) in pool {
-                let ns_key = m.namespace().to_ascii_lowercase();
-                let prefer_new = match by_ns.get(&ns_key) {
-                    None => true,
-                    Some((cur, _)) => {
-                        if m.id == "yolo/coco" {
-                            true
-                        } else if cur.id == "yolo/coco" {
-                            false
-                        } else {
-                            m.id.len() < cur.id.len()
-                        }
-                    }
-                };
-                if prefer_new {
-                    by_ns.insert(ns_key, (m, canon));
-                }
-            }
-            let active: Vec<(&Manifest, String)> = by_ns.into_values().collect();
-
-            if active.len() > 1 {
-                if has_installed_cands {
-                    let options: Vec<String> = active
-                        .iter()
-                        .map(|(m, _)| format!("`{}:{}` ({})", m.namespace(), term.name, m.id))
-                        .collect();
-                    let msg = format!(
-                        "Term `{}` collides across multiple installed packs: {}. Prefix with a namespace to disambiguate.",
-                        term.name,
-                        options.join(" vs ")
-                    );
-                    self.warnings.push(msg.clone());
-                    self.has_query_fix_issue = true;
-                    self.clauses.push(ClauseAnalysis {
-                        expression: expr_str,
-                        coverage: ClauseCoverage::NeedsQueryFix,
-                        package_id: None,
-                        canonical_term: None,
-                        role: None,
-                        note: msg,
-                    });
-                    return AnalyzeOutcome {
-                        full_deterministic: false,
-                        prefilter_fragment: None,
-                    };
-                }
-                // Multiple uninstalled registry packs can satisfy this term: recommend the best default
-                // (prefer `yolo/coco`, then lowest cost, fastest estimated latency, shortest ID).
-                let best = active
-                    .into_iter()
-                    .min_by_key(|(m, _)| {
-                        (
-                            m.id != "yolo/coco",
-                            m.cost,
-                            (m.default_est_ms() * 10.0) as u32,
-                            m.id.len(),
-                            m.id.clone(),
-                        )
-                    })
-                    .unwrap();
-                candidates = vec![best];
-            } else {
-                candidates = active;
-            }
-        }
-
-        if let Some((m, canon)) = candidates.first() {
-            if !canon.eq_ignore_ascii_case(&term.name) {
-                self.notes.push(format!(
-                    "Alias `{}` resolves to `{}` in `{}`.",
-                    term.name, canon, m.id
-                ));
-            }
-            let is_inst = self.installed_ids.contains(&m.id);
-            self.pack_terms
-                .entry(m.id.clone())
-                .or_default()
-                .insert(canon.clone());
-            self.clauses.push(ClauseAnalysis {
-                expression: expr_str,
-                coverage: if is_inst {
-                    ClauseCoverage::Installed
-                } else {
-                    ClauseCoverage::AvailableInRegistry
-                },
-                package_id: Some(m.id.clone()),
-                canonical_term: Some(canon.clone()),
-                role: Some(m.role),
-                note: if is_inst {
-                    format!("Handled by installed pack `{}` ({})", m.id, m.role)
-                } else {
-                    format!("Install `{}` ({}) for deterministic matching", m.id, m.role)
-                },
-            });
-            let base_frag = if all_attrs_deterministic {
-                format_term(term)
-            } else {
-                let mut clean = term.clone();
-                clean.attrs.clear();
-                if namespace.is_none() {
-                    clean.prefix = None;
-                }
-                format_term(&clean)
-            };
-            if !in_spatial {
-                let frag = if negated {
-                    format!("-{base_frag}")
-                } else {
-                    base_frag.clone()
-                };
-                self.deterministic_fragments.push(frag);
-            }
-            return AnalyzeOutcome {
-                full_deterministic: all_attrs_deterministic,
-                prefilter_fragment: Some(base_frag),
-            };
-        }
-
-        let needs_boxes = in_spatial
-            || !term.anchors.is_empty()
-            || matches!(term.quantifier, Some(q) if q != Quantifier::AT_LEAST_ONE);
-
-        let has_clip_in_catalog = self.catalog.iter().any(|m| m.role == Role::OpenVocab);
-        let (reason, recommendation) = if needs_boxes {
-            (
+            let raw = &attr.raw_name;
+            let note = if self.installed_ids.contains(&pack.id) {
                 format!(
-                    "`{}` is not in any installed/registry detector vocabulary, and requires bounding-box coordinates (for spatial relation, @anchor, or exact count).",
-                    term.name
-                ),
-                "Use a Grounding VLM via vLLM (e.g. Qwen2.5-VL / Molmo), a Tier-2 Grounding DINO plugin, or train & export a custom ONNX detector (`manifest.yaml` + `.onnx`).".to_string(),
-            )
-        } else if has_clip_in_catalog {
-            (
+                    "Crop attribute `{raw}` handled by installed enricher `{}`",
+                    pack.id
+                )
+            } else {
                 format!(
-                    "`{}` is not in any deterministic pack vocabulary (quality/color/COCO/OCR).",
-                    term.name
-                ),
-                "For coarse whole-image concepts, `clip/open` can score it; for fine-grained semantics, actions, or reasoning, pass `picgrep` pre-filtered candidates to vLLM (e.g. Qwen2.5-VL-7B-Instruct or Gemma-3).".to_string(),
-            )
+                    "Install `{}` to evaluate `{raw}` on `{target}` crops",
+                    pack.id
+                )
+            };
+            let label = format!("{} (attr on {target})", attr.canonical_name);
+            let canonical = Some(attr.canonical_name.clone());
+            self.add_covered(pack, label, format!("{raw}:{target}"), canonical, note);
+        }
+        if let Some((_, unknown_attrs)) = &without_attrs {
+            self.add_unknown_attrs(unknown_attrs, target);
+        }
+        let Some(pack) = self.pack(&resolved.package_id) else {
+            return leaf(Expr::Term(term.clone()), false, None);
+        };
+        if pack.role == Role::OpenVocab && !term.name.is_ascii() && pack.runner == "onnx-clip" {
+            let note = format!(
+                "`{}` understands English only. For other languages install `clip/siglip2` and set `preferred_open_vocab = \"clip/siglip2\"` in config.toml.",
+                pack.id
+            );
+            self.add_note(note);
+        }
+        let note = if self.installed_ids.contains(&pack.id) {
+            format!("Handled by installed pack `{}` ({})", pack.id, pack.role)
         } else {
-            (
-                format!(
-                    "`{}` is not covered by any installed or registry pack.",
-                    term.name
-                ),
-                "Pre-filter candidates with deterministic `picgrep` terms first, then verify this concept via vLLM Vision API or a Tier-2 plugin.".to_string(),
+            format!(
+                "Install `{}` ({}) for deterministic matching",
+                pack.id, pack.role
             )
         };
+        let canonical = resolved.canonical_name.clone();
+        let text = format_term(term);
+        self.add_covered(pack, canonical.clone(), text, Some(canonical), note);
 
-        self.vlm_reqs.insert(
-            expr_str.clone(),
-            VlmRequirement {
-                term: expr_str.clone(),
-                needs_bounding_boxes: needs_boxes,
-                clip_fallback_possible: !needs_boxes && has_clip_in_catalog,
-                reason: reason.clone(),
-                recommendation,
-            },
-        );
+        let is_local = without_attrs.is_none();
+        let object = without_attrs.map_or_else(|| term.clone(), |(object, _)| object);
+        let loose = loosen(object.quantifier).map(|quantifier| {
+            let mut loose = TermExpr {
+                quantifier,
+                ..object
+            };
+            // `orange near forklift` means the fruit, but `orange` alone could also be the color.
+            let is_bare = loose.prefix.is_none()
+                && loose.attrs.is_empty()
+                && loose.anchors.is_empty()
+                && loose.quantifier.is_none();
+            let is_tag = |m: &Manifest| !matches!(m.role, Role::Detector | Role::OpenVocab);
+            if is_bare
+                && pack.role == Role::Detector
+                && known_spelling(self.catalog, &loose.name, is_tag).is_some()
+            {
+                loose.prefix = Some(pack.namespace().to_string());
+            }
+            Expr::Term(loose)
+        });
+        leaf(Expr::Term(term.clone()), is_local, loose)
+    }
+
+    fn pack(&self, id: &str) -> Option<&'a Manifest> {
+        self.catalog.iter().find(|m| m.id == id)
+    }
+
+    fn read_prefix(&self, term: &TermExpr) -> Prefix {
+        let Some(prefix) = &term.prefix else {
+            return Prefix::None;
+        };
+        let declares = |ns: &str| {
+            let in_ns = |m: &&Manifest| m.namespace() == ns || m.id == ns;
+            let mut packs = self.catalog.iter().filter(in_ns).peekable();
+            let exists = packs.peek().is_some();
+            (exists, packs.all(|m| m.role == Role::OpenVocab))
+        };
+        for ns in [prefix.clone(), prefix.to_ascii_lowercase()] {
+            match declares(&ns) {
+                _ if matches!(ns.as_str(), "clip" | "semantic") => return Prefix::Prompt,
+                (true, true) => return Prefix::Prompt,
+                (true, false) => return Prefix::Namespace(ns),
+                (false, _) => {}
+            }
+        }
+        Prefix::Attribute(prefix.clone())
+    }
+
+    /// The open-vocabulary pack to install for `clip:"a phrase"`.
+    fn prompt_pack(&self, term: &TermExpr) -> PromptPack<'a> {
+        let ns = term.prefix.as_deref().map(str::to_ascii_lowercase);
+        let choice = picgrep_dsl::choose_open_vocab_pack(self.catalog, ns.as_deref(), self.prefs);
+        let Some(choice) = choice else {
+            return PromptPack::None;
+        };
+        let runnable = choice.candidates.iter().copied().filter(|m| !m.is_tier2());
+        let best = runnable.min_by_key(|m| {
+            (
+                Some(&m.id) != self.prefs.open_vocab.as_ref(),
+                !term.name.is_ascii() && m.runner != "onnx-siglip",
+                m.cost,
+                (m.default_est_ms() * 10.0) as u32,
+                m.id.clone(),
+            )
+        });
+        match best {
+            Some(pack) => PromptPack::Found(pack),
+            None => PromptPack::NeedsAdapter(choice.chosen.id.clone()),
+        }
+    }
+
+    fn add_covered(
+        &mut self,
+        pack: &Manifest,
+        label: String,
+        expression: String,
+        canonical_term: Option<String>,
+        note: String,
+    ) {
+        self.pack_terms
+            .entry(pack.id.clone())
+            .or_default()
+            .insert(label);
         self.clauses.push(ClauseAnalysis {
-            expression: expr_str,
+            expression,
+            coverage: if self.installed_ids.contains(&pack.id) {
+                ClauseCoverage::Installed
+            } else {
+                ClauseCoverage::AvailableInRegistry
+            },
+            package_id: Some(pack.id.clone()),
+            canonical_term,
+            role: Some(pack.role),
+            note,
+        });
+    }
+
+    fn add_vlm(
+        &mut self,
+        term: String,
+        needs_bounding_boxes: bool,
+        clip_fallback_possible: bool,
+        reason: String,
+        recommendation: &str,
+    ) {
+        self.clauses.push(ClauseAnalysis {
+            expression: term.clone(),
             coverage: ClauseCoverage::NeedsVlm,
             package_id: None,
             canonical_term: None,
             role: None,
-            note: reason,
+            note: reason.clone(),
         });
-        AnalyzeOutcome {
-            full_deterministic: false,
-            prefilter_fragment: None,
+        self.vlm_reqs.insert(
+            term.clone(),
+            VlmRequirement {
+                term,
+                needs_bounding_boxes,
+                clip_fallback_possible,
+                reason,
+                recommendation: recommendation.to_string(),
+            },
+        );
+    }
+
+    fn add_unknown_attrs(&mut self, attrs: &[String], target: &str) {
+        for attr in attrs {
+            self.add_vlm(
+                format!("{attr}:{target}"),
+                false,
+                false,
+                format!("Fine-grained object attribute `{attr}` on `{target}` has no deterministic crop enricher pack."),
+                &format!("Use `picgrep` to locate `{target}` crops first, then ask vLLM (e.g. Qwen2.5-VL / Gemma-3) whether `{target}` has attribute `{attr}`."),
+            );
         }
     }
 
-    fn analyze_inline_attr(&mut self, attr: &str, target_name: &str) -> bool {
-        let lower = attr.to_ascii_lowercase();
-        let matched = self
-            .catalog
-            .iter()
-            .filter(|m| m.role == Role::Enricher && m.supports_term(&lower))
-            .min_by_key(|m| {
-                (
-                    !self.installed_ids.contains(&m.id),
-                    m.cost,
-                    (m.default_est_ms() * 10.0) as u32,
-                    m.id.clone(),
-                )
-            });
-
-        if let Some(m) = matched {
-            let canon = m.resolve_alias(&lower).to_string();
-            let is_inst = self.installed_ids.contains(&m.id);
-            self.pack_terms
-                .entry(m.id.clone())
-                .or_default()
-                .insert(format!("{canon} (attr on {target_name})"));
-            self.clauses.push(ClauseAnalysis {
-                expression: format!("{attr}:{target_name}"),
-                coverage: if is_inst {
-                    ClauseCoverage::Installed
-                } else {
-                    ClauseCoverage::AvailableInRegistry
-                },
-                package_id: Some(m.id.clone()),
-                canonical_term: Some(canon),
-                role: Some(Role::Enricher),
-                note: if is_inst {
-                    format!(
-                        "Crop attribute `{attr}` handled by installed enricher `{}`",
-                        m.id
-                    )
-                } else {
-                    format!(
-                        "Install `{}` to evaluate `{attr}` on `{target_name}` crops",
-                        m.id
-                    )
-                },
-            });
-            true
+    fn add_unknown_term(&mut self, term: &TermExpr, place: Place, unknown_attrs: &[String]) {
+        self.add_unknown_attrs(unknown_attrs, &term.name);
+        let name = &term.name;
+        let needs_boxes = !matches!(place, Place::Alone)
+            || !term.anchors.is_empty()
+            || term
+                .quantifier
+                .is_some_and(|q| q != Quantifier::AT_LEAST_ONE);
+        let has_clip = self.catalog.iter().any(|m| m.role == Role::OpenVocab);
+        let (reason, recommendation) = if needs_boxes {
+            (
+                format!("`{name}` is not in any installed/registry detector vocabulary, and requires bounding-box coordinates (for spatial relation, @anchor, or exact count)."),
+                "Use a Grounding VLM via vLLM (e.g. Qwen2.5-VL / Molmo), or train & export a custom ONNX detector (`manifest.yaml` + `.onnx`).",
+            )
+        } else if has_clip {
+            (
+                format!("`{name}` is not in any deterministic pack vocabulary (quality/color/COCO/OCR)."),
+                "For coarse whole-image concepts, `clip/open` can score it; for fine-grained semantics, actions, or reasoning, pass `picgrep` pre-filtered candidates to vLLM (e.g. Qwen2.5-VL-7B-Instruct or Gemma-3).",
+            )
         } else {
-            let key = format!("{attr}:{target_name}");
-            let reason = format!(
-                "Fine-grained object attribute `{attr}` on `{target_name}` has no deterministic crop enricher pack."
-            );
-            let recommendation = format!(
-                "Use `picgrep` to locate `{target_name}` crops first, then ask vLLM (e.g. Qwen2.5-VL / Gemma-3) whether `{target_name}` has attribute `{attr}`."
-            );
-            self.vlm_reqs.insert(
-                key.clone(),
-                VlmRequirement {
-                    term: key.clone(),
-                    needs_bounding_boxes: false,
-                    clip_fallback_possible: false,
-                    reason: reason.clone(),
-                    recommendation,
-                },
-            );
-            self.clauses.push(ClauseAnalysis {
-                expression: key,
-                coverage: ClauseCoverage::NeedsVlm,
-                package_id: None,
-                canonical_term: None,
-                role: None,
-                note: reason,
-            });
-            false
+            (
+                format!("`{name}` is not covered by any installed or registry pack."),
+                "Pre-filter candidates with deterministic `picgrep` terms first, then verify this concept via vLLM Vision API or a Tier-2 plugin.",
+            )
+        };
+        self.add_vlm(
+            format_term(term),
+            needs_boxes,
+            !needs_boxes && has_clip,
+            reason,
+            recommendation,
+        );
+    }
+
+    fn add_term_fix(&mut self, term: &TermExpr, problem: Option<Diagnostic>) {
+        let message = describe(problem.as_ref());
+        self.clauses.push(ClauseAnalysis {
+            expression: format_term(term),
+            coverage: ClauseCoverage::NeedsQueryFix,
+            package_id: None,
+            canonical_term: None,
+            role: None,
+            note: message.clone(),
+        });
+        self.add_fix(message);
+    }
+
+    fn add_fix(&mut self, message: String) {
+        self.has_query_fix_issue = true;
+        if !self.warnings.contains(&message) {
+            self.warnings.push(message);
+        }
+    }
+
+    fn add_note(&mut self, note: String) {
+        if !self.notes.contains(&note) {
+            self.notes.push(note);
+        }
+    }
+
+    fn add_notes(&mut self, query: &ResolvedQuery, kinds: &[ScopeNoteKind]) {
+        for note in query.notes.iter().filter(|n| kinds.contains(&n.kind)) {
+            self.add_note(note.message.clone());
         }
     }
 }
 
-fn format_operand(op: &SpatialOperand) -> String {
-    match op {
-        SpatialOperand::Term(t) => format_term(t),
-        SpatialOperand::Ocr(o) => format_ocr(o),
+/// What the text before `:` means to the catalog.
+enum Prefix {
+    None,
+    Namespace(String),
+    Attribute(String),
+    /// `clip:`, `semantic:` or the namespace of an open-vocabulary pack.
+    Prompt,
+}
+
+enum PromptPack<'m> {
+    Found(&'m Manifest),
+    /// Only a plugin template with this package ID exists.
+    NeedsAdapter(String),
+    None,
+}
+
+fn leaf(expr: Expr, is_local: bool, loose: Option<Expr>) -> Checked {
+    Checked {
+        expr,
+        is_local,
+        parts: Vec::new(),
+        loose: vec![loose],
     }
 }
 
-fn format_term(t: &TermExpr) -> String {
-    let mut s = String::new();
-    for attr in &t.attrs {
-        s.push_str(attr);
-        s.push(' ');
+/// Without its relation or attribute a term matches more objects, so only the lower bound of a count still holds.
+/// `None` means that the term says nothing any more.
+fn loosen(quantifier: Option<Quantifier>) -> Option<Option<Quantifier>> {
+    match quantifier {
+        Some(q) if q.min == 0 => None,
+        Some(q) => Some(Some(Quantifier::range(q.min, None))),
+        None => Some(None),
     }
-    if let Some(pref) = &t.prefix {
-        s.push_str(pref);
-        s.push(':');
-    }
-    s.push_str(&t.name);
-    if let Some(q) = t.quantifier {
-        s.push_str(&q.to_string());
-    }
-    if let Some(c) = t.confidence {
-        s.push_str(&format!("~{c:.2}"));
-    }
-    for a in &t.anchors {
-        s.push(' ');
-        s.push_str(a.as_str());
-    }
-    s
 }
 
-fn format_ocr(o: &OcrExpr) -> String {
-    let mut s = match &o.pattern {
-        OcrPattern::Literal(txt) => format!("text:\"{txt}\""),
-        OcrPattern::Regex(pat) => format!("text:/{pat}/"),
-    };
-    if let Some(q) = o.quantifier {
-        s.push_str(&q.to_string());
+fn resolved_term(expr: &ResolvedExpr) -> Option<&ResolvedTerm> {
+    match expr {
+        ResolvedExpr::Term(term)
+        | ResolvedExpr::Spatial {
+            lhs: ResolvedSpatialOperand::Term(term),
+            ..
+        } => Some(term),
+        _ => None,
     }
-    for a in &o.anchors {
-        s.push(' ');
-        s.push_str(a.as_str());
-    }
-    s
 }
 
 #[cfg(test)]
@@ -1252,6 +1402,328 @@ mod tests {
             .missing_packs_to_install
             .iter()
             .any(|p| p.id == "face/emotion"));
+    }
+
+    fn packs(ids: &[&str]) -> Vec<Manifest> {
+        let available = starter::load_embedded_manifests();
+        let pack = |id: &&str| available.iter().find(|m| m.id == *id).cloned();
+        ids.iter()
+            .map(|id| pack(id).unwrap_or_else(|| panic!("no pack {id}")))
+            .collect()
+    }
+
+    fn advise(query: &str, installed: &[&str]) -> QueryPlanReport {
+        let available = starter::load_embedded_manifests();
+        let bundles = starter::load_embedded_bundles();
+        advise_query(query, &packs(installed), &available, &bundles)
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+    }
+
+    fn missing(report: &QueryPlanReport) -> Vec<&str> {
+        let packs = report.missing_packs_to_install.iter();
+        packs.map(|p| p.id.as_str()).collect()
+    }
+
+    /// Queries of every kind: fine, ambiguous, misused and unknown.
+    fn many_queries() -> Vec<String> {
+        let parts = [
+            "cat",
+            "Cat",
+            "couch",
+            "person{2}",
+            "person @left",
+            "orange",
+            "orange{2}",
+            "orange @top",
+            "blur",
+            "blur{2}",
+            "blur @top",
+            "red",
+            "red~0.5",
+            "red @top",
+            "@center red mug",
+            "smiling:person",
+            "blur:person",
+            "red:blur",
+            "red orange",
+            "gray pink cat",
+            "yolo:cat",
+            "yolo:unicorn",
+            "core:orange",
+            "unicorn",
+            "unicorn{2}",
+            "wearing_helmet:person",
+            "foo:cat",
+            "constructor",
+            "text:\"a\"",
+            "text:/a\\/b/ @top",
+            "clip:\"a dog\"",
+            "clip:\"a dog\" @top",
+            "clip:\"a dog\"{2}",
+            "yolo:\"cat\"",
+            "semantic:\"แมว\"",
+            "outdoor",
+            "face",
+            "angry face",
+            "doc_table",
+            "hands_up",
+            "detr:cat",
+            "1girl",
+        ];
+        let mut queries: Vec<String> = parts.iter().map(|p| p.to_string()).collect();
+        for (i, a) in parts.iter().enumerate() {
+            let b = parts[(i * 7 + 3) % parts.len()];
+            queries.extend([
+                format!("{a} {b}"),
+                format!("{a}, {b}"),
+                format!("{a} | {b}"),
+                format!("-({a} {b})"),
+                format!("({a} | cat) @top"),
+                format!("-{a}"),
+            ]);
+            // Two anchored or quantified sides are fine, a second relation is not valid syntax.
+            queries.extend([format!("{a} on sofa"), format!("cat near {a}")]);
+        }
+        queries.retain(|q| parse_query(q).is_ok());
+        queries
+    }
+
+    #[test]
+    fn the_plan_agrees_with_the_compiler() {
+        let available = starter::load_embedded_manifests();
+        let bundles = starter::load_embedded_bundles();
+        let sets: [&[&str]; 6] = [
+            &[],
+            &["core/quality", "core/color"],
+            &STARTER_PACKS,
+            &[
+                "core/quality",
+                "core/color",
+                "yolo/coco",
+                "ocr/rapid",
+                "clip/open",
+            ],
+            &[
+                "core/quality",
+                "pose/movenet",
+                "pose/yolo",
+                "seg/segformer",
+                "yolo/coco-nano",
+                "ocr/english",
+            ],
+            &[
+                "core/color",
+                "detr/rfdetr",
+                "yolo/coco",
+                "face/emotion",
+                "clip/siglip2",
+            ],
+        ];
+        let queries = many_queries();
+        assert!(queries.len() > 250, "{}", queries.len());
+        for ids in sets {
+            let installed = packs(ids);
+            for query in &queries {
+                let context = format!("`{query}` with {ids:?}");
+                let report = advise_query(query, &installed, &available, &bundles).unwrap();
+                let now = picgrep_dsl::compile_query(query, &installed);
+                let runs = now.as_ref().is_ok_and(|q| !falls_back(q));
+                assert_eq!(
+                    report.readiness == PlanReadiness::Ready,
+                    runs,
+                    "{context}: {report:?}"
+                );
+
+                let to_install = missing(&report);
+                let new = available
+                    .iter()
+                    .filter(|m| to_install.contains(&m.id.as_str()));
+                let after: Vec<Manifest> = installed.iter().chain(new).cloned().collect();
+                let then = picgrep_dsl::compile_query(query, &after);
+                match report.readiness {
+                    PlanReadiness::Ready | PlanReadiness::InstallRequired => {
+                        let used = then.unwrap_or_else(|e| panic!("{context}: {e}"));
+                        assert!(!falls_back(&used), "{context}");
+                        for id in to_install {
+                            let needed = used.requirements.iter().any(|r| r.package_id == id);
+                            assert!(needed, "{context}: {id} is not needed");
+                        }
+                    }
+                    PlanReadiness::NeedsQueryFix => {
+                        assert!(!report.warnings.is_empty(), "{context}");
+                        assert!(!runs, "{context}");
+                    }
+                    PlanReadiness::VlmAssisted => {
+                        assert!(!report.vlm_requirements.is_empty(), "{context}");
+                    }
+                }
+                if let Some(prefilter) = &report.hybrid_prefilter_query {
+                    let filter = picgrep_dsl::compile_query(prefilter, &after);
+                    assert!(
+                        filter.is_ok_and(|q| !falls_back(&q)),
+                        "{context}: {prefilter}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn misused_tags_need_a_query_fix() {
+        let clip = [&STARTER_PACKS[..], &["clip/open"]].concat();
+        for query in [
+            "blur @top",
+            "red @top mug",
+            "blur{2}",
+            "red:landscape",
+            "blur on sofa",
+            "clip:\"a dog\" @top",
+            "yolo:\"cat\"",
+            "foo:\"cat\"",
+            "dancing:blur",
+            "(cat landscape) @top",
+        ] {
+            let report = advise(query, &clip);
+            assert_eq!(
+                report.readiness,
+                PlanReadiness::NeedsQueryFix,
+                "{query}: {report:?}"
+            );
+        }
+        for query in [
+            "orange{2}",
+            "orange @top",
+            "Person",
+            "clip:\"a dog on grass\"",
+            "red~0.5 cup",
+        ] {
+            let report = advise(query, &clip);
+            assert_eq!(
+                report.readiness,
+                PlanReadiness::Ready,
+                "{query}: {report:?}"
+            );
+        }
+        // Without the detector the color is not the answer to a question about objects.
+        assert_eq!(
+            missing(&advise("orange @top", &["core/color"])),
+            ["yolo/coco"]
+        );
+    }
+
+    #[test]
+    fn the_default_packs_are_recommended_first() {
+        let core = ["core/quality", "core/color"];
+        assert_eq!(missing(&advise("text:\"a\"", &core)), ["ocr/rapid"]);
+        assert_eq!(missing(&advise("person", &core)), ["yolo/coco"]);
+        assert_eq!(missing(&advise("clip:\"a dog\"", &core)), ["clip/open"]);
+        assert_eq!(missing(&advise("clip:\"แมว\"", &core)), ["clip/siglip2"]);
+        let used = advise("text:\"a\"", &["ocr/english"]).installed_packs_used;
+        assert_eq!(used[0].id, "ocr/english");
+
+        let installed = packs(&["ocr/rapid", "ocr/server"]);
+        let prefs = PackPreferences {
+            ocr: Some("ocr/server".into()),
+            open_vocab: None,
+        };
+        let report = advise_query_with("text:\"a\"", &installed, &installed, &[], &prefs).unwrap();
+        assert_eq!(report.installed_packs_used[0].id, "ocr/server");
+
+        // Each pack alone would do, but together they would make `sky` ambiguous.
+        for query in ["outdoors sky -monochrome", "sky outdoors"] {
+            assert_eq!(missing(&advise(query, &core)), ["tags/wd14"], "{query}");
+        }
+
+        let available = starter::load_embedded_manifests();
+        let pack = |term| pack_for_term(term, &available).map(|m| m.id.as_str());
+        assert_eq!(pack("Person"), Some("yolo/coco"));
+        assert_eq!(pack("unicorn"), None);
+    }
+
+    #[test]
+    fn the_prefilter_keeps_every_image_that_the_query_could_match() {
+        for (query, expected) in [
+            ("(unicorn | cat) -dark", Some("-dark")),
+            ("cat | unicorn", None),
+            ("-(unicorn cat)", None),
+            ("-(unicorn | cat)", Some("-cat")),
+            ("(cat unicorn) | dog", Some("cat | dog")),
+            ("-dancing:person unicorn", None),
+            ("dancing:person{2,3} sharp", Some("person{2,} sharp")),
+            ("dancing:person{0}", None),
+            (
+                "-blur doc_table~0.7 @top helmet",
+                Some("-blur doc_table~0.7 @top"),
+            ),
+            ("person~0.755 near zebra_toy", Some("person~0.755")),
+            ("cat{2} on unicorn", Some("cat{2,}")),
+            ("cat{0} on unicorn", None),
+            ("-(cat on unicorn) dog", Some("dog")),
+            ("(cat | unicorn){2} dog", Some("dog")),
+            ("(cat | dog){2} unicorn", Some("(cat | dog){2}")),
+            ("red, unicorn, cup", Some("red, cup")),
+            ("-(red cup) unicorn", Some("-(red cup)")),
+            ("-(cat on sofa) unicorn", Some("-cat on sofa")),
+            ("orange near forklift", Some("yolo:orange")),
+            ("dancing:orange", Some("yolo:orange")),
+            ("red orange near forklift", Some("red orange")),
+            ("orange @top near forklift", Some("orange @top")),
+            ("(cat | dog) unicorn -blur", Some("(cat | dog) -blur")),
+            ("person @left unicorn", Some("person @left")),
+            (
+                r#"text:"a\"b"~0.9 @top unicorn"#,
+                Some(r#"text:"a\"b"~0.9 @top"#),
+            ),
+            (r"text:/a\/b/ unicorn", Some(r"text:/a\/b/")),
+            (r#"-(text:"x" on car) unicorn"#, Some(r#"-text:"x" on car"#)),
+        ] {
+            let report = advise(query, &STARTER_PACKS);
+            assert_eq!(
+                report.hybrid_prefilter_query.as_deref(),
+                expected,
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_printed_command_survives_the_shell() {
+        let report = advise(r#"text:"it's" unicorn"#, &STARTER_PACKS);
+        let quoted = if cfg!(windows) {
+            r#"'text:"it''s"'"#
+        } else {
+            r#"'text:"it'\''s"'"#
+        };
+        assert!(
+            report.format_human().contains(quoted),
+            "{}",
+            report.format_human()
+        );
+    }
+
+    #[test]
+    fn a_bundle_with_a_pack_outside_the_catalog_is_not_recommended() {
+        let bundles = starter::load_embedded_bundles();
+        let mut available = starter::load_embedded_manifests();
+        let commands = |available: &[Manifest]| {
+            let report = advise_query("nsfw ai_generated", &[], available, &bundles).unwrap();
+            report.recommended_install_commands.join("\n")
+        };
+        assert!(commands(&available).contains("@bundle/moderation"));
+        available.retain(Manifest::is_commercial_friendly);
+        assert!(!commands(&available).contains("@bundle/"));
+    }
+
+    #[test]
+    fn recommendations_for_boxes_name_no_pack_without_boxes() {
+        for query in ["forklift on sofa", "forklift @top", "forklift{3}"] {
+            let report = advise(query, &STARTER_PACKS);
+            let advice = &report.vlm_requirements[0].recommendation;
+            assert!(
+                !advice.contains("DINO") && !advice.contains("clip"),
+                "{advice}"
+            );
+        }
     }
 
     #[test]
