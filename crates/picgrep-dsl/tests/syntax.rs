@@ -298,9 +298,32 @@ fn an_image_level_tag_cannot_be_counted_or_anchored() {
     }
     let err = compile_query(r#"clip:"x"{2,}"#, &starter_with_clip()).unwrap_err();
     assert!(err.to_string().contains("E106"));
-    assert!(error("(cat -blur) @top").contains("outside the parentheses"));
+    for (query, tag) in [
+        ("(cat -blur) @top", "blur"),
+        ("(gray, cat) @top", "gray"),
+        ("(red | cat) @top", "red"),
+        ("(-red car) @top", "red"),
+    ] {
+        let err = error(query);
+        let help = format!("move `{tag}` outside the parentheses");
+        assert!(err.contains("E106") && err.contains(&help), "{err}");
+    }
     for query in ["blur{0}", "blur?", "blur*", "blur+", "blur{1}", "blur{0,3}"] {
         compile(query);
+    }
+}
+
+#[test]
+fn suggestions_after_a_minus_do_not_reverse_the_query() {
+    for (query, suggestion) in [
+        ("-blur on sofa", "`-(blur sofa)`"),
+        ("-red:landscape", "`-(red, landscape)`"),
+        ("-red @top", "`-(red cup @top)`"),
+    ] {
+        let err = error(query);
+        assert!(err.contains(suggestion), "`{query}`: {err}");
+        let resolved = compile(suggestion.trim_matches('`'));
+        assert!(matches!(resolved.expr, ResolvedExpr::Not { .. }));
     }
 }
 
@@ -328,16 +351,21 @@ fn a_quoted_prompt_needs_an_open_vocab_namespace() {
     assert_eq!(t.package_id, "vllm/qwen25-vl");
     assert_eq!(t.canonical_name, "two people arguing");
 
-    for (query, help) in [
-        (r#"yolo:"cat""#, "`yolo:cat` without quotes"),
-        (r#"red:"mug""#, "`red:mug` without quotes"),
-        (r#"yolo:"a red mug""#, r#"`clip:"a red mug"`"#),
-        (r#"ocr:"Total""#, r#"`text:"Total"`"#),
-        (r#"ollama:"a cat""#, r#"`clip:"a cat"`"#),
-        (r#"Text:"Total""#, r#"`text:"Total"`"#),
+    let installed = "cannot take a quoted prompt";
+    let unknown = "unknown namespace or attribute";
+    for (query, headline, help) in [
+        (r#"yolo:"cat""#, installed, "`yolo:cat` without quotes"),
+        (r#"red:"mug""#, installed, "`red:mug` without quotes"),
+        (r#"yolo:"a red mug""#, installed, r#"`clip:"a red mug"`"#),
+        (r#"ocr:"Total""#, installed, r#"`text:"Total"`"#),
+        // A pack that takes prompts may provide it, so do not say that it cannot.
+        (r#"ollama:"a cat""#, unknown, "install the package"),
+        (r#"ollama:"a cat""#, unknown, r#"`clip:"a cat"`"#),
+        (r#"Text:"Total""#, unknown, r#"`text:"Total"`"#),
     ] {
         let err = compile_query(query, &manifests).unwrap_err().to_string();
         assert!(err.contains("E103"), "`{query}`: {err}");
+        assert!(err.contains(headline), "`{query}`: {err}");
         assert!(err.contains(help), "`{query}`: {err}");
     }
 }

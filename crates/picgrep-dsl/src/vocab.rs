@@ -49,6 +49,7 @@ pub fn choose_ocr_pack<'m>(
 ///
 /// `namespace` is the prefix the user wrote. `None` (a bare word) and `semantic` accept every open-vocabulary pack.
 /// `clip` does too when no open-vocabulary pack has that namespace.
+/// For a tag that some packs list (`outdoor`), give those packs first: they win when no preference applies.
 pub fn choose_open_vocab_pack<'m>(
     manifests: impl IntoIterator<Item = &'m Manifest>,
     namespace: Option<&str>,

@@ -6,7 +6,7 @@ use common::*;
 use picgrep_core::Manifest;
 use picgrep_dsl::{
     choose_ocr_pack, choose_open_vocab_pack, compile_query, compile_query_with, narrow_candidates,
-    PackPreferences, ResolvedQuery, ScopeNoteKind,
+    PackPreferences, ResolvedExpr, ResolvedQuery, ScopeNoteKind,
 };
 
 fn packages(query: &str, manifests: &[Manifest]) -> Vec<String> {
@@ -68,6 +68,69 @@ fn object_detectors_of_two_namespaces_stay_ambiguous() {
     let err = compile_query("smiling:person", &with_face).unwrap_err();
     assert!(err.to_string().contains("`smiling yolo:person`"), "{err}");
     assert!(compile_query("smiling yolo:person", &with_face).is_ok());
+}
+
+/// The first suggestion in the E104 help of `query`.
+fn first_suggestion(query: &str, manifests: &[Manifest]) -> String {
+    let err = compile_query(query, manifests).unwrap_err();
+    let diagnostic = err
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E104")
+        .unwrap_or_else(|| panic!("`{query}`: {err}"));
+    let help = diagnostic.help.as_deref().unwrap();
+    help.split('`').nth(1).unwrap().to_string()
+}
+
+#[test]
+fn ambiguity_help_keeps_a_negated_attribute_negated() {
+    let manifests = registry_packs(&["detr/rtdetr-v2", "yolo/coco", "face/emotion", "core/color"]);
+    for (query, expected) in [
+        ("smiling:person", "smiling detr:person"),
+        ("-smiling:person", "-(smiling detr:person)"),
+        (
+            "-smiling:person~0.6{2} @top",
+            "-(smiling detr:person~0.6{2} @top)",
+        ),
+        ("-(smiling:person)", "smiling detr:person"),
+        (
+            "-smiling:person near yolo:car",
+            "-(smiling detr:person near yolo:car)",
+        ),
+        (
+            "-yolo:car near smiling:person",
+            "-(yolo:car near smiling detr:person)",
+        ),
+        ("-person", "detr:person"),
+    ] {
+        let suggestion = first_suggestion(query, &manifests);
+        assert_eq!(suggestion, expected, "`{query}`");
+        let resolved = compile_query(&suggestion, &manifests)
+            .unwrap_or_else(|err| panic!("`{suggestion}`: {err}"));
+        // One negation of the whole clause, not `-smiling` and a required person.
+        assert_eq!(
+            matches!(resolved.expr, ResolvedExpr::Not { .. }),
+            suggestion.starts_with('-')
+        );
+    }
+
+    let resolved = compile_query("-(smiling detr:person)", &manifests).unwrap();
+    let ResolvedExpr::Not { inner } = resolved.expr else {
+        panic!()
+    };
+    let ResolvedExpr::Group { inner, .. } = *inner else {
+        panic!()
+    };
+    assert!(matches!(*inner, ResolvedExpr::Term(t) if attr_names(&t) == ["happy"]));
+}
+
+#[test]
+fn ambiguity_help_says_when_it_leaves_an_attribute_out() {
+    let manifests = registry_packs(&["detr/rtdetr-v2", "yolo/coco", "core/color"]);
+    let err = compile_query("red orange:person", &manifests).unwrap_err();
+    let help = err.diagnostics[0].help.clone().unwrap();
+    assert!(help.contains("`red detr:person`"), "{help}");
+    assert!(help.contains("`orange` cannot be combined"), "{help}");
 }
 
 #[test]
@@ -132,6 +195,47 @@ fn notes_name_every_ocr_and_open_vocab_pack_and_preferences_choose() {
 }
 
 #[test]
+fn the_preference_also_decides_for_the_example_tags_of_an_open_vocab_pack() {
+    let manifests = registry_packs(&["clip/open", "vllm/qwen25-vl"]);
+    let prefs = PackPreferences {
+        open_vocab: Some("vllm/qwen25-vl".into()),
+        ..Default::default()
+    };
+    for (query, chosen) in [
+        ("night", "vllm/qwen25-vl"),
+        ("-night", "vllm/qwen25-vl"),
+        ("semantic:night", "vllm/qwen25-vl"),
+        ("lighthouse", "vllm/qwen25-vl"),
+        // The prefix wins over the preference.
+        ("clip:night", "clip/open"),
+    ] {
+        let default = compile_query(query, &manifests).unwrap();
+        assert_eq!(default.requirements[0].package_id, "clip/open", "`{query}`");
+
+        let resolved = compile_query_with(query, &manifests, &prefs).unwrap();
+        assert_eq!(resolved.requirements.len(), 1);
+        assert_eq!(resolved.requirements[0].package_id, chosen, "`{query}`");
+    }
+    let resolved = compile_query_with("night", &manifests, &prefs).unwrap();
+    assert_eq!(resolved.requirements[0].open_vocab_prompts, ["night"]);
+    assert_eq!(notes(&resolved, ScopeNoteKind::PackChoice).len(), 1);
+    assert!(notes(&resolved, ScopeNoteKind::OpenVocabFallback).is_empty());
+
+    // Without a preference the pack that lists the tag still wins, even when another pack comes first.
+    let mut other_first = vec![manifest(
+        "my/clip",
+        "open_vocab",
+        "low",
+        "onnx-clip",
+        0.25,
+        "tags: []",
+    )];
+    other_first.extend(manifests);
+    let resolved = compile_query("night", &other_first).unwrap();
+    assert_eq!(resolved.requirements[0].package_id, "clip/open");
+}
+
+#[test]
 fn clip_prefix_uses_any_open_vocab_pack_when_there_is_no_clip_pack() {
     let mut manifests = starter();
     for query in [r#"clip:"x""#, r#"semantic:"x""#, "clip:x"] {
@@ -183,7 +287,22 @@ fn hint_explains_a_negated_adjective() {
         notes(&resolved, ScopeNoteKind::Hint).join("\n")
     };
     assert!(hints("-red car").contains("`-(red car)` or `-red:car`"));
-    assert!(hints("-red car near person").contains("`-red:car`"));
+    assert!(hints("-red car near person")
+        .contains("`-(red car near person)` or `-red:car near person`"));
+    assert!(hints("-red car{2} @top").contains("`-(red car{2} @top)` or `-red:car{2} @top`"));
+
+    // Every word of the object is named. `-gray:red car` would mean something else again.
+    for (query, rewrite) in [
+        ("-gray red car", "-(gray red car)"),
+        ("-gray red:car", "-(gray red:car)"),
+        ("-red yolo:car", "-(red yolo:car)"),
+    ] {
+        let hint = hints(query);
+        assert!(hint.starts_with(&format!("`{query}` means")), "{hint}");
+        assert!(hint.ends_with(&format!("write `{rewrite}`")), "{hint}");
+        let resolved = compile_query(rewrite, &starter()).unwrap();
+        assert!(matches!(resolved.expr, ResolvedExpr::Not { .. }));
+    }
     for query in ["-red, car", "-(red car)", "-red:car", "-blur car", "-red"] {
         assert_eq!(hints(query), "", "`{query}`");
     }

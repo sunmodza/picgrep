@@ -172,12 +172,14 @@ pub fn check_scope_with(
     prefs: &PackPreferences,
 ) -> Result<ResolvedQuery, DslError> {
     let mut checker = ScopeChecker {
+        source,
         manifests,
         vocab: Vocab { manifests },
         prefs,
         diagnostics: Vec::new(),
         notes: Vec::new(),
         req_map: BTreeMap::new(),
+        negated: None,
     };
 
     let normalized = normalize_expr(expr, manifests);
@@ -204,12 +206,16 @@ pub fn check_scope_with(
 }
 
 struct ScopeChecker<'a> {
+    source: &'a str,
     manifests: &'a [Manifest],
     vocab: Vocab<'a>,
     prefs: &'a PackPreferences,
     diagnostics: Vec<Diagnostic>,
     notes: Vec<ScopeNote>,
     req_map: BTreeMap<String, PackageRequirement>,
+    /// The term or relation directly after a `-`, while it is being resolved. The minus binds to one term, so a
+    /// suggestion of several words needs parentheses there.
+    negated: Option<Span>,
 }
 
 /// Side of a spatial relation, used to word the help text.
@@ -235,6 +241,20 @@ impl<'a> ScopeChecker<'a> {
             message,
             span,
         });
+    }
+
+    /// The query text of `span`.
+    fn text(&self, span: Span) -> &'a str {
+        self.source.get(span.start..span.end).unwrap_or_default()
+    }
+
+    /// Words a suggested rewrite so that it keeps its meaning: after a minus, `-(blur sofa)` instead of `blur sofa`.
+    fn suggest(&self, rewrite: String) -> String {
+        if self.negated.is_some() {
+            format!("`-({rewrite})`")
+        } else {
+            format!("`{rewrite}`")
+        }
     }
 
     fn register_requirement(
@@ -297,17 +317,21 @@ impl<'a> ScopeChecker<'a> {
                 Some(ResolvedExpr::And { items: out })
             }
             Expr::Not { inner, .. } => {
-                let inner = self.resolve_expr(inner)?;
+                let outer = self.negated.replace(inner.span());
+                let resolved = self.resolve_expr(inner);
+                self.negated = outer;
                 Some(ResolvedExpr::Not {
-                    inner: Box::new(inner),
+                    inner: Box::new(resolved?),
                 })
             }
             Expr::Group {
                 inner, quantifier, ..
             } => {
-                let inner = self.resolve_expr(inner)?;
+                let outer = self.negated.take();
+                let resolved = self.resolve_expr(inner);
+                self.negated = outer;
                 Some(ResolvedExpr::Group {
-                    inner: Box::new(inner),
+                    inner: Box::new(resolved?),
                     quantifier: *quantifier,
                 })
             }
@@ -343,9 +367,15 @@ impl<'a> ScopeChecker<'a> {
                 continue;
             }
             if let Some(object) = leading_object(&pair[1], self.vocab) {
-                let (adj, obj) = (&adjective.name, &object.name);
+                let adj = &adjective.name;
+                let rest = self.text(pair[1].span());
+                let mut rewrite = format!("`-({adj} {rest})`");
+                // `adj:` can only stand directly before a plain name.
+                if object.attrs.is_empty() && object.prefix.is_none() {
+                    rewrite.push_str(&format!(" or `-{adj}:{rest}`"));
+                }
                 let message = format!(
-                    "`-{adj} {obj}` means the image is not {adj} and has `{obj}`; to exclude a {adj} {obj} write `-({adj} {obj})` or `-{adj}:{obj}`"
+                    "`-{adj} {rest}` means the image is not {adj} and has `{rest}`; to exclude `{adj} {rest}` write {rewrite}"
                 );
                 self.note(ScopeNoteKind::Hint, Some(adj), *span, message);
             }
@@ -371,7 +401,8 @@ impl<'a> ScopeChecker<'a> {
                             "write `{name}` together with its object, e.g. `cat {relation} {name}:sofa`"
                         ),
                         _ => format!(
-                            "combine image-level tags with AND instead of `{relation}`, e.g. `{name} sofa`"
+                            "combine image-level tags with AND instead of `{relation}`, e.g. {}",
+                            self.suggest(format!("{name} sofa"))
                         ),
                     };
                     self.diagnostics.push(
@@ -505,40 +536,16 @@ impl<'a> ScopeChecker<'a> {
             return None;
         }
 
-        if term.quoted {
-            let takes_prompts = match &resolved {
-                Some(Prefix::Namespace(ns)) => {
-                    choose_open_vocab_pack(self.manifests, Some(ns), self.prefs).is_some()
-                }
-                _ => false,
+        let name = &term.name;
+        let Some(resolved) = resolved else {
+            let help = if !term.quoted {
+                "run `picgrep models` or `picgrep vocab` to inspect installed namespaces and attributes"
+                    .to_string()
+            } else if lower == "text" {
+                format!("write `text:` in lower case, e.g. `text:\"{name}\"`")
+            } else {
+                format!("install the package that provides `{prefix}:` (see `picgrep search {lower}`), or write `clip:\"{name}\"` for an open-vocabulary prompt or `text:\"{name}\"` to read words in the image")
             };
-            if !takes_prompts {
-                let label = if resolved.is_some() {
-                    format!("`{prefix}` is not the namespace of an open-vocabulary package")
-                } else {
-                    format!("no installed package has namespace `{prefix}`")
-                };
-                let help = if lower == "text" {
-                    format!("write `text:` in lower case, e.g. `text:\"{}\"`", term.name)
-                } else if self.declares_unquoted(resolved.as_ref(), &term.name) {
-                    format!("write `{prefix}:{}` without quotes, or `clip:\"{}\"` for an open-vocabulary prompt", term.name, term.name)
-                } else {
-                    format!("write `clip:\"{}\"` for an open-vocabulary prompt or `text:\"{}\"` to read words in the image", term.name, term.name)
-                };
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "E103",
-                        format!("`{prefix}:` cannot take a quoted prompt"),
-                        term.span,
-                        label,
-                    )
-                    .with_help(help),
-                );
-                return None;
-            }
-        }
-
-        if resolved.is_none() {
             self.diagnostics.push(
                 Diagnostic::new(
                     "E103",
@@ -546,18 +553,44 @@ impl<'a> ScopeChecker<'a> {
                     term.span,
                     format!("no installed package has namespace `{prefix}` and no enricher provides attribute `{prefix}`"),
                 )
-                .with_help("run `picgrep models` or `picgrep vocab` to inspect installed namespaces and attributes"),
+                .with_help(help),
             );
+            return None;
+        };
+
+        let takes_prompts = match &resolved {
+            Prefix::Namespace(ns) => {
+                choose_open_vocab_pack(self.manifests, Some(ns), self.prefs).is_some()
+            }
+            Prefix::Attribute => false,
+        };
+        if term.quoted && !takes_prompts {
+            let help = if lower == "text" {
+                format!("write `text:` in lower case, e.g. `text:\"{name}\"`")
+            } else if self.declares_unquoted(&resolved, name) {
+                format!("write `{prefix}:{name}` without quotes, or `clip:\"{name}\"` for an open-vocabulary prompt")
+            } else {
+                format!("write `clip:\"{name}\"` for an open-vocabulary prompt or `text:\"{name}\"` to read words in the image")
+            };
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "E103",
+                    format!("`{prefix}:` cannot take a quoted prompt"),
+                    term.span,
+                    format!("`{prefix}` is not the namespace of an open-vocabulary package"),
+                )
+                .with_help(help),
+            );
+            return None;
         }
-        resolved
+        Some(resolved)
     }
 
     /// Returns `true` if `prefix:name` is a class or tag that only needs the quotes removed.
-    fn declares_unquoted(&self, prefix: Option<&Prefix>, name: &str) -> bool {
+    fn declares_unquoted(&self, prefix: &Prefix, name: &str) -> bool {
         let namespace = match prefix {
-            Some(Prefix::Namespace(ns)) => Some(ns.as_str()),
-            Some(Prefix::Attribute) => None,
-            None => return false,
+            Prefix::Namespace(ns) => Some(ns.as_str()),
+            Prefix::Attribute => None,
         };
         is_identifier(name)
             && known_spelling(self.manifests, name, |m| accepts_namespace(m, namespace)).is_some()
@@ -576,16 +609,20 @@ impl<'a> ScopeChecker<'a> {
             .iter()
             .filter(|m| accepts_namespace(m, namespace) && m.supports_term(name))
             .collect();
-        if declared.len() < 2 {
-            return declared;
-        }
-
-        // Open-vocabulary packs share their example tags (`outdoor`), so the prompt rules pick one of them.
-        if declared.iter().all(|m| m.role == Role::OpenVocab) {
+        // The tags of an open-vocabulary pack (`outdoor`) are only example prompts that every such pack can score.
+        // So the preference decides, and without one the first pack that lists the tag.
+        if !declared.is_empty() && declared.iter().all(|m| m.role == Role::OpenVocab) {
+            let others = self
+                .manifests
+                .iter()
+                .filter(|m| !declared.iter().any(|d| d.id == m.id));
             return self
-                .pick_open_vocab(declared, namespace, term.span)
+                .pick_open_vocab(declared.iter().copied().chain(others), namespace, term.span)
                 .into_iter()
                 .collect();
+        }
+        if declared.len() < 2 {
+            return declared;
         }
 
         let mut candidates = narrow_candidates(&declared);
@@ -622,17 +659,29 @@ impl<'a> ScopeChecker<'a> {
 
     fn report_ambiguous(&mut self, term: &TermExpr, attrs: &[String], candidates: &[&Manifest]) {
         // `smiling:yolo:person` is not valid, but the adjective can stand in front: `smiling yolo:person`.
-        let adjectives = if attrs.iter().all(|a| self.vocab.is_adjective(a)) {
-            attrs.iter().map(|a| format!("{a} ")).collect::<String>()
-        } else {
-            String::new()
-        };
+        let (adjectives, dropped): (Vec<&String>, Vec<&String>) =
+            attrs.iter().partition(|a| self.vocab.is_adjective(a));
+        let adjectives: String = adjectives.iter().map(|a| format!("{a} ")).collect();
         let suggestions = candidates
             .iter()
-            .map(|m| format!("`{adjectives}{}:{}`", m.namespace(), term.name))
+            .map(|m| {
+                let rewrite = format!("{adjectives}{}:{}", m.namespace(), term.name);
+                match self.negated {
+                    // `-smiling yolo:person` would require a person, so show the whole negated clause.
+                    Some(clause) if !adjectives.is_empty() => {
+                        self.suggest(self.replace_name(clause, term, &rewrite))
+                    }
+                    _ => format!("`{rewrite}`"),
+                }
+            })
             .collect::<Vec<_>>()
             .join(" or ");
         let mut help = format!("disambiguate with a namespace, e.g. {suggestions}");
+        if let Some(attr) = dropped.first() {
+            help.push_str(&format!(
+                "; `{attr}` cannot be combined with a namespace, so this leaves it out"
+            ));
+        }
         if attrs.is_empty() && candidates.iter().any(|m| m.role == Role::Enricher) {
             help.push_str(&format!(
                 "; for an object with this colour or attribute write `{0}:<object>`, e.g. `{0}:cat`",
@@ -652,6 +701,18 @@ impl<'a> ScopeChecker<'a> {
             )
             .with_help(help),
         );
+    }
+
+    /// The query text of `clause` with `prefix:name` of `term` replaced. Counts, anchors and the rest of a relation stay.
+    fn replace_name(&self, clause: Span, term: &TermExpr, rewrite: &str) -> String {
+        let written = match &term.prefix {
+            Some(prefix) => format!("{prefix}:{}", term.name),
+            None => term.name.clone(),
+        };
+        let before = self.text(Span::new(clause.start, term.span.start));
+        let after = self.text(Span::new(term.span.end, clause.end));
+        let replaced = self.text(term.span).replacen(&written, rewrite, 1);
+        format!("{before}{replaced}{after}")
     }
 
     fn resolve_term(&mut self, term: &TermExpr, in_spatial: bool) -> Option<ResolvedTerm> {
@@ -779,13 +840,17 @@ impl<'a> ScopeChecker<'a> {
         let (role, name) = (manifest.role, &term.name);
         if !role.supports_spatial() {
             if let Some(anchor) = term.anchors.first() {
-                let help = if role == Role::Enricher {
+                let advice = if role == Role::Enricher {
                     format!(
-                        "put the anchor after the object, e.g. `{name} cup {anchor}`, or remove it"
+                        "put the anchor after the object, e.g. {}, or remove it",
+                        self.suggest(format!("{name} cup {anchor}"))
                     )
                 } else {
-                    format!("remove the `@anchor` or use a detector class instead; if the anchor is on a group, move `{name}` outside the parentheses")
+                    "remove the `@anchor` or use a detector class instead".to_string()
                 };
+                let help = format!(
+                    "{advice}; if the anchor is on a group, move `{name}` outside the parentheses"
+                );
                 self.diagnostics.push(
                     Diagnostic::new(
                         "E106",
@@ -820,7 +885,10 @@ impl<'a> ScopeChecker<'a> {
             let help = if role == Role::OpenVocab {
                 format!("for an open-vocabulary idea write `clip:\"{attr} {name}\"`")
             } else {
-                format!("to test both for the whole image write `{attr}, {name}`")
+                format!(
+                    "to test both for the whole image write {}",
+                    self.suggest(format!("{attr}, {name}"))
+                )
             };
             self.diagnostics.push(
                 Diagnostic::new(
