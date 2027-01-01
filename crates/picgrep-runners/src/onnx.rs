@@ -806,8 +806,9 @@ impl Runner for OnnxClassifierRunner {
     }
 }
 
-/// The number of class scores per image in a classifier output of shape `[B, C]`. Exports that keep
-/// the spatial dimensions, such as `[B, C, 1, 1]`, mean the same.
+/// The number of class scores per image in a classifier output of shape `[B, C]`. Exports with more
+/// dimensions of size 1, such as `[B, C, 1, 1]` or `[B, 1, C]`, mean the same, and so does `[C]` for
+/// one image.
 pub(crate) fn class_count(
     shape: &[i64],
     data_len: usize,
@@ -820,8 +821,14 @@ pub(crate) fn class_count(
         }
         dims = rest;
     }
-    match *dims {
-        [b, c] if b == batch as i64 && c > 0 && data_len == batch * c as usize => Ok(c as usize),
+    match (dims.first(), dims.last()) {
+        (Some(&b), Some(&c))
+            if c > 0
+                && data_len == batch * c as usize
+                && (batch == 1 || b == batch as i64) =>
+        {
+            Ok(c as usize)
+        }
         _ => Err(RunnerError::Onnx(format!(
             "unexpected classifier output shape {shape:?} for {batch} image(s) (expected [batch, classes])"
         ))),
@@ -1886,14 +1893,19 @@ fn yolo_layout(
     decode_grid: bool,
 ) -> Option<YoloLayout> {
     let (attrs_v8, attrs_v5_yolox) = (4 + num_classes, 5 + num_classes);
-    if dims[1] == attrs_v8 {
-        Some(YoloLayout::ChannelsFirst)
-    } else if dims[2] == 6 && !decode_grid && rows_are_end_to_end(slice, num_classes, conf_floor) {
-        // With one or two classes the row length alone also fits the two heads below.
+    if decode_grid {
+        // Only YOLOX has this grid, so any other row length means a wrong class list.
+        return (dims[2] == attrs_v5_yolox).then_some(YoloLayout::Objectness);
+    }
+    if dims[2] == 6 && rows_are_end_to_end(slice, num_classes, conf_floor) {
+        // With one or two classes the row length alone also fits two of the heads below, and a short
+        // list can have as many rows as the first one has channels.
         Some(YoloLayout::EndToEnd)
+    } else if dims[1] == attrs_v8 {
+        Some(YoloLayout::ChannelsFirst)
     } else if dims[2] == attrs_v8 {
         Some(YoloLayout::Rows)
-    } else if dims[2] == attrs_v5_yolox || (decode_grid && dims[2] > 5) {
+    } else if dims[2] == attrs_v5_yolox {
         Some(YoloLayout::Objectness)
     } else if dims[2] == 6 {
         Some(YoloLayout::EndToEnd)
@@ -1903,16 +1915,18 @@ fn yolo_layout(
 }
 
 /// Whether six-value rows hold corners, a score and a class number. Other heads have thousands of
-/// rows and fractional scores in the last column.
+/// rows and fractional scores in the last column. Unused rows may be filled with -1. Rows with a low
+/// score still count, because in a transposed head with two classes that column belongs to one class only.
 fn rows_are_end_to_end(slice: &[f32], num_classes: usize, conf_floor: f32) -> bool {
     const MAX_ROWS: usize = 1000;
     slice.len() <= MAX_ROWS * 6
         && slice.as_chunks::<6>().0.iter().all(|row| {
             let (score, class_id) = (row[4], row[5]);
-            (0.0..=1.0).contains(&score)
-                && class_id.fract() == 0.0
-                && (0.0..num_classes as f32).contains(&class_id)
-                && (score < conf_floor || (row[2] > row[0] && row[3] > row[1]))
+            score < 0.0
+                || ((0.0..=1.0).contains(&score)
+                    && class_id.fract() == 0.0
+                    && (0.0..num_classes as f32).contains(&class_id)
+                    && (score < conf_floor || (row[2] > row[0] && row[3] > row[1])))
         })
 }
 
@@ -1929,10 +1943,17 @@ fn check_yolo_output(
 ) -> Result<(), RunnerError> {
     let c = classes.len();
     let misfit = || {
+        let expected = if preprocess.decode_grid {
+            format!("{} attributes with `decode_grid`", 5 + c)
+        } else {
+            format!(
+                "{} or {} attributes, or 6 for end-to-end models",
+                4 + c,
+                5 + c
+            )
+        };
         RunnerError::Onnx(format!(
-            "output shape {dims:?} does not fit {c} classes (expected {} or {} attributes, or 6 for end-to-end models); check `classes` in the manifest",
-            4 + c,
-            5 + c
+            "output shape {dims:?} does not fit {c} classes (expected {expected}); check `classes` in the manifest"
         ))
     };
     if dims.len() != 3 || c == 0 {
@@ -2480,6 +2501,39 @@ mod tests {
     }
 
     #[test]
+    fn end_to_end_rows_may_be_padded_with_negative_values() {
+        for classes in [1, 2, 3] {
+            let last = classes - 1;
+            let expected = [(format!("class{last}"), 0.9, [64, 64, 320, 320])];
+            // Exports with a dynamic row count can have as many rows as a YOLOv8 head has channels.
+            for rows in [300, 4 + classes, 1] {
+                for padding in [-1.0, 0.0] {
+                    let mut data = vec![padding; rows * 6];
+                    data[..6].copy_from_slice(&[64.0, 64.0, 320.0, 320.0, 0.9, last as f32]);
+                    assert_eq!(
+                        decode([1, rows, 6], &data, classes),
+                        expected,
+                        "{classes} classes, {rows} rows, padding {padding}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Column 4 is the score of the first class here, so an image with the second class only has no row whose
+    /// "score" reaches the floor.
+    #[test]
+    fn a_short_transposed_head_with_two_classes_is_not_end_to_end() {
+        let anchors = 336;
+        let mut rows = [10.0, 10.0, 8.0, 8.0, 0.001, 0.002].repeat(anchors);
+        rows[..6].copy_from_slice(&[320.0, 320.0, 64.0, 128.0, 0.1, 0.9]);
+        assert_eq!(
+            decode([1, anchors, 6], &rows, 2),
+            [("class1".to_string(), 0.9, [288, 256, 352, 384])]
+        );
+    }
+
+    #[test]
     fn six_values_per_anchor_still_mean_yolov8_or_yolov5_in_real_heads() {
         let anchors = 8400;
         let (cx, cy, w, h) = (320.0, 320.0, 64.0, 128.0);
@@ -2524,6 +2578,21 @@ mod tests {
         assert!(check([1, 8400, 6], &[0.0; 50_400], 1, true).is_ok());
         let error = check([1, 100, 6], &[0.0; 600], 1, true).unwrap_err();
         assert!(error.contains("decode_grid"), "{error}");
+
+        // The grid leaves no doubt about the layout, so the class count has to match exactly.
+        let yolox = vec![0.0; 8400 * 85];
+        assert!(check([1, 8400, 85], &yolox, 80, true).is_ok());
+        for classes in [3, 81] {
+            let error = check([1, 8400, 85], &yolox, classes, true).unwrap_err();
+            let (misfit, expected) = (
+                format!("does not fit {classes} classes"),
+                format!("expected {} attributes", 5 + classes),
+            );
+            assert!(
+                error.contains(&misfit) && error.contains(&expected),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -2536,8 +2605,15 @@ mod tests {
         assert_eq!(count(&[1, 1, 1, 1], 1, 1), Some(1));
         assert_eq!(count(&[2, 3], 5, 2), None);
         assert_eq!(count(&[1, 3], 3, 2), None);
+        // Or with leading dimensions of size 1.
+        assert_eq!(count(&[3], 3, 1), Some(3));
+        assert_eq!(count(&[1, 1, 3], 3, 1), Some(3));
+        assert_eq!(count(&[1, 1, 1, 3], 3, 1), Some(3));
+        assert_eq!(count(&[2, 1, 3], 6, 2), Some(3));
         assert_eq!(count(&[1, 3, 7, 7], 147, 1), None);
-        assert_eq!(count(&[3], 3, 1), None);
+        assert_eq!(count(&[1, 2, 3], 6, 1), None);
+        assert_eq!(count(&[3, 2], 6, 2), None);
+        assert_eq!(count(&[1, 0], 0, 1), None);
         assert_eq!(count(&[], 1, 1), None);
     }
 

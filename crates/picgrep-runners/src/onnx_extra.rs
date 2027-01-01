@@ -1205,7 +1205,7 @@ impl Runner for OnnxPoseRunner {
                 Vec::new()
             };
 
-            let mut tag_set: HashMap<String, f32> = HashMap::new();
+            let mut tag_set: BTreeMap<String, f32> = BTreeMap::new();
             for d in &dets {
                 for attr in &d.attrs {
                     let e = tag_set.entry(attr.clone()).or_insert(0.0);
