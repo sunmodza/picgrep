@@ -2060,6 +2060,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for file in [
             "README.md",
+            "docs/ARCHITECTURE.md",
             "skills/picgrep/references/dsl-and-errors.md",
             ".agents/skills/picgrep/references/dsl-and-errors.md",
         ] {

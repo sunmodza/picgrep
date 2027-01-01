@@ -1,9 +1,30 @@
-﻿$ErrorActionPreference = "Stop"
+﻿<#
+Runs tasks T1 to T7+ and part of the 1,000-image table of docs/COMPARISON.md.
 
-$scratch     = "C:\Users\User\.gemini\antigravity\brain\5b24c13d-e6e8-4f12-8dda-bf5e05a47358\scratch"
-$picgrepExe  = "d:\projects\picgrep\target\release\picgrep.exe"
-$rclipExe    = Join-Path $scratch "competitors\rclip\rclip-x86_64-pc-windows-msvc\rclip.exe"
-$czkawkaExe  = Join-Path $scratch "competitors\windows_czkawka_cli.exe"
+The script downloads no datasets and no competitor tools. Supply them under -DataRoot:
+  coco128_raw\coco128\images\train2017   COCO128 photos
+  coco128_raw\coco128\labels\train2017   COCO128 YOLO labels
+  coco_bench_suite\qa_invoice_120         120 photos, matches named 04_person_inv_*
+  coco_bench_suite\ecommerce_120          120 photos, matches named 04_prod_sale_*
+  bench_suite\playwright_120              120 screenshots, matches named 03_top_err500_*
+  bench_suite\scale_1000                  1,000 different JPEGs
+  vgbench_t6_sim65                        65 photos with img_000.jpg and five dup_* copies
+
+Not covered: the 1,000-image rows for CLIP with picgrep and for yolo/coco-nano.
+#>
+param(
+  [string]$DataRoot = (Join-Path $PSScriptRoot "data"),
+  [string]$Picgrep = (Join-Path $PSScriptRoot "..\target\release\picgrep.exe"),
+  [string]$Rclip = "",
+  [string]$Czkawka = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+$scratch     = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataRoot)
+$picgrepExe  = $Picgrep
+$rclipExe    = if ($Rclip) { $Rclip } else { Join-Path $scratch "competitors\rclip\rclip-x86_64-pc-windows-msvc\rclip.exe" }
+$czkawkaExe  = if ($Czkawka) { $Czkawka } else { Join-Path $scratch "competitors\windows_czkawka_cli.exe" }
 
 $cocoImgDir  = Join-Path $scratch "coco128_raw\coco128\images\train2017"
 $cocoLblDir  = Join-Path $scratch "coco128_raw\coco128\labels\train2017"
@@ -13,6 +34,22 @@ $uiDir       = Join-Path $scratch "bench_suite\playwright_120"
 $t6Dir       = Join-Path $scratch "vgbench_t6_sim65"
 $s1000Dir    = Join-Path $scratch "bench_suite\scale_1000"
 $outJson     = Join-Path $scratch "vgbench_results.json"
+
+$missing = @(@($cocoImgDir, $cocoLblDir, $qaDir, $ecDir, $uiDir, $t6Dir, $s1000Dir) | Where-Object { -not (Test-Path $_ -PathType Container) })
+$missing += @(@($picgrepExe, $rclipExe, $czkawkaExe) | Where-Object { -not (Test-Path $_ -PathType Leaf) })
+if ($missing.Count -gt 0) {
+  Write-Host "These datasets or tools are missing:"
+  $missing | ForEach-Object { Write-Host "  $_" }
+  Write-Host "Pass -DataRoot, -Picgrep, -Rclip and -Czkawka. The top of this script lists the expected folders."
+  exit 1
+}
+$picgrepExe = (Resolve-Path $picgrepExe).Path
+$rclipExe   = (Resolve-Path $rclipExe).Path
+$czkawkaExe = (Resolve-Path $czkawkaExe).Path
+
+# A separate picgrep folder, so that the packs and the cache of the user stay as they are.
+$env:PICGREP_HOME = Join-Path $scratch "picgrep_home"
+Write-Warning "rclip has one index per user. This script deletes it, so rclip will index your own photos again."
 
 function Run-Proc([string]$Exe, [string[]]$ArgsList, [string]$WorkDir = "") {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -47,6 +84,21 @@ function Run-Proc([string]$Exe, [string[]]$ArgsList, [string]$WorkDir = "") {
   }
 }
 
+# A program that failed must stop the run: its empty output would count as a score of 0.
+function Run-Checked([string]$Exe, [string[]]$ArgsList, [string]$WorkDir, [int[]]$Allowed) {
+  $run = Run-Proc $Exe $ArgsList $WorkDir
+  if ($Allowed -notcontains $run.ExitCode) {
+    throw "$Exe $($ArgsList -join ' ') failed with exit code $($run.ExitCode):`n$($run.Stderr)"
+  }
+  return $run
+}
+
+# picgrep gives 1 when no image matches.
+function Run-Picgrep([string[]]$ArgsList) { Run-Checked $picgrepExe $ArgsList "" @(0, 1) }
+function Run-Rclip([string[]]$ArgsList, [string]$WorkDir) { Run-Checked $rclipExe $ArgsList $WorkDir @(0) }
+# czkawka gives 11 when it finds similar images.
+function Run-Czkawka([string[]]$ArgsList) { Run-Checked $czkawkaExe $ArgsList "" @(0, 11) }
+
 function Clear-RclipDb {
   foreach ($dbDir in @((Join-Path $env:APPDATA "rclip"), (Join-Path $env:LOCALAPPDATA "rclip"))) {
     if (Test-Path $dbDir) {
@@ -57,6 +109,7 @@ function Clear-RclipDb {
 
 function Clear-PicgrepCache {
   & $picgrepExe cache clear | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "picgrep could not clear its cache" }
 }
 
 function Ensure-OnlyYolo([string]$targetPkg) {
@@ -65,7 +118,9 @@ function Ensure-OnlyYolo([string]$targetPkg) {
     if ($p -ne $targetPkg) { & $picgrepExe remove $p 2>$null | Out-Null }
   }
   & $picgrepExe install $targetPkg 2>$null | Out-Null
+  $code = $LASTEXITCODE
   $ErrorActionPreference = $prev
+  if ($code -ne 0) { throw "picgrep could not install $targetPkg" }
 }
 
 function Eval-Metrics([string[]]$PredNames, [string[]]$GtNames) {
@@ -116,7 +171,7 @@ foreach ($f in (Get-ChildItem $cocoLblDir -File | Sort-Object Name)) {
 
 $gtT3 = @(Get-ChildItem $uiDir -File | Where-Object { $_.Name -like "03_top_err500_*" } | ForEach-Object { $_.Name })
 $gtT4 = @(Get-ChildItem $qaDir -File | Where-Object { $_.Name -like "04_person_inv_*" } | ForEach-Object { $_.Name })
-$gtT5 = @(Get-ChildItem $ecDir -File | Where-Object { $_.Name -like "01_blur_*" -or $_.Name -like "04_prod_sale_*" } | ForEach-Object { $_.Name })
+$gtT5 = @(Get-ChildItem $ecDir -File | Where-Object { $_.Name -like "04_prod_sale_*" } | ForEach-Object { $_.Name })
 $gtT6 = @("img_000.jpg", "dup_01_rejpeg.jpg", "dup_02_resize75.jpg", "dup_03_crop6pct.jpg", "dup_04_bright.jpg", "dup_05_watermark.jpg")
 
 $report = [ordered]@{
@@ -125,6 +180,11 @@ $report = [ordered]@{
   speed_scale = [ordered]@{}
 }
 
+Write-Host "Installing the picgrep packs into $env:PICGREP_HOME (downloads them on the first run)"
+foreach ($pack in @("core/quality", "core/color", "ocr/rapid", "clip/open")) {
+  & $picgrepExe install $pack | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "picgrep could not install $pack" }
+}
 Ensure-OnlyYolo "yolo/coco"
 
 # ==============================================================================
@@ -132,15 +192,15 @@ Ensure-OnlyYolo "yolo/coco"
 # ==============================================================================
 Write-Host "`n=== T1: Exact Object Counting (GT=$($gtT1.Count)/128) ==="
 Clear-PicgrepCache
-$pgT1Cold = Run-Proc $picgrepExe @("-r", "-l", "person{2}", $cocoImgDir)
-$pgT1Warm = Run-Proc $picgrepExe @("-r", "-l", "person{2}", $cocoImgDir)
+$pgT1Cold = Run-Picgrep @("-r", "-l", "person{2}", $cocoImgDir)
+$pgT1Warm = Run-Picgrep @("-r", "-l", "person{2}", $cocoImgDir)
 $pgT1Names = Parse-NamesFromLines $pgT1Cold.Stdout
 $pgT1Met = Eval-Metrics $pgT1Names $gtT1
 
 Clear-RclipDb
-$rcT1Cold = Run-Proc $rclipExe @("--json", "-t", "$($gtT1.Count)", "two people") $cocoImgDir
-$rcT1Warm = Run-Proc $rclipExe @("--json", "-t", "$($gtT1.Count)", "two people") $cocoImgDir
-$rcT1WarmN = Run-Proc $rclipExe @("--json", "-n", "-t", "$($gtT1.Count)", "two people") $cocoImgDir
+$rcT1Cold = Run-Rclip @("--json", "-t", "$($gtT1.Count)", "two people") $cocoImgDir
+$rcT1Warm = Run-Rclip @("--json", "-t", "$($gtT1.Count)", "two people") $cocoImgDir
+$rcT1WarmN = Run-Rclip @("--json", "-n", "-t", "$($gtT1.Count)", "two people") $cocoImgDir
 $rcT1Names = Parse-NamesFromRclipJson $rcT1Cold.Stdout
 $rcT1Met = Eval-Metrics $rcT1Names $gtT1
 
@@ -156,12 +216,12 @@ $report.tasks.T1_counting = [ordered]@{
 # T2: Strict Negation (`person -car -bus -truck` on 128 COCO128 — warm index already ready!)
 # ==============================================================================
 Write-Host "`n=== T2: Strict Negation (GT=$($gtT2.Count)/128, Forbidden Vehicles=$($gtT2Forbidden.Count)) ==="
-$pgT2 = Run-Proc $picgrepExe @("-r", "-l", "person -car -bus -truck", $cocoImgDir)
+$pgT2 = Run-Picgrep @("-r", "-l", "person -car -bus -truck", $cocoImgDir)
 $pgT2Names = Parse-NamesFromLines $pgT2.Stdout
 $pgT2Met = Eval-Metrics $pgT2Names $gtT2
 $pgT2Leak = @($pgT2Names | Where-Object { $gtT2Forbidden -contains $_ }).Count
 
-$rcT2 = Run-Proc $rclipExe @("--json", "-n", "-t", "$($gtT2.Count)", "person", "-", "car", "-", "bus", "-", "truck") $cocoImgDir
+$rcT2 = Run-Rclip @("--json", "-n", "-t", "$($gtT2.Count)", "person", "-", "car", "-", "bus", "-", "truck") $cocoImgDir
 $rcT2Names = Parse-NamesFromRclipJson $rcT2.Stdout
 $rcT2Met = Eval-Metrics $rcT2Names $gtT2
 $rcT2Leak = @($rcT2Names | Where-Object { $gtT2Forbidden -contains $_ }).Count
@@ -178,23 +238,32 @@ $report.tasks.T2_negation = [ordered]@{
 # T7: Open-Ended Semantic Concept (Honest Test Where CLIP / rclip Shines!)
 # ==============================================================================
 Write-Host "`n=== T7: Open-Ended Semantic Concept (Wildlife GT=$($gtT7Wild.Count), Sports GT=$($gtT7Sports.Count)) ==="
-$rcT7Wild = Run-Proc $rclipExe @("--json", "-n", "-t", "$($gtT7Wild.Count)", "wild animals in nature") $cocoImgDir
+$rcT7Wild = Run-Rclip @("--json", "-n", "-t", "$($gtT7Wild.Count)", "wild animals in nature") $cocoImgDir
 $rcT7WildMet = Eval-Metrics (Parse-NamesFromRclipJson $rcT7Wild.Stdout) $gtT7Wild
 
-$rcT7Sp = Run-Proc $rclipExe @("--json", "-n", "-t", "$($gtT7Sports.Count)", "outdoor sports and recreation") $cocoImgDir
+$rcT7Sp = Run-Rclip @("--json", "-n", "-t", "$($gtT7Sports.Count)", "outdoor sports and recreation") $cocoImgDir
 $rcT7SpMet = Eval-Metrics (Parse-NamesFromRclipJson $rcT7Sp.Stdout) $gtT7Sports
 
-# picgrep with explicit class enumeration (cannot take abstract phrase without clip/open or vLLM)
-$pgT7Wild = Run-Proc $picgrepExe @("-r", "-l", "elephant | bear | zebra | giraffe", $cocoImgDir)
+# The first picgrep query is cold: no CLIP vector is cached yet.
+$pgT7Wild = Run-Picgrep @("-r", "-l", "--top", "$($gtT7Wild.Count)", 'clip:"wild animals in nature"', $cocoImgDir)
+$pgT7WildWarm = Run-Picgrep @("-r", "-l", "--top", "$($gtT7Wild.Count)", 'clip:"wild animals in nature"', $cocoImgDir)
 $pgT7WildMet = Eval-Metrics (Parse-NamesFromLines $pgT7Wild.Stdout) $gtT7Wild
+$pgT7Sp = Run-Picgrep @("-r", "-l", "--top", "$($gtT7Sports.Count)", 'clip:"outdoor sports and recreation"', $cocoImgDir)
+$pgT7SpMet = Eval-Metrics (Parse-NamesFromLines $pgT7Sp.Stdout) $gtT7Sports
+$pgT7Hybrid = Run-Picgrep @("-r", "-l", "--top", "10", '-blur clip:"wild animals in nature" -person', $cocoImgDir)
+$pgT7HybridNames = Parse-NamesFromLines $pgT7Hybrid.Stdout
 
 Write-Host "  rclip  (1-phrase 'wild animals in nature')     : F1=$($rcT7WildMet.f1) (P=$($rcT7WildMet.precision) R=$($rcT7WildMet.recall)) | Warm(-n)=$($rcT7Wild.WallMs)ms"
 Write-Host "  rclip  (1-phrase 'outdoor sports & recreation'): F1=$($rcT7SpMet.f1) (P=$($rcT7SpMet.precision) R=$($rcT7SpMet.recall)) | Warm(-n)=$($rcT7Sp.WallMs)ms"
-Write-Host "  picgrep (explicit 'elephant|bear|zebra|giraffe'): F1=$($pgT7WildMet.f1) (P=$($pgT7WildMet.precision) R=$($pgT7WildMet.recall)) | Warm=$($pgT7Wild.WallMs)ms (abstract prompt unsupported without CLIP/vLLM)"
+Write-Host "  picgrep (clip:`"wild animals in nature`")        : F1=$($pgT7WildMet.f1) (P=$($pgT7WildMet.precision) R=$($pgT7WildMet.recall)) | Cold=$($pgT7Wild.WallMs)ms Warm=$($pgT7WildWarm.WallMs)ms"
+Write-Host "  picgrep (clip:`"outdoor sports and recreation`") : F1=$($pgT7SpMet.f1) (P=$($pgT7SpMet.precision) R=$($pgT7SpMet.recall)) | Warm=$($pgT7Sp.WallMs)ms"
+Write-Host "  picgrep (T7+ hybrid: CLIP, -blur, -person)       : $($pgT7HybridNames.Count) photos | Warm=$($pgT7Hybrid.WallMs)ms"
 $report.tasks.T7_open_semantic = [ordered]@{
   rclip_wildlife = [ordered]@{ metrics = $rcT7WildMet; warm_no_idx_ms = $rcT7Wild.WallMs }
   rclip_sports   = [ordered]@{ metrics = $rcT7SpMet; warm_no_idx_ms = $rcT7Sp.WallMs }
-  picgrep_explicit_wildlife = [ordered]@{ metrics = $pgT7WildMet; warm_ms = $pgT7Wild.WallMs }
+  picgrep_clip_wildlife = [ordered]@{ metrics = $pgT7WildMet; cold_ms = $pgT7Wild.WallMs; warm_ms = $pgT7WildWarm.WallMs }
+  picgrep_clip_sports   = [ordered]@{ metrics = $pgT7SpMet; warm_ms = $pgT7Sp.WallMs }
+  picgrep_hybrid_top10  = [ordered]@{ files = $pgT7HybridNames; warm_ms = $pgT7Hybrid.WallMs }
 }
 
 # ==============================================================================
@@ -202,13 +271,13 @@ $report.tasks.T7_open_semantic = [ordered]@{
 # ==============================================================================
 Write-Host "`n=== T3: Spatial Anchor + OCR UI Regression (GT=$($gtT3.Count)/120) ==="
 Clear-PicgrepCache
-$pgT3Cold = Run-Proc $picgrepExe @("-r", "-l", "-dark text:/Error 500/ @top", $uiDir)
-$pgT3Warm = Run-Proc $picgrepExe @("-r", "-l", "-dark text:/Error 500/ @top", $uiDir)
+$pgT3Cold = Run-Picgrep @("-r", "-l", "-dark text:/Error 500/ @top", $uiDir)
+$pgT3Warm = Run-Picgrep @("-r", "-l", "-dark text:/Error 500/ @top", $uiDir)
 $pgT3Met = Eval-Metrics (Parse-NamesFromLines $pgT3Cold.Stdout) $gtT3
 
 Clear-RclipDb
-$rcT3Cold = Run-Proc $rclipExe @("--json", "-t", "$($gtT3.Count)", "light dashboard with Error 500 at the top", "-", "dark mode") $uiDir
-$rcT3WarmN = Run-Proc $rclipExe @("--json", "-n", "-t", "$($gtT3.Count)", "light dashboard with Error 500 at the top", "-", "dark mode") $uiDir
+$rcT3Cold = Run-Rclip @("--json", "-t", "$($gtT3.Count)", "light dashboard with Error 500 at the top", "-", "dark mode") $uiDir
+$rcT3WarmN = Run-Rclip @("--json", "-n", "-t", "$($gtT3.Count)", "light dashboard with Error 500 at the top", "-", "dark mode") $uiDir
 $rcT3Met = Eval-Metrics (Parse-NamesFromRclipJson $rcT3Cold.Stdout) $gtT3
 
 Write-Host "  picgrep: F1=$($pgT3Met.f1) (P=$($pgT3Met.precision) R=$($pgT3Met.recall) TP=$($pgT3Met.tp)/$($gtT3.Count)) | Cold=$($pgT3Cold.WallMs)ms Warm=$($pgT3Warm.WallMs)ms"
@@ -224,19 +293,19 @@ $report.tasks.T3_spatial_ui_ocr = [ordered]@{
 # ==============================================================================
 Write-Host "`n=== T4: OCR Regex + Quality + Object QA (GT=$($gtT4.Count)/120) ==="
 Clear-PicgrepCache
-$pgT4SCold = Run-Proc $picgrepExe @("-r", "-l", "-blur person text:/INV-\d+/", $qaDir)
-$pgT4SWarm = Run-Proc $picgrepExe @("-r", "-l", "-blur person text:/INV-\d+/", $qaDir)
+$pgT4SCold = Run-Picgrep @("-r", "-l", "-blur person text:/INV-\d+/", $qaDir)
+$pgT4SWarm = Run-Picgrep @("-r", "-l", "-blur person text:/INV-\d+/", $qaDir)
 $pgT4SMet = Eval-Metrics (Parse-NamesFromLines $pgT4SCold.Stdout) $gtT4
 
 Ensure-OnlyYolo "yolo/coco-nano"
 Clear-PicgrepCache
-$pgT4NCold = Run-Proc $picgrepExe @("-r", "-l", "-blur person text:/INV-\d+/", $qaDir)
+$pgT4NCold = Run-Picgrep @("-r", "-l", "-blur person text:/INV-\d+/", $qaDir)
 $pgT4NMet = Eval-Metrics (Parse-NamesFromLines $pgT4NCold.Stdout) $gtT4
 Ensure-OnlyYolo "yolo/coco"
 
 Clear-RclipDb
-$rcT4Cold = Run-Proc $rclipExe @("--json", "-t", "$($gtT4.Count)", "sharp photo of a person with INV-2026 text label", "-", "blurry") $qaDir
-$rcT4WarmN = Run-Proc $rclipExe @("--json", "-n", "-t", "$($gtT4.Count)", "sharp photo of a person with INV-2026 text label", "-", "blurry") $qaDir
+$rcT4Cold = Run-Rclip @("--json", "-t", "$($gtT4.Count)", "sharp photo of a person with INV-2026 text label", "-", "blurry") $qaDir
+$rcT4WarmN = Run-Rclip @("--json", "-n", "-t", "$($gtT4.Count)", "sharp photo of a person with INV-2026 text label", "-", "blurry") $qaDir
 $rcT4Met = Eval-Metrics (Parse-NamesFromRclipJson $rcT4Cold.Stdout) $gtT4
 
 Write-Host "  picgrep (S)   : F1=$($pgT4SMet.f1) (P=$($pgT4SMet.precision) R=$($pgT4SMet.recall)) | Cold=$($pgT4SCold.WallMs)ms Warm=$($pgT4SWarm.WallMs)ms"
@@ -250,16 +319,16 @@ $report.tasks.T4_invoice_ocr = [ordered]@{
 }
 
 # ==============================================================================
-# T5: Composite Dual Funnel OR + AND (120 E-Commerce photos, GT=60)
+# T5: Composite Funnel (120 E-Commerce photos, GT=24)
 # ==============================================================================
-Write-Host "`n=== T5: Composite Quality + Boolean OR+AND (GT=$($gtT5.Count)/120) ==="
+Write-Host "`n=== T5: Composite Quality + Object + OCR (GT=$($gtT5.Count)/120) ==="
 Clear-PicgrepCache
-$pgT5Cold = Run-Proc $picgrepExe @("-r", "-l", "blur | (-dark (bottle | cup) text:/SALE-2026/)", $ecDir)
-$pgT5Warm = Run-Proc $picgrepExe @("-r", "-l", "blur | (-dark (bottle | cup) text:/SALE-2026/)", $ecDir)
+$pgT5Cold = Run-Picgrep @("-r", "-l", "-blur -dark (bottle | cup) text:/SALE-2026/", $ecDir)
+$pgT5Warm = Run-Picgrep @("-r", "-l", "-blur -dark (bottle | cup) text:/SALE-2026/", $ecDir)
 $pgT5Met = Eval-Metrics (Parse-NamesFromLines $pgT5Cold.Stdout) $gtT5
 
 Clear-RclipDb
-$rcT5Cold = Run-Proc $rclipExe @("--json", "-t", "$($gtT5.Count)", "blurry photo or bottle cup with SALE-2026") $ecDir
+$rcT5Cold = Run-Rclip @("--json", "-t", "$($gtT5.Count)", "sharp bright photo of bottle or cup with SALE-2026", "-", "blurry", "-", "dark") $ecDir
 $rcT5Met = Eval-Metrics (Parse-NamesFromRclipJson $rcT5Cold.Stdout) $gtT5
 
 Write-Host "  picgrep: F1=$($pgT5Met.f1) (P=$($pgT5Met.precision) R=$($pgT5Met.recall)) | Cold=$($pgT5Cold.WallMs)ms Warm=$($pgT5Warm.WallMs)ms"
@@ -275,17 +344,17 @@ $report.tasks.T5_composite_funnel = [ordered]@{
 # ==============================================================================
 Write-Host "`n=== T6: Image-to-Image Similarity & Near-Duplicates (GT=6/65) ==="
 $refFile = Join-Path $t6Dir "img_000.jpg"
-$pgT6 = Run-Proc $picgrepExe @("--similar", $refFile, "--top", "6", "-l", $t6Dir)
+$pgT6 = Run-Picgrep @("--similar", $refFile, "--top", "6", "-l", $t6Dir)
 $pgT6Met = Eval-Metrics (Parse-NamesFromLines $pgT6.Stdout) $gtT6
 
 Clear-RclipDb
-$rcT6Cold = Run-Proc $rclipExe @("--json", "-t", "6", "./img_000.jpg") $t6Dir
-$rcT6WarmN = Run-Proc $rclipExe @("--json", "-n", "-t", "6", "./img_000.jpg") $t6Dir
+$rcT6Cold = Run-Rclip @("--json", "-t", "6", "./img_000.jpg") $t6Dir
+$rcT6WarmN = Run-Rclip @("--json", "-n", "-t", "6", "./img_000.jpg") $t6Dir
 $rcT6Met = Eval-Metrics (Parse-NamesFromRclipJson $rcT6Cold.Stdout) $gtT6
 
 $czOutFile = Join-Path $scratch "cz_t6.json"
 if (Test-Path $czOutFile) { Remove-Item $czOutFile -Force }
-$czT6 = Run-Proc $czkawkaExe @("image", "-d", $t6Dir, "-m", "1", "-s", "16", "-H", "-C", $czOutFile)
+$czT6 = Run-Czkawka @("image", "-d", $t6Dir, "-m", "1", "-s", "16", "-H", "-C", $czOutFile)
 $czNames = @()
 if (Test-Path $czOutFile) {
   $czData = Get-Content $czOutFile -Raw | ConvertFrom-Json
@@ -312,17 +381,17 @@ $report.tasks.T6_similarity = [ordered]@{
 # ==============================================================================
 Write-Host "`n=== SPEED & RAM: 1,000 Unique JPEGs ==="
 Clear-PicgrepCache
-$pg1kCold = Run-Proc $picgrepExe @("-r", "-c", "-blur -dark", $s1000Dir)
-$pg1kWarm = Run-Proc $picgrepExe @("-r", "-c", "-blur -dark", $s1000Dir)
+$pg1kCold = Run-Picgrep @("-r", "-c", "-blur -dark", $s1000Dir)
+$pg1kWarm = Run-Picgrep @("-r", "-c", "-blur -dark", $s1000Dir)
 
 Clear-RclipDb
-$rc1kCold = Run-Proc $rclipExe @("--json", "-t", "10", "photo") $s1000Dir
-$rc1kWarm = Run-Proc $rclipExe @("--json", "-t", "10", "photo") $s1000Dir
-$rc1kWarmN = Run-Proc $rclipExe @("--json", "-n", "-t", "10", "photo") $s1000Dir
+$rc1kCold = Run-Rclip @("--json", "-t", "10", "photo") $s1000Dir
+$rc1kWarm = Run-Rclip @("--json", "-t", "10", "photo") $s1000Dir
+$rc1kWarmN = Run-Rclip @("--json", "-n", "-t", "10", "photo") $s1000Dir
 
 $cz1kOut = Join-Path $scratch "cz_1k.json"
 if (Test-Path $cz1kOut) { Remove-Item $cz1kOut -Force }
-$cz1kCold = Run-Proc $czkawkaExe @("image", "-d", $s1000Dir, "-m", "1", "-s", "16", "-H", "-C", $cz1kOut)
+$cz1kCold = Run-Czkawka @("image", "-d", $s1000Dir, "-m", "1", "-s", "16", "-H", "-C", $cz1kOut)
 
 Write-Host "  picgrep (quality, 1K): Cold=$($pg1kCold.WallMs)ms ($($pg1kCold.PeakMb)MB) | Warm=$($pg1kWarm.WallMs)ms ($($pg1kWarm.PeakMb)MB)"
 Write-Host "  rclip   (CLIP, 1K)   : Cold=$($rc1kCold.WallMs)ms ($($rc1kCold.PeakMb)MB) | Warm=$($rc1kWarm.WallMs)ms | Warm(-n)=$($rc1kWarmN.WallMs)ms ($($rc1kWarmN.PeakMb)MB)"

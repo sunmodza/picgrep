@@ -37,9 +37,9 @@ Search, install, update, and remove models from a single CLI without dependency 
 |----|-------------|-------------------------------|
 | **FR-2.1** | Package Commands | Support `picgrep search`, `picgrep install [pkg]`, `picgrep install @bundle/[name]`, `picgrep remove [pkg]`, `picgrep models`, `picgrep vocab`, `picgrep registry add` (private registries). |
 | **FR-2.2** | Capability Manifest | Every package defines `manifest.yaml` with `id`, `version`, `license`, `role` (`detector`, `classifier`, `enricher`, `ocr`, `open_vocab`), `cost` (`very_low`..`high`), `default_conf`, `classes`/`tags`, `aliases`, and weights download URL + `sha256`. |
-| **FR-2.3** | Tier 1: Zero-Code ONNX | Core provides built-in runners (`builtin/quality`, `builtin/color`, `onnx-yolo`, `onnx-classifier`, `onnx-ocr`, `onnx-clip`) so most packages work with just YAML + `.onnx` and no Python runtime. |
+| **FR-2.3** | Tier 1: Zero-Code ONNX | Core provides built-in runners (`builtin/quality`, `builtin/color`, and the ONNX runners listed in [PACKS.md](PACKS.md)) so most packages work with just YAML + `.onnx` and no Python runtime. |
 | **FR-2.4** | Tier 2: Isolated Plugin | Support external plugins (e.g., Grounding DINO, SAM, Custom PyTorch) via JSON-RPC over stdio or Unix Socket in isolated environments (`uv venv` / Docker / Local HTTP). |
-| **FR-2.5** | Pointer Registry & Starter Pack | Fetch manifests from a central Git pointer registry and download weights directly from upstream (Hugging Face / GitHub Releases). Include at least 5 starter packages: `core/quality`, `core/color`, `yolo/coco`, `ocr/rapid`, `clip/open`. |
+| **FR-2.5** | Pointer Registry & Starter Pack | Ship the official manifests inside the binary, add private registries from a folder or Git URL with `picgrep registry add`, and download weights directly from upstream (Hugging Face / GitHub Releases). Include at least 5 starter packages: `core/quality`, `core/color`, `yolo/coco`, `ocr/rapid`, `clip/open`. |
 
 ### FR-3: Manifest-Driven DX & TUI
 Automatically derive autocomplete suggestions and static validation rules from installed package manifests.
@@ -56,7 +56,7 @@ Automatically derive autocomplete suggestions and static validation rules from i
 | ID | Requirement | Details & Acceptance Criteria |
 |----|-------------|-------------------------------|
 | **FR-4.1** | Cost-Based Short-Circuiting | Order predicate evaluation strictly from cheapest to most expensive (`Metadata -> Cache -> Heuristic (blur/dark) -> Detector/OCR -> Open-Vocab/Tier 2`), aborting evaluation on an image immediately once satisfaction is impossible. |
-| **FR-4.2** | Version-Pinned Local Cache | Store inference outputs locally in SQLite WAL (`rusqlite`) or `redb` keyed by `(blake3_file_hash, package_id, package_version, conf_floor)` to prevent stale results across model upgrades. |
+| **FR-4.2** | Version-Pinned Local Cache | Store inference outputs locally in SQLite WAL (`rusqlite`) keyed by `(blake3_file_hash, package_id, package_version + inference revision, conf_floor)` to prevent stale results across model upgrades. |
 | **FR-4.3** | Cache Management | Support `picgrep cache stats`, `picgrep cache clear`, and `--no-cache` to bypass cache reads/force fresh inference. |
 
 ### FR-5: CLI, CI/CD & AI Agent Integration
@@ -65,7 +65,7 @@ Automatically derive autocomplete suggestions and static validation rules from i
 |----|-------------|-------------------------------|
 | **FR-5.1** | Unix-First CLI Flags | Support `-r` (recursive), `-l` (paths only), `-v` (invert match), `-c` (count), `--json` / `--jsonl` (boxes, tags, scores), `--limit N`, and reading file paths from `stdin` for piping. |
 | **FR-5.2** | Streaming & Exit Codes | Stream matched paths to `stdout` immediately without buffering the entire directory; return standard grep exit codes: `0` = match found, `1` = no match, `2` = syntax/system error. |
-| **FR-5.3** | Explainability (`--explain`) | Display Dry-Run execution plan, cache hit ratio, and per-predicate pass/fail breakdown per image. |
+| **FR-5.3** | Explainability (`--explain`) | Display the execution plan, cache hit ratio, and per-predicate pass/fail breakdown per image while searching. `picgrep plan <query>` shows the plan without searching. |
 | **FR-5.4** | Contact Sheet Output | Support `--contact-sheet out.jpg` to render matched images in a grid with optional bounding-box overlays and filenames for human review or VLM consumption. |
 | **FR-5.5** | AI Agent Integration (MCP) | Support `picgrep mcp` exposing standard MCP tools for searching images, listing installed models/vocab, explaining queries, and generating contact sheets. |
 
@@ -76,12 +76,12 @@ Automatically derive autocomplete suggestions and static validation rules from i
 | Category | Acceptance Criteria |
 |----------|---------------------|
 | **Cold Start Latency** | `<= 20 ms` startup & cached query execution (single Rust binary). |
-| **Throughput & Concurrency** | Parallel directory walking (`ignore`), multi-core SIMD decode & resize (`zune-jpeg`, `fast_image_resize`), and dynamic batching into ONNX Runtime (`ort`). |
+| **Throughput & Concurrency** | Parallel directory walking (`ignore`), multi-core SIMD decode & resize (`zune-jpeg`, `fast_image_resize`), and ONNX Runtime (`ort`) inference in parallel across images. Each model call gets one image; dynamic batching is a goal and not implemented yet. |
 | **Memory Bounds** | Bounded channels between pipeline stages to maintain constant RAM usage even over `100,000+` images. |
 | **Reliability & Determinism** | Identical query + identical image set + identical package versions = 100% identical results. Corrupted/unreadable images are skipped with a warning to `stderr` without crashing. |
 | **Security & License Safety** | Tier 1 executes no external code and enforces `sha256` verification on every weight file. Tier 2 requires explicit user confirmation before executing external plugin code. Display license clearly on install and support `--commercial-only`. |
-| **Portability & Hardware** | Single binary targeting Linux (`x86_64`/`ARM64`), macOS (`Apple Silicon`/`Intel`), and Windows; automatic Execution Provider fallback (`CUDA` / `CoreML` / `DirectML` -> `CPU`). |
-| **Image Format Support** | JPEG, PNG, WebP, BMP, TIFF in v1 (video frames & RAW in future phases). |
+| **Portability & Hardware** | Prebuilt single binary for Linux `x86_64`, macOS (`Apple Silicon`/`Intel`), and Windows `x86_64`; other platforms through `cargo install`. Released binaries run on the CPU. `CUDA`, `CoreML` and `DirectML` are compile-time options of a source build. |
+| **Image Format Support** | JPEG, PNG, WebP, BMP, TIFF, GIF (first frame), PNM, HEIC/HEIF (with `sips` on macOS or `heif-convert` from libheif elsewhere), and camera RAW through the embedded JPEG preview. Video frames in future phases. |
 
 ---
 
@@ -103,15 +103,16 @@ Automatically derive autocomplete suggestions and static validation rules from i
 ```
 
 ### 4.2 Cache Key & Storage (`~/.picgrep/cache.sqlite`)
-- **Key**: `(blake3_hash, package_id, package_version, conf_floor)`
-- **Value**: Compressed binary blob (`postcard` + optional `zstd`/`lz4`) of `InferenceOutput`
+- **Key**: `(blake3_hash, package_id, package_version + inference revision, conf_floor)`. Prompts and the megapixel limit are added to the hash where they matter.
+- **Value**: Compressed binary blob (`postcard` + `lz4`) of `InferenceOutput`
 
 ### 4.3 Local Directory Layout (`~/.picgrep/`)
 ```text
 ~/.picgrep/
 ├── config.toml      # Defaults, private registries, execution provider preference, trusted plugins
-├── registry/        # Index of manifest.yaml files from Git registries
-├── packages/        # Installed manifests + isolated venvs (Tier 2)
+├── registry/        # Copies of registries added with `registry add`
+├── packages/        # Installed manifests
 ├── weights/         # Content-addressed .onnx files stored by sha256 (deduplicated across packages)
+├── runtime/         # Optional: your own ONNX Runtime library
 └── cache.sqlite     # Inference output cache (SQLite WAL mode)
 ```
