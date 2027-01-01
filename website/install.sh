@@ -73,7 +73,8 @@ else
 fi
 
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+STAGED="$BIN_PATH.tmp.$$"
+trap 'rm -rf "${TMP_DIR:?}"; rm -f "$STAGED"' EXIT
 
 if ! curl -fsSL "$URL" -o "$TMP_DIR/$ARCHIVE"; then
   echo "picgrep: could not download prebuilt binary from $URL" >&2
@@ -81,36 +82,54 @@ if ! curl -fsSL "$URL" -o "$TMP_DIR/$ARCHIVE"; then
   exit 1
 fi
 
-# Verify SHA-256 checksum when SHA256SUMS.txt is available
-if curl -fsSL "$SUMS_URL" -o "$TMP_DIR/SHA256SUMS.txt" 2>/dev/null; then
-  EXPECTED="$(grep " ${ARCHIVE}\$" "$TMP_DIR/SHA256SUMS.txt" | awk '{print $1}' | head -n 1 || true)"
-  if [ -n "$EXPECTED" ]; then
-    if command -v sha256sum >/dev/null 2>&1; then
-      ACTUAL="$(sha256sum "$TMP_DIR/$ARCHIVE" | awk '{print $1}')"
-    elif command -v shasum >/dev/null 2>&1; then
-      ACTUAL="$(shasum -a 256 "$TMP_DIR/$ARCHIVE" | awk '{print $1}')"
-    else
-      ACTUAL=""
-    fi
-    if [ -n "$ACTUAL" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
-      echo "picgrep: SHA-256 mismatch for $ARCHIVE (expected $EXPECTED, got $ACTUAL)" >&2
-      exit 1
-    fi
-  fi
+# Every release publishes SHA256SUMS.txt, so an archive that cannot be checked is never installed.
+if ! curl -fsSL "$SUMS_URL" -o "$TMP_DIR/SHA256SUMS.txt"; then
+  echo "picgrep: could not download $SUMS_URL, so the archive cannot be verified. Nothing was installed." >&2
+  echo "If this release was published a moment ago, try again in a minute." >&2
+  exit 1
 fi
+EXPECTED="$(grep " ${ARCHIVE}\$" "$TMP_DIR/SHA256SUMS.txt" | awk '{print $1}' | head -n 1 || true)"
+if [ -z "$EXPECTED" ]; then
+  echo "picgrep: SHA256SUMS.txt has no entry for $ARCHIVE. Nothing was installed." >&2
+  exit 1
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL="$(sha256sum "$TMP_DIR/$ARCHIVE" | awk '{print $1}')"
+elif command -v shasum >/dev/null 2>&1; then
+  ACTUAL="$(shasum -a 256 "$TMP_DIR/$ARCHIVE" | awk '{print $1}')"
+else
+  echo "picgrep: sha256sum or shasum is needed to verify the download. Nothing was installed." >&2
+  exit 1
+fi
+if [ "$ACTUAL" != "$EXPECTED" ]; then
+  echo "picgrep: SHA-256 mismatch for $ARCHIVE (expected $EXPECTED, got $ACTUAL). Nothing was installed." >&2
+  exit 1
+fi
+echo "Verified SHA-256 checksum."
 
 tar -xzf "$TMP_DIR/$ARCHIVE" -C "$TMP_DIR"
 mkdir -p "$INSTALL_DIR"
 BIN_SRC="$(find "$TMP_DIR" -name "picgrep" -type f | head -n 1)"
+# Start the new binary before it replaces a working one. In the install folder, because /tmp may be noexec.
+cp "$BIN_SRC" "$STAGED"
+chmod 755 "$STAGED"
+if ! START_OUTPUT="$("$STAGED" --version 2>&1)"; then
+  echo "picgrep: the downloaded binary does not start on this system. Nothing was changed." >&2
+  echo "$START_OUTPUT" >&2
+  if [ "$OS" = "Linux" ]; then
+    echo "It needs glibc 2.28 or newer. Alpine and other musl systems are not supported." >&2
+  fi
+  echo "Fallback (Rust Cargo): cargo install --git https://github.com/$REPO picgrep-cli" >&2
+  exit 1
+fi
 # Atomic swap avoids ETXTBSY if picgrep is currently running
-cp "$BIN_SRC" "$BIN_PATH.tmp.$$"
-chmod 755 "$BIN_PATH.tmp.$$"
-mv -f "$BIN_PATH.tmp.$$" "$BIN_PATH"
+mv -f "$STAGED" "$BIN_PATH"
 echo "Installed picgrep to $BIN_PATH"
 
 # Install bundled ONNX Runtime shared library into ~/.picgrep/runtime/
 mkdir -p "$PICGREP_HOME_DIR/runtime"
-for lib in $(find "$TMP_DIR" -maxdepth 2 \( -name "libonnxruntime*.so*" -o -name "libonnxruntime*.dylib" \) -type f); do
+for lib in "$TMP_DIR"/libonnxruntime*.so* "$TMP_DIR"/libonnxruntime*.dylib "$TMP_DIR"/*/libonnxruntime*.so* "$TMP_DIR"/*/libonnxruntime*.dylib; do
+  [ -f "$lib" ] || continue
   base="$(basename "$lib")"
   cp "$lib" "$PICGREP_HOME_DIR/runtime/$base.tmp.$$"
   mv -f "$PICGREP_HOME_DIR/runtime/$base.tmp.$$" "$PICGREP_HOME_DIR/runtime/$base"
@@ -118,7 +137,7 @@ for lib in $(find "$TMP_DIR" -maxdepth 2 \( -name "libonnxruntime*.so*" -o -name
 done
 
 STARTER_PRESENT=0
-if [ -f "$PICGREP_HOME_DIR/packs/yolo/coco/manifest.yaml" ] && [ -f "$PICGREP_HOME_DIR/packs/ocr/rapid/manifest.yaml" ]; then
+if [ -f "$PICGREP_HOME_DIR/packages/yolo/coco/manifest.yaml" ] && [ -f "$PICGREP_HOME_DIR/packages/ocr/rapid/manifest.yaml" ]; then
   STARTER_PRESENT=1
 fi
 
@@ -144,5 +163,5 @@ esac
 echo ""
 echo "Ready! Update anytime with: picgrep update"
 echo "  picgrep -r \"cat{2} on sofa -dog\" ./photos"
-echo "  picgrep -r \"-blur person text:/INV-\\d+/\" ./docs"
+echo "  picgrep -r \"-blur text:/INV-\\d+/\" ./docs"
 echo "  picgrep -r --similar ./ref.jpg --top 10 ./photos"
