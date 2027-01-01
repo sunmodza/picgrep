@@ -193,3 +193,85 @@ fn effective_ms(req: &PackageRequirement, map: &BTreeMap<&str, f32>) -> f32 {
         .fold(0.0_f32, f32::max);
     max_target_ms + self_ms.max(0.01)
 }
+
+#[cfg(test)]
+mod tests {
+    use picgrep_core::Manifest;
+    use picgrep_dsl::compile_query;
+    use serde_json::json;
+
+    use super::*;
+
+    type Pack<'a> = (&'a str, &'a str, f32);
+
+    /// Plans a query that needs every `(id, cost, est_ms)` pack, passed to the planner in this order.
+    fn plan(packs: &[Pack], measured: &[(&str, f32)]) -> ExecutionPlan {
+        let manifest = |&(id, cost, est_ms): &Pack| -> Manifest {
+            serde_json::from_value(json!({
+                "id": format!("test/{id}"), "version": "1.0.0", "license": "MIT",
+                "role": "classifier", "runner": "builtin/quality",
+                "cost": cost, "est_ms": est_ms, "tags": [id],
+            }))
+            .unwrap()
+        };
+        let manifests: Vec<Manifest> = packs.iter().map(manifest).collect();
+        let query: Vec<&str> = packs.iter().map(|pack| pack.0).collect();
+        let mut resolved = compile_query(&query.join(" "), &manifests).unwrap();
+        // Resolving already sorts by cost, which would hide a planner that does not.
+        resolved
+            .requirements
+            .sort_by_key(|req| manifests.iter().position(|m| m.id == req.package_id));
+        let timings = measured
+            .iter()
+            .map(|&(id, ms)| ((format!("test/{id}"), "1.0.0".to_string()), ms))
+            .collect();
+        ExecutionPlan::from_resolved_with_timings(&resolved, &timings)
+    }
+
+    /// The planned order, which must not depend on the order the packs are passed in.
+    fn order(mut packs: [Pack; 2], measured: &[(&str, f32)]) -> Vec<String> {
+        let ids = |plan: ExecutionPlan| -> Vec<String> {
+            plan.stages.into_iter().map(|s| s.package_id).collect()
+        };
+        let planned = ids(plan(&packs, measured));
+        packs.reverse();
+        assert_eq!(ids(plan(&packs, measured)), planned);
+        planned
+    }
+
+    #[test]
+    fn a_cheaper_tier_is_planned_first() {
+        let packs = [("detail", "medium", 1.0), ("quick", "very_low", 50.0)];
+        assert_eq!(order(packs, &[]), ["test/quick", "test/detail"]);
+    }
+
+    #[test]
+    fn within_a_tier_the_lower_estimate_is_planned_first() {
+        let packs = [("alpha", "medium", 30.0), ("beta", "medium", 10.0)];
+        assert_eq!(order(packs, &[]), ["test/beta", "test/alpha"]);
+    }
+
+    #[test]
+    fn measured_timings_reorder_packs_of_the_same_tier() {
+        let packs = [("alpha", "medium", 10.0), ("beta", "medium", 30.0)];
+        assert_eq!(order(packs, &[]), ["test/alpha", "test/beta"]);
+        let measured = [("alpha", 40.0), ("beta", 5.0)];
+        assert_eq!(order(packs, &measured), ["test/beta", "test/alpha"]);
+    }
+
+    #[test]
+    fn measured_timings_never_move_a_pack_ahead_of_a_cheaper_tier() {
+        let packs = [("detail", "medium", 30.0), ("quick", "very_low", 1.0)];
+        let measured = [("detail", 1.0), ("quick", 900.0)];
+        assert_eq!(order(packs, &measured), ["test/quick", "test/detail"]);
+    }
+
+    #[test]
+    fn dry_run_tells_measured_times_from_estimates() {
+        let packs = [("alpha", "low", 10.0), ("beta", "low", 30.0)];
+        let text = plan(&packs, &[("beta", 42.5)]).format_dry_run();
+        let line = |id: &str| text.lines().find(|l| l.contains(id)).unwrap();
+        assert!(line("test/alpha").contains("· est: 10.0ms"), "{text}");
+        assert!(line("test/beta").contains("· measured: 42.5ms"), "{text}");
+    }
+}
