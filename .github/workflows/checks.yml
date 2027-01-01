@@ -55,6 +55,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           if [ -d website/tests ]; then node --test website/tests/; fi
+      - name: Test the registry data
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f registry/tests/registry.test.mjs ]; then node --test registry/tests/registry.test.mjs; fi
       - name: Website catalog matches the registry
         if: ${{ !cancelled() }}
         run: |
