@@ -241,6 +241,7 @@ def summarize_output(pack_id: str, runner: str, matches: list[dict[str, Any]], s
     issues: list[str] = []
     samples: list[str] = []
     embeddings: dict[str, list[float]] = {}
+    has_pose = False
 
     for m in matches:
         fname = Path(m.get("path", "")).name
@@ -252,6 +253,7 @@ def summarize_output(pack_id: str, runner: str, matches: list[dict[str, Any]], s
         emb = pkg_out.get("embedding")
 
         for d in dets:
+            has_pose = has_pose or bool(d.get("attrs"))
             b = d.get("box") or []
             c = d.get("conf", 0.0)
             if len(b) == 4:
@@ -286,6 +288,10 @@ def summarize_output(pack_id: str, runner: str, matches: list[dict[str, Any]], s
             elif emb:
                 norm = math.sqrt(sum(v * v for v in emb))
                 samples.append(f"{fname}: dim={len(emb)} norm={norm:.4f}")
+
+    # A wrong keypoint layout still finds people, but never a pose.
+    if pack_id == "pose/yolo" and not has_pose:
+        issues.append("no person has a pose attribute such as standing or close_up")
 
     # Cosine similarity check for embedding runners
     if embeddings and "01_person.jpg" in embeddings and "05_person_near_dup.jpg" in embeddings and "03_wildlife.jpg" in embeddings:

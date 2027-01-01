@@ -192,6 +192,17 @@ class SmokeAllPacks(unittest.TestCase):
         code, problems = smoke_all_packs.verdict([self.PASSED], [{"bundle": "bundle/y", "missing": ["no/pack"], "ok": False}])
         self.assertEqual((code, problems), (1, ["bundle bundle/y: missing no/pack"]))
 
+    def test_a_pose_pack_without_any_pose_attribute_is_a_problem(self):
+        person = {"label": "person", "conf": 0.9, "box": [0.1, 0.1, 0.5, 0.9], "attrs": []}
+
+        def issues(pack, *attrs):
+            outputs = {pack: {"detections": [person, {**person, "attrs": list(attrs)}]}}
+            return smoke_all_packs.summarize_output(pack, "", [{"path": "a.jpg", "outputs": outputs}], 1)[1]
+
+        self.assertEqual(issues("pose/yolo", "standing"), [])
+        self.assertEqual(issues("yolo/coco"), [])
+        self.assertEqual(len(issues("pose/yolo")), 1)
+
     def test_defaults_are_not_one_developers_folders(self):
         args = smoke_all_packs.parse_args([])
         self.assertTrue(pathlib.Path(args.bin).is_relative_to(ROOT))
