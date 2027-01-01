@@ -1,6 +1,6 @@
 {
   "name": "picgrep",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "description": "ripgrep for images — Vision Grep CLI in Rust with object counting, spatial relations, OCR regex, visual similarity, 35 model packs & MCP server.",
   "contextFileName": "skills/picgrep/SKILL.md",
   "mcpServers": {

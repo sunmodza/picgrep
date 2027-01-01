@@ -1,6 +1,6 @@
 FROM ubuntu:24.04
 
-ARG VERSION=0.3.6
+ARG VERSION=0.3.7
 # Folder with picgrep-x86_64-unknown-linux-gnu.tar.gz and SHA256SUMS.txt. CI points it at a local build.
 ARG RELEASE_URL=https://github.com/sunmodza/picgrep/releases/download/v${VERSION}
 
