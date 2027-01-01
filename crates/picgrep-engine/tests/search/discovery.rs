@@ -161,6 +161,41 @@ fn excludes_also_apply_to_files_named_one_by_one() {
 }
 
 #[test]
+fn a_file_outside_the_current_folder_is_not_hidden_by_the_dots_in_its_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Tests run in the folder of their crate.
+    let photo = PathBuf::from("../../docs/assets/demo_contact_sheet.jpg");
+    for input in [SearchInput::Paths, SearchInput::StdinPaths] {
+        let found = searched(tmp.path(), input(vec![photo.clone()]), &excluding(&[".*"]));
+        assert_eq!(found.unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn excluding_every_named_file_is_reported_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths: Vec<PathBuf> = ["tmp/photos/a.jpg", "tmp/photos/b.jpg"]
+        .iter()
+        .map(|name| write_photo(tmp.path(), name))
+        .collect();
+    for input in [SearchInput::Paths, SearchInput::StdinPaths] {
+        let kinds = |patterns: &[&str]| {
+            let opts = excluding(patterns);
+            searched(tmp.path(), input(paths.clone()), &opts).unwrap();
+            let warnings = opts.warnings.all();
+            warnings.iter().map(|w| w.kind).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(&["tmp"]), [WarningKind::AllFilesExcluded]);
+        assert!(kinds(&["a.jpg"]).is_empty());
+    }
+    let folder = SearchInput::Paths(vec![tmp.path().join("tmp/photos")]);
+    assert_eq!(
+        searched(tmp.path(), folder, &excluding(&["tmp"])).unwrap(),
+        ["tmp/photos/a.jpg", "tmp/photos/b.jpg"]
+    );
+}
+
+#[test]
 fn an_invalid_pattern_stops_the_search_and_is_named() {
     let tmp = tempfile::tempdir().unwrap();
     let photo = write_photo(tmp.path(), "a.jpg");
@@ -280,6 +315,17 @@ fn an_earlier_contact_sheet_is_not_searched_and_a_photo_is_not_replaced() {
         assert_eq!(super::names(&again), ["a"], "{name}");
         fs::remove_file(sheet).unwrap();
     }
+
+    // An empty file is what an earlier version left behind when it could not write the sheet.
+    let empty = tmp.path().join("empty.jpg");
+    fs::write(&empty, "").unwrap();
+    let opts = with_output(empty.clone());
+    let (again, summary) = search(&engine, "-cat", folder(), &opts).unwrap();
+    assert_eq!(
+        (super::names(&again), summary.corrupt_skipped),
+        (vec!["a".into()], 0)
+    );
+    fs::remove_file(empty).unwrap();
 
     let err = search(&engine, "-cat", folder(), &with_output(photo.clone())).unwrap_err();
     assert!(

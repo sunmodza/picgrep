@@ -11,6 +11,7 @@ mod rank;
 mod result_cache;
 mod similar;
 mod source;
+mod unknown_words;
 mod warnings;
 
 use std::collections::BTreeMap;
@@ -62,7 +63,8 @@ pub struct SearchOptions {
     /// Bounded batch size for parallel chunk processing (keeps RAM constant even on 100k+ files).
     pub chunk_size: usize,
     /// Patterns of `--exclude` with the rules of `.gitignore`: the last match wins, `!pattern` re-includes.
-    /// They also apply to files that are named one by one. An invalid pattern is an error.
+    /// They also apply to files that are named one by one, and there to every folder in the path as it was given
+    /// (below the current folder, if the file is in it). An invalid pattern is an error.
     pub exclude_patterns: Vec<String>,
     /// Maximum allowed image size in megapixels before skipping (prevents OOM / decompression bombs).
     pub max_megapixels: Option<f64>,
@@ -154,8 +156,15 @@ impl RunSummary {
         }
     }
 
+    /// The plan and what happened, for `--explain`. Leaves out the notes that every run already gives as warnings.
     pub fn format_explain(&self) -> String {
-        let mut out = self.plan.format_dry_run();
+        let mut plan = self.plan.clone();
+        let is_warning = |text: &String| {
+            let mut notes = self.notes.iter();
+            notes.any(|note| note.kind.always_shown() && note.message == *text)
+        };
+        plan.notes.retain(|text| !is_warning(text));
+        let mut out = plan.format_dry_run();
         out.push_str(&format!(
             "\nExecution Summary:\n  scanned: {} | matched: {} | corrupt skipped: {} | short-circuited: {}\n  cache: {} hits / {} misses ({:.1}% hit rate) | elapsed: {} ms\n",
             self.total_scanned,

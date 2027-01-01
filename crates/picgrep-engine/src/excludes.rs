@@ -62,7 +62,8 @@ impl FolderExcludes {
         }
     }
 
-    /// Returns `true` if a file, or a folder on the way to it, is excluded.
+    /// Returns `true` if a file, or a folder on the way to it, is excluded. For a file outside the current folder
+    /// that is every folder in its path, as it was given.
     pub(crate) fn excludes_file(&self, path: &Path) -> bool {
         if self.is_empty() {
             return false;
@@ -74,7 +75,8 @@ impl FolderExcludes {
         let inner = slash_path(inner);
         let folders = inner.match_indices('/').map(|(end, _)| &inner[..end]);
         folders
-            .filter(|folder| !folder.is_empty())
+            // `..` is not a name that a pattern such as `.*` could mean.
+            .filter(|folder| !matches!(folder.rsplit('/').next(), Some("" | "..")))
             .any(|folder| self.judge(Path::new(folder), true) == Verdict::Excluded)
             || self.judge(Path::new(&inner), false) == Verdict::Excluded
     }
@@ -166,5 +168,28 @@ fn slash_path(path: &Path) -> String {
         String::new()
     } else {
         text.trim_end_matches('/').to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dots_in_a_path_are_not_folder_names() {
+        let excludes = |pattern: &str, path: &str| {
+            let patterns = [pattern.to_string()];
+            let rules = Excludes::new(&patterns).unwrap().for_named_files().unwrap();
+            rules.excludes_file(Path::new(path))
+        };
+        for path in ["../a.jpg", "../../photos/a.jpg", "./a.jpg", "/x/../a.jpg"] {
+            assert!(!excludes(".*", path), "{path}");
+        }
+        for path in ["../.hidden/a.jpg", "../photos/.a.jpg", ".hidden/../a.jpg"] {
+            assert!(excludes(".*", path), "{path}");
+        }
+        assert!(excludes("photos", "../photos/a.jpg"));
+        assert!(excludes("../photos/private", "../photos/private/a.jpg"));
+        assert!(!excludes("../photos/private", "../photos/a.jpg"));
     }
 }

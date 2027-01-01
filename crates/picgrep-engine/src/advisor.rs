@@ -15,12 +15,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use picgrep_core::{BundleManifest, CostTier, Manifest, Role};
 use picgrep_dsl::{
     check_scope_with, compile_query_with, known_spelling, narrow_candidates, normalize_expr,
-    parse_query, Diagnostic, DslError, Expr, OcrExpr, PackPreferences, Quantifier, ResolvedExpr,
-    ResolvedQuery, ResolvedSpatialOperand, ResolvedTerm, ScopeNoteKind, SpatialOperand, TermExpr,
+    parse_query, AndSeparator, Diagnostic, DslError, Expr, OcrExpr, PackPreferences, Quantifier,
+    ResolvedExpr, ResolvedQuery, ResolvedSpatialOperand, ResolvedTerm, ScopeNoteKind,
+    SpatialOperand, TermExpr,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::query_text::{format_ocr, format_query, format_term};
+use crate::unknown_words::{Prefix, Words};
 use crate::EngineError;
 
 /// The packs of `@bundle/starter` that picgrep may install by itself. They are also the first choice when
@@ -288,7 +290,12 @@ pub fn advise_query_with(
     // Packs that are not installed can turn a word into an adjective (`smiling person`). A query that already
     // runs must keep the meaning it has.
     let runs_now = compile_query_with(query, installed, prefs).is_ok_and(|q| !falls_back(&q));
-    let normalized = normalize_expr(&ast, if runs_now { installed } else { &catalog });
+    let normalized = if runs_now {
+        normalize_expr(&ast, installed)
+    } else {
+        let words = Words { catalog: &catalog };
+        normalize_expr(&words.join_adjectives(&ast), &catalog)
+    };
 
     let analyze = |together: Vec<String>| {
         let mut advisor = AdvisorCtx {
@@ -738,7 +745,7 @@ struct AdvisorCtx<'a> {
 
 impl<'a> AdvisorCtx<'a> {
     fn check(&mut self, expr: &Expr) -> Checked {
-        let parts: Vec<Checked> = match expr {
+        let mut parts: Vec<Checked> = match expr {
             Expr::Or {
                 branches: items, ..
             }
@@ -761,6 +768,21 @@ impl<'a> AdvisorCtx<'a> {
                 };
             }
         };
+        if let Expr::And {
+            items, separators, ..
+        } = expr
+        {
+            let words = self.words();
+            for (i, pair) in items.windows(2).enumerate() {
+                if separators.get(i) == Some(&AndSeparator::Whitespace)
+                    && words.may_describe(&pair[0], &pair[1])
+                    && has_upper_bound(&pair[1])
+                {
+                    // `dancing cat{1}` may allow more cats than `cat{1}`.
+                    parts[i + 1].is_local = false;
+                }
+            }
+        }
         Checked {
             expr: expr.clone(),
             is_local: parts.iter().all(|part| part.is_local),
@@ -837,7 +859,7 @@ impl<'a> AdvisorCtx<'a> {
         }
 
         // 2. Which packs are missing.
-        let prefix = self.read_prefix(term);
+        let prefix = self.words().read_prefix(term);
         if term.quoted || matches!(&prefix, Prefix::Prompt) {
             return match self.prompt_pack(term) {
                 PromptPack::Found(pack) => self.try_with(term, place, &[pack], None),
@@ -916,17 +938,18 @@ impl<'a> AdvisorCtx<'a> {
         if unknown_attrs.is_empty() {
             return self.try_with(term, place, &missing, None);
         }
-        let is_folded = matches!(prefix, Prefix::Attribute(_));
+        let is_known = |attr: &&String| !unknown_attrs.contains(attr);
+        let is_unknown_attr = matches!(&prefix, Prefix::Attribute(attr) if !is_known(&attr));
         let object = TermExpr {
-            attrs: Vec::new(),
-            prefix: term.prefix.clone().filter(|_| !is_folded),
+            attrs: term.attrs.iter().filter(is_known).cloned().collect(),
+            prefix: term.prefix.clone().filter(|_| !is_unknown_attr),
             ..term.clone()
         };
         self.try_with(term, place, &missing, Some((object, unknown_attrs)))
     }
 
-    /// Checks `term` again with the packs to install. `without_attrs` is its object alone when no pack knows some of
-    /// its attributes.
+    /// Checks `term` again with the packs to install. `without_attrs` is the term without the attributes that
+    /// no pack knows.
     fn try_with(
         &mut self,
         term: &TermExpr,
@@ -1084,29 +1107,14 @@ impl<'a> AdvisorCtx<'a> {
         leaf(Expr::Term(term.clone()), is_local, loose)
     }
 
-    fn pack(&self, id: &str) -> Option<&'a Manifest> {
-        self.catalog.iter().find(|m| m.id == id)
+    fn words(&self) -> Words<'a> {
+        Words {
+            catalog: self.catalog,
+        }
     }
 
-    fn read_prefix(&self, term: &TermExpr) -> Prefix {
-        let Some(prefix) = &term.prefix else {
-            return Prefix::None;
-        };
-        let declares = |ns: &str| {
-            let in_ns = |m: &&Manifest| m.namespace() == ns || m.id == ns;
-            let mut packs = self.catalog.iter().filter(in_ns).peekable();
-            let exists = packs.peek().is_some();
-            (exists, packs.all(|m| m.role == Role::OpenVocab))
-        };
-        for ns in [prefix.clone(), prefix.to_ascii_lowercase()] {
-            match declares(&ns) {
-                _ if matches!(ns.as_str(), "clip" | "semantic") => return Prefix::Prompt,
-                (true, true) => return Prefix::Prompt,
-                (true, false) => return Prefix::Namespace(ns),
-                (false, _) => {}
-            }
-        }
-        Prefix::Attribute(prefix.clone())
+    fn pack(&self, id: &str) -> Option<&'a Manifest> {
+        self.catalog.iter().find(|m| m.id == id)
     }
 
     /// The open-vocabulary pack to install for `clip:"a phrase"`.
@@ -1265,15 +1273,6 @@ impl<'a> AdvisorCtx<'a> {
     }
 }
 
-/// What the text before `:` means to the catalog.
-enum Prefix {
-    None,
-    Namespace(String),
-    Attribute(String),
-    /// `clip:`, `semantic:` or the namespace of an open-vocabulary pack.
-    Prompt,
-}
-
 enum PromptPack<'m> {
     Found(&'m Manifest),
     /// Only a plugin template with this package ID exists.
@@ -1297,6 +1296,19 @@ fn loosen(quantifier: Option<Quantifier>) -> Option<Option<Quantifier>> {
         Some(q) if q.min == 0 => None,
         Some(q) => Some(Some(Quantifier::range(q.min, None))),
         None => Some(None),
+    }
+}
+
+fn has_upper_bound(expr: &Expr) -> bool {
+    let is_bounded = |quantifier: Option<Quantifier>| quantifier.is_some_and(|q| q.max.is_some());
+    let is_side_bounded = |side: &SpatialOperand| match side {
+        SpatialOperand::Term(term) => is_bounded(term.quantifier),
+        SpatialOperand::Ocr(ocr) => is_bounded(ocr.quantifier),
+    };
+    match expr {
+        Expr::Term(term) => is_bounded(term.quantifier),
+        Expr::Spatial { lhs, rhs, .. } => is_side_bounded(lhs) || is_side_bounded(rhs),
+        _ => false,
     }
 }
 
@@ -1676,6 +1688,30 @@ mod tests {
             ),
             (r"text:/a\/b/ unicorn", Some(r"text:/a\/b/")),
             (r#"-(text:"x" on car) unicorn"#, Some(r#"-text:"x" on car"#)),
+            // An adjective before an unknown object describes that object, not the whole image.
+            ("red forklift", None),
+            ("red, forklift", Some("red")),
+            ("red~0.5 forklift", Some("red~0.5")),
+            ("-red forklift", Some("-red")),
+            ("-blur gray red forklift cat", Some("-blur cat")),
+            ("red forklift on sofa", Some("sofa")),
+            ("cat on red forklift", Some("cat")),
+            ("(red forklift) @top dog", Some("dog")),
+            ("-(red forklift) dog", Some("dog")),
+            ("red yolo:forklift cat", Some("cat")),
+            ("red dancing:person", Some("red person")),
+            ("person~0.7 | red unicorn{2}", None),
+            // An unknown word before an object may be an adjective, which allows more of the others.
+            ("dancing cat", Some("cat")),
+            ("dancing cat{0}", None),
+            ("dancing, cat{0}", Some("cat{0}")),
+            ("dancing cat{1,2}", Some("cat+")),
+            ("dancing red cat{1}", Some("red cat+")),
+            ("red dancing cat{1}", Some("cat+")),
+            ("(dancing cat{1}) @top", Some("cat+ @top")),
+            ("cat on dancing sofa{2}", Some("cat sofa{2,}")),
+            ("dancing cat on sofa", Some("cat on sofa")),
+            ("dancing cat on sofa{2}", Some("cat sofa{2,}")),
         ] {
             let report = advise(query, &STARTER_PACKS);
             assert_eq!(
@@ -1684,6 +1720,163 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    /// A small generator with a fixed seed, so that a failure can be repeated.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 20) as usize % sides
+        }
+
+        fn pick<'t>(&mut self, texts: &[&'t str]) -> &'t str {
+            texts[self.roll(texts.len())]
+        }
+
+        fn term(&mut self) -> String {
+            let words = [
+                "cat", "dog", "person", "red", "blue", "blur", "forklift", "unicorn", "dancing",
+                "big",
+            ];
+            let prefix = self.pick(&[
+                "", "", "", "", "", "dancing:", "red:", "dancing ", "big ", "red ",
+            ]);
+            let count = self.pick(&["", "", "", "", "{0}", "{1}", "{2}", "{1,2}", "{2,}", "?"]);
+            let anchor = self.pick(&["", "", "", "", " @top", " @left"]);
+            format!("{prefix}{}{count}{anchor}", self.pick(&words))
+        }
+
+        fn query(&mut self, depth: usize) -> String {
+            let items: Vec<String> = (0..1 + self.roll(3))
+                .map(|_| match self.roll(if depth == 0 { 8 } else { 12 }) {
+                    0..=5 => self.term(),
+                    6 => format!("-{}", self.term()),
+                    7 => format!("{} near {}", self.term(), self.term()),
+                    8 | 9 => format!("-({})", self.query(depth - 1)),
+                    10 => format!("({})", self.query(depth - 1)),
+                    _ => {
+                        let suffix = self.pick(&["{2}", "{1,}", " @top"]);
+                        format!("({}){suffix}", self.query(depth - 1))
+                    }
+                })
+                .collect();
+            let separator = self.pick(&[" ", " ", " ", ", ", " | "]);
+            items.join(separator)
+        }
+
+        fn objects(&mut self, labels: &[&str]) -> Vec<picgrep_core::Detection> {
+            (0..self.roll(5))
+                .map(|_| {
+                    let (x, y) = (self.roll(7) as f32 / 10.0, self.roll(7) as f32 / 10.0);
+                    let attrs = ["red", "blue", "dancing", "big"];
+                    picgrep_core::Detection {
+                        label: self.pick(labels).into(),
+                        bbox: picgrep_core::BoundingBox::new(x, y, x + 0.3, y + 0.3),
+                        conf: 0.9,
+                        attrs: attrs
+                            .iter()
+                            .filter(|_| self.roll(2) == 0)
+                            .map(|attr| attr.to_string())
+                            .collect(),
+                    }
+                })
+                .collect()
+        }
+
+        fn tags(&mut self, tags: &[&str]) -> Vec<picgrep_core::SceneTag> {
+            tags.iter()
+                .filter(|_| self.roll(2) == 0)
+                .map(|tag| picgrep_core::SceneTag {
+                    tag: tag.to_string(),
+                    conf: 0.9,
+                })
+                .collect()
+        }
+    }
+
+    /// Lets new packs know the words that the catalog lacks, and compares both queries on invented images.
+    #[test]
+    fn no_prefilter_rejects_an_image_that_a_complete_set_of_packs_would_accept() {
+        use picgrep_core::InferenceOutput;
+        let new_pack = |id: &str, role: &str, runner: &str, words: &[&str]| -> Manifest {
+            let list = if role == "detector" {
+                "classes"
+            } else {
+                "tags"
+            };
+            serde_json::from_value(serde_json::json!({
+                "id": id, "version": "1.0.0", "license": "MIT", "role": role, "cost": "medium",
+                "runner": runner, "default_conf": 0.5, list: words,
+            }))
+            .unwrap()
+        };
+        let things = ["forklift", "unicorn"];
+        let moods = ["dancing", "big"];
+        let all = ["forklift", "unicorn", "dancing", "big"];
+        let futures = [
+            vec![
+                new_pack("new/things", "detector", "onnx-yolo", &things),
+                new_pack("new/moods", "enricher", "onnx-enricher", &moods),
+            ],
+            vec![new_pack("new/things", "detector", "onnx-yolo", &all)],
+            vec![
+                new_pack("new/things", "detector", "onnx-yolo", &things),
+                new_pack("new/moods", "classifier", "onnx-classifier", &moods),
+            ],
+        ];
+        let installed = packs(&STARTER_PACKS);
+        let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+        let (mut compared, mut accepted) = (0, 0);
+        for _ in 0..3000 {
+            let query = dice.query(2);
+            let Ok(report) = advise_query(&query, &installed, &installed, &[]) else {
+                continue;
+            };
+            let Some(prefilter) = &report.hybrid_prefilter_query else {
+                continue;
+            };
+            let filter = picgrep_dsl::compile_query(prefilter, &installed).unwrap();
+            for future in &futures {
+                let complete = [&installed[..], &future[..]].concat();
+                let Ok(full) = picgrep_dsl::compile_query(&query, &complete) else {
+                    continue;
+                };
+                compared += 1;
+                for _ in 0..30 {
+                    let mut image = picgrep_dsl::EvalContext::new();
+                    for pack in &complete {
+                        let mut output = InferenceOutput::default();
+                        match pack.id.as_str() {
+                            "yolo/coco" => {
+                                output.detections = dice.objects(&["cat", "dog", "person"])
+                            }
+                            "new/things" => {
+                                let classes: Vec<&str> =
+                                    pack.classes.iter().map(String::as_str).collect();
+                                output.detections = dice.objects(&classes);
+                            }
+                            "core/color" => output.scene_tags = dice.tags(&["red", "blue"]),
+                            "core/quality" => output.scene_tags = dice.tags(&["blur"]),
+                            "new/moods" => output.scene_tags = dice.tags(&moods),
+                            _ => {}
+                        }
+                        image.insert(pack.id.clone(), output);
+                    }
+                    if picgrep_dsl::evaluate(&full.expr, &image).0 {
+                        accepted += 1;
+                        assert!(
+                            picgrep_dsl::evaluate(&filter.expr, &image).0,
+                            "`{prefilter}` rejects an image that `{query}` accepts: {image:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(compared > 500 && accepted > 2000, "{compared} {accepted}");
     }
 
     #[test]

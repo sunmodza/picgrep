@@ -164,10 +164,14 @@ fn a_guess_by_an_open_vocabulary_model_is_announced_once() {
         let opts = quiet();
         let input = SearchInput::Paths(vec![tmp.path().to_path_buf()]);
         let (_, summary) = search(&engine, query, input, &opts).unwrap();
-        (opts.warnings.all(), summary.notes)
+        let explained = summary.format_explain();
+        (opts.warnings.all(), summary.notes, explained)
     };
-    let (warnings, notes) = run("dog");
+    let (warnings, notes, explained) = run("dog");
     assert_eq!((warnings.len(), notes.len()), (1, 1));
+    // `--explain` prints this text below the warning.
+    assert!(!explained.contains("Notes:"), "{explained}");
+    assert!(run("Cat").2.contains("Notes:"));
     assert_eq!(warnings[0].kind, WarningKind::OpenVocabFallback);
     assert!(warnings[0].to_line().starts_with("note: term `dog`"));
     assert!(run(r#"cat clip:"a dog""#).0.is_empty());

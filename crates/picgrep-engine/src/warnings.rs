@@ -19,6 +19,8 @@ pub enum WarningKind {
     SkippedImage,
     /// A folder was given on stdin, where only image paths are expected.
     FolderOnStdin,
+    /// The exclude patterns match every file that was named one by one, so none of them is searched.
+    AllFilesExcluded,
     /// New results could not be saved. The results of this run are complete.
     CacheNotSaved,
     /// A bare word is in no fixed vocabulary, so an open-vocabulary model scores it.
@@ -39,7 +41,7 @@ impl SearchWarning {
     pub fn to_line(&self) -> String {
         let prefix = match self.kind {
             WarningKind::MissingPath => "picgrep",
-            WarningKind::OpenVocabFallback => "note",
+            WarningKind::OpenVocabFallback | WarningKind::AllFilesExcluded => "note",
             _ => "warning",
         };
         format!("{prefix}: {}", self.message)

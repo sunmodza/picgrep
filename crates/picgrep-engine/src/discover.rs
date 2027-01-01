@@ -75,8 +75,7 @@ pub(crate) fn spawn(
     let mut targets = Vec::new();
     match input {
         SearchInput::StdinPaths(paths) => {
-            let files = paths.into_iter().filter(|path| !named.excludes_file(path));
-            targets.extend(files.map(Target::File));
+            targets.extend(paths.into_iter().map(Target::File));
         }
         SearchInput::Paths(roots) => {
             for path in missing_paths(&roots) {
@@ -86,9 +85,7 @@ pub(crate) fn spawn(
             let current = vec![PathBuf::from(".")];
             for root in if roots.is_empty() { current } else { roots } {
                 if root.is_file() {
-                    if !named.excludes_file(&root) {
-                        targets.push(Target::File(root));
-                    }
+                    targets.push(Target::File(root));
                 } else if !matches!(root.try_exists(), Ok(false)) {
                     let inside = excludes.inside(&root)?;
                     targets.push(Target::Folder(root, inside));
@@ -96,11 +93,24 @@ pub(crate) fn spawn(
             }
         }
     }
+    let count_files = |targets: &[Target]| {
+        let files = targets.iter().filter(|t| matches!(t, Target::File(_)));
+        files.count()
+    };
+    let named_files = count_files(&targets);
+    targets.retain(|t| !matches!(t, Target::File(path) if named.excludes_file(path)));
+    if named_files > 0 && count_files(&targets) == 0 {
+        // A pattern can match a folder far above the photos (`tmp`), and the shell names every photo for `*.jpg`.
+        let message = format!(
+            "the exclude patterns leave out every file that was named ({named_files}), by its own name or that of a folder in its path"
+        );
+        warnings.add(WarningKind::AllFilesExcluded, None, message);
+    }
     if let Some(output) = &output {
         let searched = targets.iter().any(|t| t.covers(output, opts.recursive));
         if searched && !is_contact_sheet(&output.path) {
             return Err(EngineError::ContactSheet(format!(
-                "`{}` is one of the searched images and not a contact sheet; choose another output file",
+                "`{}` is one of the searched images and does not look like a contact sheet; choose another output file",
                 output.path.display()
             )));
         }

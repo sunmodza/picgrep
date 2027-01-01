@@ -165,31 +165,37 @@ fn check_canvas(
     )))
 }
 
-/// Returns `true` if the file at `path` looks like a sheet of this module. It recognises the frame, so it also
-/// works for sheets of earlier versions.
+/// Returns `true` if the file at `path` looks like a sheet of this module, or is the empty file that earlier versions
+/// left behind when they could not write one. It recognises the outermost pixels, so it also works for old sheets.
+///
+/// JPEG compresses blocks of 8 pixels, so these pixels only keep one color if the padding is at least 8 (the
+/// default). Other formats need a padding of 1.
 pub(crate) fn is_contact_sheet(path: &Path) -> bool {
-    const FRAME: u32 = 4;
-    // JPEG and the palette of GIF change the color a little.
+    // JPEG and the palette of GIF change the color a little, but everywhere in the same way. The dark edge of a
+    // photo is never that even.
     const TOLERANCE: u8 = 12;
+    const SPREAD: u8 = 3;
+    if path.metadata().is_ok_and(|file| file.len() == 0) {
+        return true;
+    }
     let Ok(sheet) = picgrep_runners::decode_image_file_with_limit(path, None) else {
         return false;
     };
     let (width, height) = (sheet.width, sheet.height);
-    if width < 4 * FRAME || height < 4 * FRAME {
+    if width < *TILE_SIDES.start() || height < *TILE_SIDES.start() {
         return false;
     }
-    let is_background = |x: u32, y: u32| {
+    let pixel = |x: u32, y: u32| {
         let at = (y as usize * width as usize + x as usize) * 3;
-        let pixel = &sheet.rgb[at..at + 3];
-        pixel
-            .iter()
-            .zip(BACKGROUND)
-            .all(|(&value, wanted)| value.abs_diff(wanted) <= TOLERANCE)
+        [sheet.rgb[at], sheet.rgb[at + 1], sheet.rgb[at + 2]]
     };
-    (0..FRAME).all(|depth| {
-        (0..width).all(|x| is_background(x, depth) && is_background(x, height - 1 - depth))
-            && (0..height).all(|y| is_background(depth, y) && is_background(width - 1 - depth, y))
-    })
+    let is_near =
+        |a: [u8; 3], b: [u8; 3], most: u8| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= most);
+    let corner = pixel(0, 0);
+    let is_frame = |x: u32, y: u32| is_near(pixel(x, y), corner, SPREAD);
+    is_near(corner, BACKGROUND, TOLERANCE)
+        && (0..width).all(|x| is_frame(x, 0) && is_frame(x, height - 1))
+        && (0..height).all(|y| is_frame(0, y) && is_frame(width - 1, y))
 }
 
 /// Renders matched images into a single contact sheet. The format follows the extension of `output_path`.
@@ -828,6 +834,51 @@ mod tests {
         let err = generate_contact_sheet(&[record(&photo)], &other_spelling, &opts).unwrap_err();
         assert!(err.to_string().contains("one of the matched images"));
         assert_eq!(fs::read(&photo).unwrap(), before);
+    }
+
+    #[test]
+    fn a_sheet_is_recognised_in_every_size_and_a_dark_photo_is_not_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Strong colors up to the edge of a tile give JPEG the hardest time.
+        let photo = tmp.path().join("photo.png");
+        let noise = |x: u32, y: u32| {
+            let hash = (x * 7919 + y * 104_729 + 13).wrapping_mul(2_654_435_761) >> 24;
+            Rgb([0, 1, 2].map(|bit| if hash >> bit & 1 == 1 { 255 } else { 0 }))
+        };
+        RgbImage::from_fn(90, 60, noise).save(&photo).unwrap();
+        let records = vec![record(&photo); 7];
+        for (tile_width, tile_height, columns, padding, name) in [
+            (250, 150, Some(3), 8, "sheet.jpg"),
+            (333, 217, None, 8, "sheet.jpg"),
+            (101, 77, Some(2), 9, "sheet.jpg"),
+            (64, 65, Some(7), 16, "sheet.jpg"),
+            (101, 77, None, 8, "sheet.gif"),
+            (101, 77, None, 1, "sheet.png"),
+        ] {
+            for draw_labels in [true, false] {
+                let opts = ContactSheetOptions {
+                    tile_width,
+                    tile_height,
+                    columns,
+                    padding,
+                    draw_labels,
+                    ..Default::default()
+                };
+                let sheet = tmp.path().join(name);
+                generate_contact_sheet(&records, &sheet, &opts).unwrap();
+                assert!(is_contact_sheet(&sheet), "{name}: {opts:?}");
+            }
+        }
+
+        assert!(!is_contact_sheet(&photo));
+        let night = tmp.path().join("night.png");
+        let dark = |x: u32, y: u32| Rgb(BACKGROUND.map(|c| c + noise(x, y).0[0] / 40));
+        RgbImage::from_fn(90, 60, dark).save(&night).unwrap();
+        assert!(!is_contact_sheet(&night));
+        // An earlier version left an empty file behind when a sheet failed.
+        let empty = tmp.path().join("empty.jpg");
+        fs::write(&empty, "").unwrap();
+        assert!(is_contact_sheet(&empty));
     }
 
     #[test]
