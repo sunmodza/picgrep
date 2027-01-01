@@ -399,6 +399,9 @@ impl SearchEngine {
 
         drop(chunks);
         discover::finish(walker_handle)?;
+        if opts.similarity_ref.is_some() {
+            similar::drop_outdated(&run.cache);
+        }
 
         let counts = run.counts;
         Ok(RunSummary {

@@ -106,6 +106,13 @@ impl<'a> ResultCache<'a> {
         }
     }
 
+    /// Removes results of `package_id` that only an older picgrep could use.
+    pub(crate) fn drop_other_versions(&self, package_id: &str, version: &str) {
+        if self.is_writable() {
+            self.check(self.store.drop_other_versions(package_id, version));
+        }
+    }
+
     fn is_writable(&self) -> bool {
         !self.no_cache && !self.write_failed.load(Ordering::Relaxed)
     }

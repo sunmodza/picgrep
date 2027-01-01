@@ -250,6 +250,28 @@ impl CacheStore {
         clear().map_err(|e| self.explain_damage(e))
     }
 
+    /// Deletes the results of `package_id` that were saved under another version than `version`, for a
+    /// package where those can never be used again. Does nothing while another program is writing.
+    pub fn drop_other_versions(&self, package_id: &str, version: &str) -> Result<(), CacheError> {
+        // Two ranges, because the index cannot find `<>`.
+        const OTHERS: &str = "FROM inference_cache
+             WHERE package_id = ?1 AND (package_version < ?2 OR package_version > ?2)";
+        let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
+        let params = params![package_id, version];
+        // A DELETE locks the file even when it finds nothing.
+        let has_others: bool = conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 {OTHERS})"),
+            params,
+            |row| row.get(0),
+        )?;
+        if has_others {
+            conn.busy_timeout(Duration::ZERO)?;
+            let _ = conn.execute(&format!("DELETE {OTHERS}"), params);
+            conn.busy_timeout(BUSY_TIMEOUT)?;
+        }
+        Ok(())
+    }
+
     /// Returns `(hits, misses)` recorded during this `CacheStore` instance's lifetime.
     pub fn session_counters(&self) -> (u64, u64) {
         (
@@ -656,6 +678,34 @@ mod tests {
         fill();
         assert_eq!(store.clear_all().unwrap(), 6);
         assert!(store.stats().unwrap().packages.is_empty());
+    }
+
+    #[test]
+    fn other_versions_of_one_package_are_dropped_unless_the_file_is_busy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("cache.sqlite");
+        let store = CacheStore::open(&db).unwrap();
+        for version in ["1", "1-max100mp", "r1-1", "s"] {
+            for package in ["a/a", "a/b"] {
+                let key = CacheKey::new("h1", package, version, 0.0);
+                store.put(&key, &sample_output("x")).unwrap();
+            }
+        }
+        let versions = |package: &str| {
+            let stats = store.stats().unwrap().packages.into_iter();
+            let of_package = stats.filter(|p| p.package_id == package);
+            of_package.map(|p| p.package_version).collect::<Vec<_>>()
+        };
+
+        let other = Connection::open(&db).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        store.drop_other_versions("a/a", "r1-1").unwrap();
+        assert_eq!(versions("a/a").len(), 4);
+        other.execute_batch("COMMIT").unwrap();
+
+        store.drop_other_versions("a/a", "r1-1").unwrap();
+        assert_eq!(versions("a/a"), ["r1-1"]);
+        assert_eq!(versions("a/b").len(), 4);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use picgrep_cache::CacheStore;
+use picgrep_cache::{CacheKey, CacheStore};
 use picgrep_core::PicgrepPaths;
 use picgrep_engine::{SearchEngine, SearchInput, SearchOptions};
 use picgrep_runners::{compute_visual_embedding, decode_image_file};
@@ -92,6 +92,16 @@ fn saved_fingerprints_give_the_same_scores_and_follow_edits() {
     assert_eq!(saved(), 5);
     // The same photos under another megapixel limit are not five more.
     assert_eq!(rank_under(&paths, &photos, false, 50.0), uncached);
+    assert_eq!(saved(), 5);
+
+    // No search can use the fingerprints of v0.3.6, so the next one removes them.
+    for version in ["1", "1-max100mp"] {
+        let store = CacheStore::open(&paths.cache_db()).unwrap();
+        let old = CacheKey::new("hash", "builtin/similarity", version, 0.0);
+        store.put(&old, &Default::default()).unwrap();
+    }
+    assert_eq!(saved(), 7);
+    assert_eq!(rank(&paths, &photos, false), uncached);
     assert_eq!(saved(), 5);
 
     write_image(&photos.join("5.png"), 1);
