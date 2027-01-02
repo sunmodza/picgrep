@@ -256,9 +256,10 @@ picgrep pack validate --all
 
 ## Roadmap
 
-- **Accuracy / Performance / Balanced Pack Solver (`--profile fast | balanced | accurate`):** Replace static/ID-length pack tie-breaking with a solver that ranks competing packs by latency, accuracy, or a balanced score.
-- **Per-Class Accuracy Metadata in Pack Manifests:** Let every pack declare optional `overall_accuracy` and per-class `class_accuracy` scores in `manifest.yaml` (e.g., `person: 0.94`, `cat: 0.91`) so the solver automatically picks the strongest or fastest pack for the exact classes in each query.
-- See full milestones in **[docs/ROADMAP.md](docs/ROADMAP.md)**.
+The version number shows how mature `picgrep` is, not how many features it has. It rises by 0.1 when correct results, reliability, benchmarks, stability, safety or ease of use reach the next level, with evidence that anyone can check.
+
+- **0.9:** every area is measured. **1.0:** every area is proven in real use.
+- See the levels, where we are today, and where we are heading in **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 
 ---
 
