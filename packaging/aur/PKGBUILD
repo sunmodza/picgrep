@@ -13,7 +13,7 @@ pkgdesc="ripgrep for images — fast, pluggable Vision Grep CLI in Rust"
 arch=('x86_64')
 url="https://sunmodza.github.io/picgrep/"
 license=('MIT')
-depends=('glibc' 'gcc-libs')
+depends=('glibc' 'libgcc' 'libstdc++')
 provides=('picgrep')
 conflicts=('picgrep')
 # Install the released files as they are.
