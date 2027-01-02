@@ -1,5 +1,5 @@
 id: yolo/coco
-version: 1.0.0
+version: 1.0.1
 license: Apache-2.0
 commercial_use: true
 description: General-purpose 80-class COCO object detector (Megvii YOLOX-S) running via zero-code ONNX Runtime.
@@ -60,7 +60,7 @@ classes:
   - wine_glass
   - cup
   - fork
-  - coco_class_43
+  - knife
   - spoon
   - bowl
   - banana
@@ -93,11 +93,13 @@ classes:
   - book
   - clock
   - vase
-  - coco_class_76
+  - scissors
   - teddy_bear
   - hair_drier
   - toothbrush
 aliases:
+  coco_class_43: knife
+  coco_class_76: scissors
   couch: sofa
   mug: cup
   phone: cell_phone
@@ -113,4 +115,4 @@ weights:
   - name: yolox_s.onnx
     url: https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx
     sha256: c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063
-    size_bytes: 35887020
+    size_bytes: 35858002

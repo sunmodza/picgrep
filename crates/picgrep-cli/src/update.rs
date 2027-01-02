@@ -3,17 +3,20 @@
 //! Fetches the latest GitHub Release for the current platform, verifies its
 //! SHA-256 checksum against `SHA256SUMS.txt`, and atomically swaps both the
 //! `picgrep` binary and bundled ONNX Runtime library (including Windows
-//! in-use `.old` rename fallback).
+//! in-use `.old` rename fallback). An archive that cannot be verified is never installed.
 
 use std::cmp::Ordering;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
-use picgrep_core::PicgrepPaths;
+use picgrep_core::{offline_mode, PicgrepPaths};
+use picgrep_registry::sha256_file;
 use serde_json::json;
-use sha2::{Digest, Sha256};
+
+use crate::output::outln;
 
 const REPO: &str = "sunmodza/picgrep";
 
@@ -49,13 +52,11 @@ impl ManagedBy {
 
 pub fn run_update(paths: &PicgrepPaths, opts: &UpdateOptions) -> Result<(), String> {
     let current = env!("CARGO_PKG_VERSION");
+    let requested = opts.version.as_deref().map(release_tag).transpose()?;
     let exe_path = std::env::current_exe()
         .map_err(|e| format!("failed to locate current picgrep executable: {e}"))?;
+    let exe_path = resolve_links(exe_path);
     let runtime_dir = paths.root().join("runtime");
-
-    // Clean up any stale .old files left behind by a previous Windows update.
-    cleanup_stale_old_files(&exe_path);
-    cleanup_stale_dir_old_files(&runtime_dir);
 
     if !opts.check && !opts.force {
         if let Some(mgr) = detect_package_manager(&exe_path) {
@@ -66,7 +67,7 @@ pub fn run_update(paths: &PicgrepPaths, opts: &UpdateOptions) -> Result<(), Stri
                 mgr.upgrade_hint()
             );
             if opts.json {
-                println!(
+                outln!(
                     "{}",
                     json!({
                         "status": "managed_externally",
@@ -78,43 +79,49 @@ pub fn run_update(paths: &PicgrepPaths, opts: &UpdateOptions) -> Result<(), Stri
                 );
                 return Ok(());
             }
-            println!("{msg}");
+            outln!("{msg}");
             return Ok(());
         }
     }
 
-    let target_tag = match &opts.version {
-        Some(v) => normalize_tag(v),
-        None => fetch_latest_tag()?,
+    let target_tag = match &requested {
+        Some(tag) => tag.clone(),
+        None => release_tag(&fetch_latest_tag()?)?,
     };
     let target_ver = target_tag.trim_start_matches('v');
-    let is_newer = compare_semver(current, target_ver) == Ordering::Less;
-    let is_same = compare_semver(current, target_ver) == Ordering::Equal;
+    let order = compare_semver(current, target_ver);
+    let is_newer = order == Ordering::Less;
 
     if opts.check {
         if opts.json {
-            println!(
-                "{}",
-                json!({
-                    "current_version": current,
-                    "latest_version": target_ver,
-                    "latest_tag": target_tag,
-                    "update_available": is_newer,
-                    "up_to_date": !is_newer
-                })
-            );
-        } else if is_newer {
-            println!("Update available: picgrep {current} -> {target_ver}");
-            println!("Run `picgrep update` to install.");
+            let mut report = json!({
+                "current_version": current,
+                "latest_version": target_ver,
+                "latest_tag": target_tag,
+                "update_available": is_newer,
+                "up_to_date": !is_newer
+            });
+            if requested.is_some() {
+                report["requested_version"] = json!(target_ver);
+            }
+            outln!("{report}");
         } else {
-            println!("picgrep {current} is up to date (latest: {target_ver}).");
+            outln!(
+                "{}",
+                check_message(current, target_ver, requested.is_some())
+            );
         }
         return Ok(());
     }
 
-    if is_same && !opts.force {
+    // Delete what a previous update on Windows had to leave behind. Other systems replace files in use.
+    if cfg!(windows) {
+        remove_own_backups(&exe_path, &runtime_dir);
+    }
+
+    if !must_install(order, requested.is_some(), opts.force) {
         if opts.json {
-            println!(
+            outln!(
                 "{}",
                 json!({
                     "status": "up_to_date",
@@ -122,8 +129,12 @@ pub fn run_update(paths: &PicgrepPaths, opts: &UpdateOptions) -> Result<(), Stri
                     "latest_version": target_ver
                 })
             );
+        } else if order == Ordering::Greater {
+            outln!(
+                "picgrep {current} is newer than the latest release {target_ver}; pass `--force` to install that one."
+            );
         } else {
-            println!("picgrep {current} is already up to date.");
+            outln!("picgrep {current} is already up to date.");
         }
         return Ok(());
     }
@@ -136,27 +147,17 @@ pub fn run_update(paths: &PicgrepPaths, opts: &UpdateOptions) -> Result<(), Stri
         format!("https://github.com/{REPO}/releases/download/{target_tag}/SHA256SUMS.txt");
 
     if !opts.json {
-        println!("Updating picgrep {current} -> {target_ver} ({triple})...");
+        outln!("Updating picgrep {current} -> {target_ver} ({triple})...");
     }
 
     let tmp_dir = tempfile::tempdir().map_err(|e| format!("failed to create temp dir: {e}"))?;
     let archive_path = tmp_dir.path().join(&archive_name);
 
+    // The checksum comes first: without it the archive is not even downloaded.
+    let sums = download_to_string(&sums_url)?;
+    let expected = expected_sha256(&sums, &archive_name)?;
     download_to_file(&archive_url, &archive_path)?;
-
-    // Verify SHA-256 against SHA256SUMS.txt (strict when published).
-    let mut sha_verified = false;
-    if let Ok(sums_body) = download_to_string(&sums_url) {
-        if let Some(expected) = parse_sha256sums(&sums_body, &archive_name) {
-            let actual = sha256_file(&archive_path)?;
-            if actual != expected {
-                return Err(format!(
-                    "SHA-256 checksum mismatch for {archive_name}: expected {expected}, got {actual}"
-                ));
-            }
-            sha_verified = true;
-        }
-    }
+    verify_archive(&archive_path, &expected)?;
 
     let extract_dir = tmp_dir.path().join("extracted");
     fs::create_dir_all(&extract_dir)
@@ -197,7 +198,7 @@ pub fn run_update(paths: &PicgrepPaths, opts: &UpdateOptions) -> Result<(), Stri
     }
 
     if opts.json {
-        println!(
+        outln!(
             "{}",
             json!({
                 "status": "updated",
@@ -205,31 +206,85 @@ pub fn run_update(paths: &PicgrepPaths, opts: &UpdateOptions) -> Result<(), Stri
                 "version": target_ver,
                 "tag": target_tag,
                 "executable": exe_path.display().to_string(),
-                "sha256_verified": sha_verified,
+                "sha256_verified": true,
                 "ort_libraries_updated": updated_ort_libs
             })
         );
     } else {
-        println!(
+        outln!(
             "Updated picgrep: {current} -> {target_ver} ({})",
             exe_path.display()
         );
-        if sha_verified {
-            println!("  SHA-256 checksum verified.");
-        }
+        outln!("  SHA-256 checksum verified.");
         if !updated_ort_libs.is_empty() {
-            println!("  Updated ONNX Runtime: {}", updated_ort_libs.join(", "));
+            outln!("  Updated ONNX Runtime: {}", updated_ort_libs.join(", "));
         }
     }
     Ok(())
 }
 
-pub fn normalize_tag(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.starts_with('v') {
-        trimmed.to_string()
+/// The release tag for `1.2.3`, `v1.2.3` or `1.2.3-rc.1`. Anything else would end up in a download URL.
+pub fn release_tag(raw: &str) -> Result<String, String> {
+    let version = raw.trim();
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let (core, pre) = match version.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (version, None),
+    };
+    let numbers: Vec<&str> = core.split('.').collect();
+    let is_number = |n: &&str| n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u64>().is_ok();
+    let is_label =
+        |l: &str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if numbers.len() == 3
+        && numbers.iter().all(is_number)
+        && pre.is_none_or(|pre| pre.split('.').all(is_label))
+    {
+        Ok(format!("v{version}"))
     } else {
-        format!("v{trimmed}")
+        Err(format!(
+            "`{raw}` is not a version; expected MAJOR.MINOR.PATCH, e.g. v0.3.6"
+        ))
+    }
+}
+
+/// Whether to install the release, given how the running version compares to it. Only a version that the user
+/// names can be older than the running one.
+fn must_install(current_to_target: Ordering, is_requested: bool, force: bool) -> bool {
+    force
+        || match current_to_target {
+            Ordering::Less => true,
+            Ordering::Equal => false,
+            Ordering::Greater => is_requested,
+        }
+}
+
+fn check_message(current: &str, target: &str, is_requested: bool) -> String {
+    let order = compare_semver(current, target);
+    if !is_requested {
+        return if order == Ordering::Less {
+            format!(
+                "Update available: picgrep {current} -> {target}\nRun `picgrep update` to install."
+            )
+        } else {
+            format!("picgrep {current} is up to date (latest: {target}).")
+        };
+    }
+    match order {
+        Ordering::Less => format!(
+            "picgrep {current} is older than the requested {target}\nRun `picgrep update --version {target}` to install it."
+        ),
+        Ordering::Equal => format!("picgrep {current} is the requested version."),
+        Ordering::Greater => format!("picgrep {current} is newer than the requested {target}."),
+    }
+}
+
+/// A package manager such as Homebrew on Intel Macs links to its binary from a shared folder. Replacing the link
+/// would break it. Windows keeps the path: the resolved one looks odd in messages (`\\?\C:\`).
+fn resolve_links(exe_path: PathBuf) -> PathBuf {
+    if cfg!(unix) {
+        fs::canonicalize(&exe_path).unwrap_or(exe_path)
+    } else {
+        exe_path
     }
 }
 
@@ -267,10 +322,19 @@ pub fn compare_semver(a: &str, b: &str) -> Ordering {
             (true, true) => Ordering::Equal,
             (true, false) => Ordering::Greater,
             (false, true) => Ordering::Less,
-            (false, false) => prea.cmp(&preb),
+            (false, false) => compare_prerelease(&prea, &preb),
         },
         other => other,
     }
+}
+
+/// Numbers count as numbers, so that `rc.10` comes after `rc.9`, and a number comes before a word.
+fn compare_prerelease(a: &str, b: &str) -> Ordering {
+    let key = |part: &str| match part.parse::<u64>() {
+        Ok(number) => (0, number, String::new()),
+        Err(_) => (1, 0, part.to_string()),
+    };
+    a.split('.').map(key).cmp(b.split('.').map(key))
 }
 
 pub fn parse_sha256sums(content: &str, filename: &str) -> Option<String> {
@@ -280,13 +344,36 @@ pub fn parse_sha256sums(content: &str, filename: &str) -> Option<String> {
             continue;
         }
         let mut parts = line.split_whitespace();
-        let hash = parts.next()?;
-        let name = parts.next()?.trim_start_matches('*');
+        let (Some(hash), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let name = name.trim_start_matches('*');
         if name == filename && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
             return Some(hash.to_ascii_lowercase());
         }
     }
     None
+}
+
+fn expected_sha256(sums: &str, archive_name: &str) -> Result<String, String> {
+    parse_sha256sums(sums, archive_name).ok_or_else(|| {
+        format!("SHA256SUMS.txt has no checksum for {archive_name}, so it cannot be verified; nothing was installed")
+    })
+}
+
+fn verify_archive(archive_path: &Path, expected: &str) -> Result<(), String> {
+    let actual = sha256_file(archive_path)
+        .map_err(|e| format!("failed to read {} for hashing: {e}", archive_path.display()))?;
+    if actual == expected {
+        return Ok(());
+    }
+    let name = archive_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    Err(format!(
+        "SHA-256 checksum mismatch for {name}: expected {expected}, got {actual}; nothing was installed"
+    ))
 }
 
 fn current_target_triple() -> Result<(&'static str, &'static str), String> {
@@ -316,21 +403,30 @@ fn user_agent() -> String {
     format!("picgrep/{}", env!("CARGO_PKG_VERSION"))
 }
 
-fn download_to_string(url: &str) -> Result<String, String> {
-    let resp = ureq::get(url)
-        .set("User-Agent", &user_agent())
+/// Every request of this module.
+fn http_get(url: &str) -> Result<ureq::Response, String> {
+    if offline_mode() {
+        return Err("PICGREP_OFFLINE is set, so network access is disabled".into());
+    }
+    ureq::AgentBuilder::new()
+        .user_agent(&user_agent())
+        .timeout_connect(Duration::from_secs(30))
+        // For each read, not for the whole file, so slow connections are fine.
+        .timeout_read(Duration::from_secs(60))
+        .build()
+        .get(url)
         .call()
-        .map_err(|e| format!("HTTP request failed for {url}: {e}"))?;
+        .map_err(|e| format!("HTTP request failed for {url}: {e}"))
+}
+
+fn download_to_string(url: &str) -> Result<String, String> {
+    let resp = http_get(url)?;
     resp.into_string()
         .map_err(|e| format!("failed to read response from {url}: {e}"))
 }
 
 fn download_to_file(url: &str, dest: &Path) -> Result<(), String> {
-    let resp = ureq::get(url)
-        .set("User-Agent", &user_agent())
-        .call()
-        .map_err(|e| format!("download failed for {url}: {e}"))?;
-    let mut reader = resp.into_reader();
+    let mut reader = http_get(url)?.into_reader();
     let mut out =
         File::create(dest).map_err(|e| format!("failed to create {}: {e}", dest.display()))?;
     io::copy(&mut reader, &mut out)
@@ -340,27 +436,10 @@ fn download_to_file(url: &str, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path)
-        .map_err(|e| format!("failed to open {} for hashing: {e}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("failed to read {} for hashing: {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex::encode(hasher.finalize()))
-}
-
 fn extract_archive(archive_path: &Path, dest_dir: &Path, ext: &str) -> Result<(), String> {
     if ext == "zip" {
         // Windows 10/11 includes bsdtar (`tar -xf`) which extracts .zip cleanly; fall back to PowerShell.
-        let tar_ok = Command::new("tar")
+        let tar_ok = Command::new(windows_tar())
             .arg("-xf")
             .arg(archive_path)
             .arg("-C")
@@ -376,9 +455,9 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path, ext: &str) -> Result<()
                 "-NoProfile",
                 "-Command",
                 &format!(
-                    "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-                    archive_path.display(),
-                    dest_dir.display()
+                    "$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                    archive_path.display().to_string().replace('\'', "''"),
+                    dest_dir.display().to_string().replace('\'', "''")
                 ),
             ])
             .status()
@@ -400,6 +479,15 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path, ext: &str) -> Result<()
         }
         Ok(())
     }
+}
+
+/// The `tar` of Windows. Another one in `PATH`, such as that of Git, takes `C:` for a host name.
+fn windows_tar() -> PathBuf {
+    let system = std::env::var_os("SystemRoot")
+        .map(|root| Path::new(&root).join("System32").join("tar.exe"));
+    system
+        .filter(|tar| tar.is_file())
+        .unwrap_or_else(|| PathBuf::from("tar"))
 }
 
 fn is_ort_library_file(path: &Path) -> bool {
@@ -504,24 +592,36 @@ pub fn replace_file_atomic(src: &Path, dest: &Path, executable: bool) -> Result<
     }
 }
 
-fn cleanup_stale_old_files(exe_path: &Path) {
-    if let Some(dir) = exe_path.parent() {
-        cleanup_stale_dir_old_files(dir);
-    }
-}
-
-fn cleanup_stale_dir_old_files(dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if name.contains(".old.") || name.ends_with(".old") {
-                let _ = fs::remove_file(&path);
+/// Deletes the backups that [`replace_file_atomic`] and `install.ps1` leave behind while a file is in use. The
+/// folder of the executable is often shared, so nothing else may be touched.
+fn remove_own_backups(exe_path: &Path, runtime_dir: &Path) {
+    let exe_name = exe_path.file_name().and_then(|n| n.to_str());
+    for (dir, exe_name) in [(exe_path.parent(), exe_name), (Some(runtime_dir), None)] {
+        let Some(entries) = dir.and_then(|dir| fs::read_dir(dir).ok()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let is_own = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| is_own_backup(name, exe_name));
+            if is_own && entry.file_type().is_ok_and(|t| t.is_file()) {
+                let _ = fs::remove_file(entry.path());
             }
         }
     }
+}
+
+/// `<executable or ONNX Runtime library>.old.<process id or 8 hex digits>`.
+fn is_own_backup(name: &str, exe_name: Option<&str>) -> bool {
+    let Some((original, suffix)) = name.rsplit_once(".old.") else {
+        return false;
+    };
+    let is_process_id = !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit());
+    let is_installer_id = suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_hexdigit());
+    (is_process_id || is_installer_id)
+        && (exe_name.is_some_and(|exe| exe.eq_ignore_ascii_case(original))
+            || is_ort_library_file(Path::new(original)))
 }
 
 #[cfg(test)]
@@ -535,6 +635,170 @@ mod tests {
         assert_eq!(compare_semver("0.10.0", "0.2.9"), Ordering::Greater);
         assert_eq!(compare_semver("0.2.1-rc.1", "0.2.1"), Ordering::Less);
         assert_eq!(compare_semver("0.2.1", "0.2.1-rc.1"), Ordering::Greater);
+        assert_eq!(compare_semver("0.4.0-rc.9", "0.4.0-rc.10"), Ordering::Less);
+        assert_eq!(compare_semver("0.4.0-rc", "0.4.0-rc.1"), Ordering::Less);
+        assert_eq!(compare_semver("0.4.0-1", "0.4.0-beta"), Ordering::Less);
+    }
+
+    #[test]
+    fn only_versions_become_release_tags() {
+        assert_eq!(release_tag("0.2.1").unwrap(), "v0.2.1");
+        assert_eq!(release_tag(" v0.4.0-rc.2 ").unwrap(), "v0.4.0-rc.2");
+        for bad in [
+            "bogus",
+            "vbogus",
+            "",
+            "v",
+            "1.2",
+            "1.2.3.4",
+            "1.2.x",
+            "1.2.3-",
+            "1.2.+3",
+            "vv1.2.3",
+            "1.2.3/../x",
+        ] {
+            assert!(release_tag(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_update_never_downgrades_unless_asked() {
+        use Ordering::{Equal, Greater, Less};
+        let cases = [
+            (Less, false, false, true),
+            (Equal, false, false, false),
+            (Greater, false, false, false),
+            (Greater, true, false, true),
+            (Equal, true, false, false),
+            (Equal, false, true, true),
+            (Greater, false, true, true),
+        ];
+        for (order, is_requested, force, expected) in cases {
+            assert_eq!(
+                must_install(order, is_requested, force),
+                expected,
+                "{order:?} {is_requested} {force}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_requested_version_is_not_called_the_latest() {
+        assert_eq!(
+            check_message("0.3.6", "0.3.6", false),
+            "picgrep 0.3.6 is up to date (latest: 0.3.6)."
+        );
+        for target in ["0.1.0", "0.3.6", "9.0.0"] {
+            let message = check_message("0.3.6", target, true);
+            assert!(
+                message.contains("requested") && !message.contains("latest"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_backups_made_by_picgrep_are_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bin, runtime) = (tmp.path().join("bin"), tmp.path().join("runtime"));
+        fs::create_dir_all(bin.join("picgrep.exe.old.99")).unwrap();
+        fs::create_dir_all(&runtime).unwrap();
+        let own = [
+            bin.join("picgrep.exe.old.1234"),
+            bin.join("picgrep.exe.old.0a1b2c3d"),
+            bin.join("onnxruntime.dll.old.7"),
+            runtime.join("onnxruntime_providers_shared.dll.old.7"),
+        ];
+        let foreign = [
+            "picgrep.exe",
+            "picgrep.exe.old",
+            "picgrep.exe.old.txt",
+            "picgrep.exe.old.",
+            "notes.old",
+            "report.old.txt",
+            "db.old.sqlite",
+            "tool.exe.old.1234",
+            "onnxruntime.dll",
+        ];
+        let foreign: Vec<_> = foreign.iter().map(|name| bin.join(name)).collect();
+        for file in own.iter().chain(&foreign) {
+            fs::write(file, b"x").unwrap();
+        }
+        remove_own_backups(&bin.join("picgrep.exe"), &runtime);
+        for file in &own {
+            assert!(!file.exists(), "{}", file.display());
+        }
+        for file in &foreign {
+            assert!(file.exists(), "{}", file.display());
+        }
+        assert!(bin.join("picgrep.exe.old.99").is_dir());
+    }
+
+    #[test]
+    fn an_archive_without_a_matching_checksum_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("picgrep-x.zip");
+        fs::write(&archive, b"abc").unwrap();
+        let right = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let sums = format!(
+            "broken-line\n{}  other.zip\n{right}  picgrep-x.zip\n",
+            "a".repeat(64)
+        );
+
+        let expected = expected_sha256(&sums, "picgrep-x.zip").unwrap();
+        assert_eq!(verify_archive(&archive, &expected), Ok(()));
+        fs::write(&archive, b"abd").unwrap();
+        let error = verify_archive(&archive, &expected).unwrap_err();
+        assert!(
+            error.contains("mismatch") && error.contains("picgrep-x.zip"),
+            "{error}"
+        );
+        for sums in ["", "not found", "1234  picgrep-x.zip"] {
+            assert!(expected_sha256(sums, "picgrep-x.zip").is_err(), "{sums}");
+        }
+    }
+
+    #[test]
+    fn extracts_an_archive_below_a_folder_with_an_apostrophe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("O'Brien");
+        let (files, dest) = (root.join("files"), root.join("out"));
+        fs::create_dir_all(files.join("sub")).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(files.join("sub/picgrep"), b"binary").unwrap();
+        let (ext, flags, tar) = if cfg!(windows) {
+            ("zip", "-acf", windows_tar())
+        } else {
+            ("tar.gz", "-czf", PathBuf::from("tar"))
+        };
+        let archive = root.join(format!("picgrep.{ext}"));
+        let packed = Command::new(tar)
+            .arg(flags)
+            .arg(&archive)
+            .arg("-C")
+            .arg(&files)
+            .arg("sub")
+            .status();
+        assert!(packed.unwrap().success());
+        extract_archive(&archive, &dest, ext).unwrap();
+        let found = find_file_recursive(&dest, |p| p.ends_with("picgrep")).unwrap();
+        assert_eq!(fs::read(found).unwrap(), b"binary");
+        fs::write(&archive, b"no archive").unwrap();
+        assert!(extract_archive(&archive, &dest, ext).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_homebrew_link_in_a_shared_folder_is_recognised() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cellar = tmp.path().join("Cellar/picgrep/0.3.6/bin");
+        fs::create_dir_all(&cellar).unwrap();
+        fs::write(cellar.join("picgrep"), b"").unwrap();
+        let link = tmp.path().join("picgrep");
+        std::os::unix::fs::symlink(cellar.join("picgrep"), &link).unwrap();
+        assert_eq!(detect_package_manager(&link), None);
+        let resolved = resolve_links(link);
+        assert_eq!(detect_package_manager(&resolved), Some(ManagedBy::Homebrew));
     }
 
     #[test]

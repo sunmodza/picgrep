@@ -47,6 +47,8 @@ if str(SCRIPT_DIR) not in sys.path:
 from openrouter_client import ModelPricing, OpenRouterClient, _load_key_from_dotenv  # noqa: E402
 from tasks import AgenticTask, discover_data_root, evaluate_submission, load_all_tasks  # noqa: E402
 
+RCLIP_SKILL_URL = "https://raw.githubusercontent.com/yurijmikhalevich/rclip/main/skills/rclip/SKILL.md"
+
 PI_ARMS = ("pi_baseline", "pi_rclip", "pi_picgrep")
 
 # Latest 2026 OpenRouter vision+tool models (registered dynamically into Pi's models.json with live pricing!)
@@ -735,9 +737,14 @@ def main() -> int:
     picgrep_skill = REPO_ROOT / "skills" / "picgrep" / "SKILL.md"
     rclip_skill = SCRIPT_DIR / "third_party_skills" / "rclip" / "SKILL.md"
 
-    for req_file in (picgrep_skill, rclip_skill):
-        if not req_file.is_file():
-            raise FileNotFoundError(f"Required SKILL.md missing: {req_file}")
+    if not picgrep_skill.is_file():
+        raise FileNotFoundError(f"Required SKILL.md missing: {picgrep_skill}")
+    if not rclip_skill.is_file():
+        raise FileNotFoundError(
+            f"Required SKILL.md missing: {rclip_skill}\n"
+            "It belongs to rclip and is not part of this repository. Download it from\n"
+            f"{RCLIP_SKILL_URL}"
+        )
 
     client = OpenRouterClient()
     model_infos = client.validate_models(model_ids)

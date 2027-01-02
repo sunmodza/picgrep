@@ -3,11 +3,13 @@
 Full Real-Weight End-to-End Smoke Test for picgrep (all 35 packs, 11 ONNX runners, 11 bundles).
 
 Usage:
-    python scripts/smoke_all_packs.py --bin target/release/picgrep.exe --images C:/Users/User/.picgrep_smoke_imgs
+    python scripts/smoke_all_packs.py --images <folder that holds coco128/>
+
+Needs Pillow. Exit code: 0 when every tested pack and every bundle is fine, 1 when not, 2 for a wrong call.
 
 Zero mocks: downloads real weights with SHA-256 verification, runs real ONNX inference on
 real COCO128 photos + rendered UI/OCR PNGs + RGBA/extreme-aspect edge cases, checks
-Cold vs Warm SQLite WAL cache, and writes a JSON + Markdown evidence report.
+Cold vs Warm SQLite WAL cache, and writes a JSON evidence report.
 """
 
 from __future__ import annotations
@@ -24,10 +26,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
+ROOT = Path(__file__).resolve().parent.parent
 
 
-def find_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+def find_font(size: int) -> Any:
+    from PIL import ImageFont
+
     candidates = [
         r"C:\Windows\Fonts\arialbd.ttf",
         r"C:\Windows\Fonts\arial.ttf",
@@ -45,6 +49,8 @@ def find_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
 
 def stage_smoke_suite(base_dir: Path) -> Path:
     """Build a compact, reproducible real-image smoke suite (COCO128 + UI/OCR + edge cases)."""
+    from PIL import Image, ImageDraw
+
     suite = base_dir / "suite"
     suite.mkdir(parents=True, exist_ok=True)
 
@@ -235,6 +241,7 @@ def summarize_output(pack_id: str, runner: str, matches: list[dict[str, Any]], s
     issues: list[str] = []
     samples: list[str] = []
     embeddings: dict[str, list[float]] = {}
+    has_pose = False
 
     for m in matches:
         fname = Path(m.get("path", "")).name
@@ -246,6 +253,7 @@ def summarize_output(pack_id: str, runner: str, matches: list[dict[str, Any]], s
         emb = pkg_out.get("embedding")
 
         for d in dets:
+            has_pose = has_pose or bool(d.get("attrs"))
             b = d.get("box") or []
             c = d.get("conf", 0.0)
             if len(b) == 4:
@@ -281,6 +289,10 @@ def summarize_output(pack_id: str, runner: str, matches: list[dict[str, Any]], s
                 norm = math.sqrt(sum(v * v for v in emb))
                 samples.append(f"{fname}: dim={len(emb)} norm={norm:.4f}")
 
+    # A wrong keypoint layout still finds people, but never a pose.
+    if pack_id == "pose/yolo" and not has_pose:
+        issues.append("no person has a pose attribute such as standing or close_up")
+
     # Cosine similarity check for embedding runners
     if embeddings and "01_person.jpg" in embeddings and "05_person_near_dup.jpg" in embeddings and "03_wildlife.jpg" in embeddings:
         def cos(a: list[float], b: list[float]) -> float:
@@ -295,13 +307,27 @@ def summarize_output(pack_id: str, runner: str, matches: list[dict[str, Any]], s
     return summary, issues
 
 
-def main() -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    binary = ROOT / "target" / "release" / ("picgrep.exe" if os.name == "nt" else "picgrep")
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bin", default=r"d:\projects\picgrep\target\release\picgrep.exe")
-    ap.add_argument("--images", default=r"C:\Users\User\.picgrep_smoke_imgs")
-    ap.add_argument("--home", default=r"C:\Users\User\.picgrep_smoke_home")
+    ap.add_argument("--bin", default=str(binary))
+    ap.add_argument("--images", default=str(Path.home() / ".picgrep_smoke_imgs"))
+    ap.add_argument("--home", default=str(Path.home() / ".picgrep_smoke_home"))
     ap.add_argument("--only", default="", help="Comma-separated subset of pack IDs to run")
-    args = ap.parse_args()
+    return ap.parse_args(argv)
+
+
+def verdict(results: list[dict[str, Any]], bundles: list[dict[str, Any]]) -> tuple[int, list[str]]:
+    """Exit code and the reasons when it is not 0."""
+    problems = [f"pack {r['pack']}: {r['status']}" for r in results if not r["status"].startswith("PASS")]
+    problems += [f"bundle {b['bundle']}: missing {', '.join(b['missing']) or 'information'}" for b in bundles if not b["ok"]]
+    if not results:
+        problems.append("no pack was tested")
+    return (1 if problems else 0), problems
+
+
+def main() -> int:
+    args = parse_args()
 
     bin_path = str(Path(args.bin).resolve())
     base_dir = Path(args.images)
@@ -336,6 +362,12 @@ def main() -> int:
     bundles = catalog["bundles"]
     print(f"Catalog loaded: {len(packs)} packs, {len(bundles)} bundles", flush=True)
 
+    only_set = {x.strip() for x in args.only.split(",") if x.strip()}
+    unknown = sorted(only_set - {p["id"] for p in packs})
+    if unknown:
+        print(f"FATAL: --only names unknown packs: {', '.join(unknown)}", file=sys.stderr)
+        return 2
+
     # Verify all 11 bundles resolve cleanly
     bundle_results = []
     for b in bundles:
@@ -352,7 +384,6 @@ def main() -> int:
             "ok": bc == 0 and not missing,
         })
 
-    only_set = {x.strip() for x in args.only.split(",") if x.strip()}
     results = []
 
     for idx, p in enumerate(packs, 1):
@@ -515,7 +546,10 @@ def main() -> int:
     report_path = base_dir / "smoke_report.json"
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\nReport written to {report_path} ({report['passed']}/{report['total']} passed)")
-    return 0 if report["passed"] == report["total"] else 1
+    code, problems = verdict(results, bundle_results)
+    for problem in problems:
+        print(f"PROBLEM: {problem}", file=sys.stderr)
+    return code
 
 
 if __name__ == "__main__":

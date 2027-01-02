@@ -1,0 +1,94 @@
+name: Build Archives
+
+# Builds, packs and starts the release archives. packaging.yml runs it on pull requests and
+# release.yml runs the same jobs for a release, so a broken build shows before a merge.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to build (empty: the commit of the calling workflow)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Compiled in a container with an old glibc, see scripts/build_linux.sh.
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: picgrep-x86_64-unknown-linux-gnu.tar.gz
+            binary: picgrep
+            python: python3
+          # Each macOS archive is built on its own architecture, because it is started below.
+          - os: macos-15
+            target: aarch64-apple-darwin
+            archive: picgrep-aarch64-apple-darwin.tar.gz
+            binary: picgrep
+            python: python3
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            archive: picgrep-x86_64-apple-darwin.tar.gz
+            binary: picgrep
+            python: python3
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: picgrep-x86_64-pc-windows-msvc.zip
+            binary: picgrep.exe
+            python: python
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      # From the commit of the workflow: an old tag that is built again has no such scripts.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: .release-tools
+          sparse-checkout: scripts
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Not shared with other jobs: objects compiled outside the container may need a newer glibc.
+          prefix-key: archive-v1-${{ matrix.target }}
+      - name: Build (Linux, glibc 2.28)
+        if: runner.os == 'Linux'
+        run: bash .release-tools/scripts/build_linux.sh build
+      - name: Build
+        if: runner.os != 'Linux'
+        run: cargo build --release --locked -p picgrep-cli --target ${{ matrix.target }}
+      - name: Pack with ONNX Runtime and licence notices
+        run: >-
+          ${{ matrix.python }} .release-tools/scripts/package_release.py pack --target ${{ matrix.target }}
+          --binary target/${{ matrix.target }}/release/${{ matrix.binary }} --out dist
+      - name: Start the packed archive and run a model
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          if [ "$RUNNER_OS" = Linux ]; then
+            bash .release-tools/scripts/build_linux.sh smoke "dist/${{ matrix.archive }}" "$VERSION"
+          else
+            ${{ matrix.python }} .release-tools/scripts/smoke_archive.py "dist/${{ matrix.archive }}" --version "$VERSION"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: picgrep-${{ matrix.target }}
+          path: dist/${{ matrix.archive }}
+          if-no-files-found: error

@@ -2,12 +2,16 @@
 name = "picgrep-registry"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "Model package manager, pointer registry, manifest validation, and SHA-256 weight storage"
 
 [dependencies]
 hex.workspace = true
 picgrep-core.workspace = true
+picgrep-dsl.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

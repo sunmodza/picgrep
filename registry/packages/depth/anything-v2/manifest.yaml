@@ -2,7 +2,7 @@ id: depth/anything-v2
 version: 1.0.0
 license: Apache-2.0
 commercial_use: true
-description: Depth Anything V2 Small (27 MB quantized ONNX) — monocular depth estimation emitting close_subject, shallow_depth (bokeh/portrait), and deep_scene (landscape) tags.
+description: Depth Anything V2 Small (27 MB quantized ONNX) — monocular depth estimation emitting close_subject, shallow_depth (bokeh/portrait), and deep_scene (no near subject in the centre) tags.
 role: classifier
 cost: medium
 runner: onnx-score

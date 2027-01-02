@@ -1,40 +1,39 @@
 name: CI
 
+# A successful run of this workflow on main starts release.yml.
+# Ignored here: files that no cargo test reads. checks.yml has no path filter and covers them.
 on:
   push:
     branches: [main]
     paths-ignore:
-      - 'docs/**'
-      - 'website/**'
       - 'benchmarks/**'
-      - 'skills/**'
+      - 'docs/assets/**'
+      - 'website/assets/**'
       - 'packaging/**'
       - 'Formula/**'
-      - '.claude-plugin/**'
-      - 'claude-plugin/**'
-      - '**.md'
-      - 'LICENSE'
       - 'CITATION.cff'
       - 'gemini-extension.json'
-      - 'Dockerfile'
+      - 'glama.json'
       - 'server.json'
+      - 'Dockerfile'
+      - '.github/ISSUE_TEMPLATE/**'
   pull_request:
     paths-ignore:
-      - 'docs/**'
-      - 'website/**'
       - 'benchmarks/**'
-      - 'skills/**'
+      - 'docs/assets/**'
+      - 'website/assets/**'
       - 'packaging/**'
       - 'Formula/**'
-      - '.claude-plugin/**'
-      - 'claude-plugin/**'
-      - '**.md'
-      - 'LICENSE'
       - 'CITATION.cff'
       - 'gemini-extension.json'
-      - 'Dockerfile'
+      - 'glama.json'
       - 'server.json'
+      - 'Dockerfile'
+      - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -46,21 +45,80 @@ env:
 jobs:
   check:
     name: Test & Lint (${{ matrix.os }})
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15-intel, windows-latest]
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            python: python3
+          - os: macos-15
+            target: aarch64-apple-darwin
+            python: python3
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            python: python3
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            python: python
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Fetch the ONNX Runtime that releases bundle
+        id: ort
+        shell: bash
+        run: |
+          set -euo pipefail
+          LIBRARY="$(${{ matrix.python }} scripts/package_release.py runtime --target ${{ matrix.target }} --out "$RUNNER_TEMP/ort" | tr -d '\r')"
+          # A wrong path would make the tests fall back to a library of the machine.
+          test -f "$LIBRARY"
+          echo "library=$LIBRARY" >> "$GITHUB_OUTPUT"
       - name: Test workspace
+        env:
+          ORT_DYLIB_PATH: ${{ steps.ort.outputs.library }}
+          # Without this the ONNX test passes silently when it finds no library.
+          PICGREP_REQUIRE_ORT: "1"
         run: cargo test --workspace
+      # checks.yml runs the other website tests. This one asks the program for its plans, too.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: runner.os == 'Linux'
+        with:
+          node-version: 22
+      - name: The website planner agrees with the program
+        if: runner.os == 'Linux'
+        env:
+          PICGREP_BIN: ${{ github.workspace }}/target/debug/picgrep
+        run: node --test website/tests/
+
+  msrv:
+    name: Declared minimum Rust version
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Read rust-version
+        id: msrv
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^rust-version = "\([0-9.]*\)"$/\1/p' Cargo.toml)"
+          test -n "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check --workspace --locked

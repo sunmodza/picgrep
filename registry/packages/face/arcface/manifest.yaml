@@ -2,7 +2,7 @@ id: face/arcface
 version: 1.0.0
 license: Research-Only
 commercial_use: false
-description: InsightFace Buffalo-S ArcFace MobileFaceNet (13.6 MB ONNX) — extracts 512-dim L2-normalized face identity embeddings cached in SQLite.
+description: InsightFace Buffalo-S ArcFace MobileFaceNet (13.6 MB ONNX) — extracts 512-dim L2-normalized face identity embeddings, cached in SQLite and returned by --json. The --similar option does not use them.
 role: classifier
 cost: low
 runner: onnx-embed

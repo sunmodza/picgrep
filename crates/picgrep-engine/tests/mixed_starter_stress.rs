@@ -147,6 +147,16 @@ impl Runner for MixedYoloRunner {
             })
             .collect())
     }
+
+    /// A fixed time, because the real time of this stand-in would reorder the plan of the next run at random.
+    fn infer_batch_timed(
+        &self,
+        batch: &[&DecodedImage],
+        conf_floor: f32,
+        prompts: &[String],
+    ) -> Result<(Vec<InferenceOutput>, f32), RunnerError> {
+        Ok((self.infer_batch(batch, conf_floor, prompts)?, 12.0))
+    }
 }
 
 struct MixedWarehouseRunner {
@@ -198,6 +208,16 @@ impl Runner for MixedWarehouseRunner {
                 }
             })
             .collect())
+    }
+
+    /// A fixed time, because the real time of this stand-in would reorder the plan of the next run at random.
+    fn infer_batch_timed(
+        &self,
+        batch: &[&DecodedImage],
+        conf_floor: f32,
+        prompts: &[String],
+    ) -> Result<(Vec<InferenceOutput>, f32), RunnerError> {
+        Ok((self.infer_batch(batch, conf_floor, prompts)?, 6.0))
     }
 }
 
@@ -268,6 +288,16 @@ impl Runner for MixedOcrRunner {
             })
             .collect())
     }
+
+    /// A fixed time, because the real time of this stand-in would reorder the plan of the next run at random.
+    fn infer_batch_timed(
+        &self,
+        batch: &[&DecodedImage],
+        conf_floor: f32,
+        prompts: &[String],
+    ) -> Result<(Vec<InferenceOutput>, f32), RunnerError> {
+        Ok((self.infer_batch(batch, conf_floor, prompts)?, 35.0))
+    }
 }
 
 struct MixedClipRunner {
@@ -282,32 +312,52 @@ impl Runner for MixedClipRunner {
     fn infer_batch(
         &self,
         batch: &[&DecodedImage],
-        _conf_floor: f32,
+        conf_floor: f32,
         prompts: &[String],
     ) -> Result<Vec<InferenceOutput>, RunnerError> {
         self.calls.fetch_add(batch.len(), Ordering::SeqCst);
-        Ok(batch
-            .iter()
-            .map(|img| {
-                let name = img.path.file_name().unwrap().to_string_lossy();
-                let mut scene_tags = Vec::new();
-                for p in prompts {
-                    let conf = if name.contains("neon_yes") && p == "cyberpunk_neon" {
-                        0.88
-                    } else {
-                        0.05
-                    };
-                    scene_tags.push(SceneTag {
-                        tag: p.clone(),
-                        conf,
-                    });
-                }
-                InferenceOutput {
-                    scene_tags,
-                    ..Default::default()
-                }
+        let output = |img: &&DecodedImage| {
+            let name = img.path.file_name().unwrap().to_string_lossy();
+            let embedding = vec![if name.contains("neon_yes") {
+                0.88
+            } else {
+                0.05
+            }];
+            Ok(InferenceOutput {
+                scene_tags: self.score_cached_embedding(&embedding, conf_floor, prompts)?,
+                embedding: Some(embedding),
+                ..Default::default()
             })
-            .collect())
+        };
+        batch.iter().map(output).collect()
+    }
+
+    /// Like the real model, the answer for any prompt follows from the saved embedding.
+    fn score_cached_embedding(
+        &self,
+        embedding: &[f32],
+        _conf_floor: f32,
+        prompts: &[String],
+    ) -> Result<Vec<SceneTag>, RunnerError> {
+        let score = |prompt: &String| SceneTag {
+            tag: prompt.clone(),
+            conf: if prompt == "cyberpunk_neon" {
+                embedding[0]
+            } else {
+                0.05
+            },
+        };
+        Ok(prompts.iter().map(score).collect())
+    }
+
+    /// A fixed time, because the real time of this stand-in would reorder the plan of the next run at random.
+    fn infer_batch_timed(
+        &self,
+        batch: &[&DecodedImage],
+        conf_floor: f32,
+        prompts: &[String],
+    ) -> Result<(Vec<InferenceOutput>, f32), RunnerError> {
+        Ok((self.infer_batch(batch, conf_floor, prompts)?, 80.0))
     }
 }
 
@@ -877,19 +927,17 @@ fn mixed_usecase_d_threshold_tuning_zero_cache_miss_and_adaptive_planner_flip() 
     //    Record slow CPU timings (`yolo/coco` 55ms, `ocr/rapid` 7ms) under `"cpu"`,
     //    and fast GPU timings (`yolo/coco` 4ms, `ocr/rapid` 22ms) under `"cuda"` ->
     //    verify `"cpu"` flips to `ocr -> yolo`, while `"cuda"` stays `yolo -> ocr` without CPU pollution!
+    let manifests = starter_five_manifests();
+    let record = |id: &str, provider: &str, ms: f32| {
+        let manifest = manifests.iter().find(|m| m.id == id).unwrap();
+        let version = manifest.cache_version();
+        cache.record_timing(id, &version, provider, ms).unwrap();
+    };
     for _ in 0..10 {
-        cache
-            .record_timing("yolo/coco", "1.0.0", "cpu", 55.0)
-            .unwrap();
-        cache
-            .record_timing("ocr/rapid", "1.0.0", "cpu", 7.0)
-            .unwrap();
-        cache
-            .record_timing("yolo/coco", "1.0.0", "cuda", 4.0)
-            .unwrap();
-        cache
-            .record_timing("ocr/rapid", "1.0.0", "cuda", 22.0)
-            .unwrap();
+        record("yolo/coco", "cpu", 55.0);
+        record("ocr/rapid", "cpu", 7.0);
+        record("yolo/coco", "cuda", 4.0);
+        record("ocr/rapid", "cuda", 22.0);
     }
     let (_, plan_cpu) = h.engine.plan_query(r#"mug~0.8 text:"SALE""#).unwrap();
     assert_eq!(plan_cpu.stages[0].package_id, "ocr/rapid");

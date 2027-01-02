@@ -588,15 +588,6 @@ fn real_onnx_runtime_e2e_naive_vs_short_circuit_vs_warm_cache_benchmark() {
     let decoded_sheet = picgrep_runners::decode_image_file(&sheet_path).unwrap();
     assert!(decoded_sheet.width >= 320 * 4);
 
-    // Also write a demo contact sheet artifact under `docs/assets/demo_contact_sheet.jpg` for README inspection.
-    let demo_asset =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/assets/demo_contact_sheet.jpg");
-    let _ = generate_contact_sheet(
-        &funnel_matches[..8],
-        &demo_asset,
-        &ContactSheetOptions::default(),
-    );
-
     let timings = cache.get_timings_for_provider("cpu").unwrap();
     eprintln!(
         "[REAL ONNX E2E — {} | 300 imgs (640x640 YOLO + 320x48 OCR)]\n  Naive (no -blur, --no-cache): {}ms\n  Funnel Short-Circuit (cold):  {}ms ({:.1}% faster, skipped 240/300 ONNX calls)\n  Warm Cache (SQLite WAL):      {}ms ({:.1}x faster than naive, 0 misses)\n  Measured ONNX EMA (cpu):      {:?}\n  Contact Sheet:                {}x{} JPEG",

@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 const EPS: f32 = 1e-6;
 
+/// A box whose bottom edge is at or below this line is treated as cut off by the bottom of the photo.
+/// Detectors often stop a few pixels short of the real edge, so this is slightly less than `1.0`.
+const CUT_OFF_BOTTOM: f32 = 0.98;
+
 /// Normalized bounding box in `[0.0, 1.0]` image coordinates (`[x1, y1, x2, y2]`).
 /// Origin `(0.0, 0.0)` is at the top-left corner of the image.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -254,21 +258,30 @@ impl BoundingBox {
                     && self.y2 <= other.y2 + EPS;
                 // Real 2D photos of sofas/beds/chairs have backrests extending above the seat cushion,
                 // so a smaller object resting on the cushion lies inside the larger box above its floor edge.
+                // That floor edge is out of view when the photo cuts the furniture off at the bottom (close-ups),
+                // so there is nothing to measure the 5% margin from.
+                let above_floor_edge =
+                    other.y2 >= CUT_OFF_BOTTOM - EPS || self.y2 <= other.y2 - 0.05 * h_b + EPS;
                 let seated_on_furniture = self.area() < other.area() * 0.75
                     && self.containment_ratio(other) >= 0.70
-                    && self.y2 <= other.y2 - 0.05 * h_b + EPS;
+                    && above_floor_edge;
                 top_surface_contact || seated_on_furniture
             }
             SpatialRelation::Above => {
                 let aligned = self.horizontal_overlap(other) > 0.0
                     || (cx_a - cx_b).abs() <= 0.5 * (w_a + w_b);
-                cy_a < cy_b && aligned && self.y2 <= cy_b + EPS
+                // Either box may pass, so a photo and its mirror image give mirrored answers even
+                // when one box is much larger.
+                let clear = self.y2 <= cy_b + EPS || other.y1 >= cy_a - EPS;
+                cy_a < cy_b && aligned && clear
             }
             SpatialRelation::Below => other.matches_relation(SpatialRelation::Above, self),
             SpatialRelation::LeftOf => {
                 let aligned =
                     self.vertical_overlap(other) > 0.0 || (cy_a - cy_b).abs() <= 0.5 * (h_a + h_b);
-                cx_a < cx_b && aligned && self.x2 <= cx_b + 0.15 * w_b + EPS
+                let clear =
+                    self.x2 <= cx_b + 0.15 * w_b + EPS || other.x1 >= cx_a - 0.15 * w_a - EPS;
+                cx_a < cx_b && aligned && clear
             }
             SpatialRelation::RightOf => other.matches_relation(SpatialRelation::LeftOf, self),
             SpatialRelation::Near => self.edge_distance(other) <= 0.15 + EPS,
@@ -350,6 +363,29 @@ mod tests {
     }
 
     #[test]
+    fn spatial_on_furniture_cut_off_by_the_photo() {
+        // Real boxes from COCO val2017 000000039769: two cats on a sofa that runs past the bottom of the photo.
+        let sofa = BoundingBox::new(0.0, 0.004, 0.994, 0.996);
+        let left_cat = BoundingBox::new(0.007, 0.114, 0.497, 0.981);
+        let right_cat = BoundingBox::new(0.533, 0.053, 0.994, 0.777);
+        assert!(left_cat.matches_relation(SpatialRelation::On, &sofa));
+        assert!(right_cat.matches_relation(SpatialRelation::On, &sofa));
+        assert!(!sofa.matches_relation(SpatialRelation::On, &left_cat));
+
+        // The same cat reaching the floor edge of a sofa that is fully in view is in front of it, not on it.
+        let whole_sofa = BoundingBox::new(0.0, 0.004, 0.994, 0.97);
+        let floor_cat = BoundingBox::new(0.007, 0.114, 0.497, 0.96);
+        assert!(!floor_cat.matches_relation(SpatialRelation::On, &whole_sofa));
+
+        // A cut-off sofa still needs the cat to be mostly inside its box and clearly smaller than it.
+        let beside = BoundingBox::new(0.5, 0.5, 0.9, 0.99);
+        let narrow_sofa = BoundingBox::new(0.0, 0.3, 0.7, 1.0);
+        assert!(!beside.matches_relation(SpatialRelation::On, &narrow_sofa));
+        let huge_cat = BoundingBox::new(0.05, 0.1, 0.95, 1.0);
+        assert!(!huge_cat.matches_relation(SpatialRelation::On, &sofa));
+    }
+
+    #[test]
     fn spatial_left_right_and_near() {
         let mug = BoundingBox::new(0.1, 0.4, 0.25, 0.6);
         let laptop = BoundingBox::new(0.3, 0.35, 0.7, 0.65);
@@ -359,6 +395,141 @@ mod tests {
 
         let far = BoundingBox::new(0.85, 0.85, 0.95, 0.95);
         assert!(!mug.matches_relation(SpatialRelation::Near, &far));
+    }
+
+    #[test]
+    fn directions_are_mirror_symmetric() {
+        use SpatialRelation::{Above, Below, LeftOf, RightOf};
+
+        // Multiples of 1/16 are exact in f32, so mirroring them does not round.
+        let spans: Vec<(f32, f32)> = (0..16)
+            .step_by(3)
+            .flat_map(|a| (a + 1..=16).step_by(2).map(move |b| (a, b)))
+            .map(|(a, b)| (a as f32 / 16.0, b as f32 / 16.0))
+            .collect();
+        let mirror_x = |b: BoundingBox| BoundingBox::new(1.0 - b.x2, b.y1, 1.0 - b.x1, b.y2);
+        let mirror_y = |b: BoundingBox| BoundingBox::new(b.x1, 1.0 - b.y2, b.x2, 1.0 - b.y1);
+        for &(a1, a2) in &spans {
+            for &(b1, b2) in &spans {
+                for (c1, c2) in [(0.25, 0.5), (0.625, 0.75)] {
+                    let a = BoundingBox::new(a1, 0.25, a2, 0.5);
+                    let b = BoundingBox::new(b1, c1, b2, c2);
+                    let left = a.matches_relation(LeftOf, &b);
+                    assert_eq!(left, b.matches_relation(RightOf, &a), "{a:?} {b:?}");
+                    let mirrored = mirror_x(a).matches_relation(RightOf, &mirror_x(b));
+                    assert_eq!(left, mirrored, "{a:?} {b:?}");
+
+                    let a = BoundingBox::new(0.25, a1, 0.5, a2);
+                    let b = BoundingBox::new(c1, b1, c2, b2);
+                    let above = a.matches_relation(Above, &b);
+                    assert_eq!(above, b.matches_relation(Below, &a), "{a:?} {b:?}");
+                    let mirrored = mirror_y(a).matches_relation(Below, &mirror_y(b));
+                    assert_eq!(above, mirrored, "{a:?} {b:?}");
+                }
+            }
+        }
+
+        // A small object on the right part of a large one.
+        let bed = BoundingBox::new(0.0, 0.3, 1.0, 1.0);
+        let cat = BoundingBox::new(0.6, 0.4, 0.8, 0.6);
+        assert!(cat.matches_relation(RightOf, &bed));
+        assert!(!cat.matches_relation(LeftOf, &bed));
+    }
+
+    /// Each row has a pair just inside and a pair just outside one limit in docs/ARCHITECTURE.md.
+    #[test]
+    fn relation_limits_match_the_architecture_doc() {
+        use SpatialRelation::{Above, In, LeftOf, Near, On};
+
+        type Pair = ([f32; 4], [f32; 4]);
+        #[rustfmt::skip]
+        let rows: [(&str, SpatialRelation, Pair, Pair); 15] = [
+            ("in: 75% contained", In,
+                ([0.08, 0.4, 0.58, 0.6], [0.2, 0.0, 1.0, 1.0]),
+                ([0.07, 0.4, 0.57, 0.6], [0.2, 0.0, 1.0, 1.0])),
+            ("near: 0.15", Near,
+                ([0.1, 0.4, 0.3, 0.6], [0.449, 0.4, 0.9, 0.6]),
+                ([0.1, 0.4, 0.3, 0.6], [0.452, 0.4, 0.9, 0.6])),
+            ("on: gap of 15% of B", On,
+                ([0.3, 0.2, 0.5, 0.442], [0.1, 0.5, 0.9, 0.9]),
+                ([0.3, 0.2, 0.5, 0.438], [0.1, 0.5, 0.9, 0.9])),
+            ("on: not below B", On,
+                ([0.3, 0.2, 0.5, 0.898], [0.1, 0.5, 0.9, 0.9]),
+                ([0.3, 0.2, 0.5, 0.902], [0.1, 0.5, 0.9, 0.9])),
+            ("on: 25% of the width", On,
+                ([0.152, 0.3, 0.352, 0.55], [0.3, 0.5, 0.9, 0.9]),
+                ([0.148, 0.3, 0.348, 0.55], [0.3, 0.5, 0.9, 0.9])),
+            // The seated rows keep A's centre below B's, so that the contact rule cannot match.
+            ("seated: 70% contained", On,
+                ([0.458, 0.6, 0.658, 0.8], [0.0, 0.1, 0.6, 0.9]),
+                ([0.462, 0.6, 0.662, 0.8], [0.0, 0.1, 0.6, 0.9])),
+            ("seated: 75% of the area", On,
+                ([0.0, 0.06, 0.85, 0.85], [0.0, 0.0, 1.0, 0.9]),
+                ([0.0, 0.06, 0.86, 0.85], [0.0, 0.0, 1.0, 0.9])),
+            ("seated: 5% above the floor edge", On,
+                ([0.3, 0.5, 0.5, 0.858], [0.0, 0.1, 1.0, 0.9]),
+                ([0.3, 0.5, 0.5, 0.862], [0.0, 0.1, 1.0, 0.9])),
+            ("seated: cut off at 0.98", On,
+                ([0.3, 0.5, 0.6, 0.975], [0.0, 0.1, 1.0, 0.98]),
+                ([0.3, 0.5, 0.6, 0.97], [0.0, 0.1, 1.0, 0.975])),
+            ("left-of: end of A", LeftOf,
+                ([0.3, 0.4, 0.588, 0.6], [0.2, 0.4, 0.8, 0.6]),
+                ([0.3, 0.4, 0.592, 0.6], [0.2, 0.4, 0.8, 0.6])),
+            ("left-of: start of B", LeftOf,
+                ([0.2, 0.4, 0.8, 0.6], [0.412, 0.4, 0.7, 0.6]),
+                ([0.2, 0.4, 0.8, 0.6], [0.408, 0.4, 0.7, 0.6])),
+            ("left-of: aligned", LeftOf,
+                ([0.1, 0.1, 0.2, 0.3], [0.5, 0.298, 0.7, 0.5]),
+                ([0.1, 0.1, 0.2, 0.3], [0.5, 0.302, 0.7, 0.5])),
+            ("above: end of A", Above,
+                ([0.4, 0.1, 0.6, 0.498], [0.4, 0.2, 0.6, 0.8]),
+                ([0.4, 0.1, 0.6, 0.502], [0.4, 0.2, 0.6, 0.8])),
+            ("above: start of B", Above,
+                ([0.4, 0.2, 0.6, 0.8], [0.4, 0.502, 0.6, 0.7]),
+                ([0.4, 0.2, 0.6, 0.8], [0.4, 0.498, 0.6, 0.7])),
+            ("above: aligned", Above,
+                ([0.1, 0.1, 0.3, 0.2], [0.298, 0.5, 0.5, 0.7]),
+                ([0.1, 0.1, 0.3, 0.2], [0.302, 0.5, 0.5, 0.7])),
+        ];
+        for (limit, rel, inside, outside) in rows {
+            for ((a, b), expected) in [(inside, true), (outside, false)] {
+                let (a, b) = (BoundingBox::from(a), BoundingBox::from(b));
+                assert_eq!(a.matches_relation(rel, &b), expected, "{limit}");
+            }
+        }
+    }
+
+    #[test]
+    fn anchor_limits_match_the_architecture_doc() {
+        use FrameAnchor::*;
+
+        type Point = (f32, f32);
+        let at = |cx: f32, cy: f32, anchor| {
+            BoundingBox::new(cx - 0.05, cy - 0.05, cx + 0.05, cy + 0.05).matches_anchor(anchor)
+        };
+        #[rustfmt::skip]
+        let rows: [(FrameAnchor, Point, Point); 16] = [
+            (Top, (0.5, 0.348), (0.5, 0.352)),
+            (Bottom, (0.5, 0.652), (0.5, 0.648)),
+            (Left, (0.348, 0.5), (0.352, 0.5)),
+            (Right, (0.652, 0.5), (0.648, 0.5)),
+            (Center, (0.252, 0.5), (0.248, 0.5)),
+            (Center, (0.748, 0.5), (0.752, 0.5)),
+            (Center, (0.5, 0.252), (0.5, 0.248)),
+            (Center, (0.5, 0.748), (0.5, 0.752)),
+            (TopLeft, (0.398, 0.2), (0.402, 0.2)),
+            (TopLeft, (0.2, 0.398), (0.2, 0.402)),
+            (TopRight, (0.602, 0.2), (0.598, 0.2)),
+            (TopRight, (0.8, 0.398), (0.8, 0.402)),
+            (BottomLeft, (0.398, 0.8), (0.402, 0.8)),
+            (BottomLeft, (0.2, 0.602), (0.2, 0.598)),
+            (BottomRight, (0.602, 0.8), (0.598, 0.8)),
+            (BottomRight, (0.8, 0.602), (0.8, 0.598)),
+        ];
+        for (anchor, inside, outside) in rows {
+            assert!(at(inside.0, inside.1, anchor), "{anchor} {inside:?}");
+            assert!(!at(outside.0, outside.1, anchor), "{anchor} {outside:?}");
+        }
     }
 
     #[test]

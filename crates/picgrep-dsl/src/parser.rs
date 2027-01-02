@@ -16,7 +16,7 @@ pub fn parse_query(input: &str) -> Result<Expr, DslError> {
                 Span::new(0, 0),
                 "expected a scene query expression",
             )
-            .with_help("try a query like `cat on sofa -dog` or `-blur @center person`"),
+            .with_help("try a query like `cat on sofa -dog` or `-blur person @center`"),
         ));
     }
 
@@ -25,6 +25,7 @@ pub fn parse_query(input: &str) -> Result<Expr, DslError> {
         input,
         tokens,
         pos: 0,
+        depth: 0,
     };
     let expr = parser.parse_or()?;
 
@@ -45,10 +46,16 @@ pub fn parse_query(input: &str) -> Result<Expr, DslError> {
     Ok(expr)
 }
 
+/// Deepest allowed nesting of parentheses. Parsing, resolving and evaluating all recurse once per level, and a
+/// stack overflow would end the whole process (the MCP server too) instead of reporting an error.
+const MAX_GROUP_DEPTH: usize = 32;
+
 struct Parser<'a> {
     input: &'a str,
     tokens: Vec<Token>,
     pos: usize,
+    /// Number of parentheses that are open at `pos`.
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -294,7 +301,20 @@ impl<'a> Parser<'a> {
                         .with_help("write a condition inside `(...)`, e.g. `-(cat | dog)`"),
                     ));
                 }
+                if self.depth == MAX_GROUP_DEPTH {
+                    return Err(self.err(
+                        Diagnostic::new(
+                            "E002",
+                            "query is nested too deeply",
+                            open_span,
+                            format!("at most {MAX_GROUP_DEPTH} levels of parentheses are allowed"),
+                        )
+                        .with_help("remove parentheses that are not needed, or split the query"),
+                    ));
+                }
+                self.depth += 1;
                 let inner = self.parse_or()?;
+                self.depth -= 1;
                 if !matches!(self.peek().kind, TokenKind::RParen) {
                     return Err(self.err(
                         Diagnostic::new(
@@ -349,6 +369,7 @@ impl<'a> Parser<'a> {
                         let mut expr = self.parse_term()?;
                         if let Expr::Term(ref mut term) = expr {
                             term.anchors.insert(0, anchor);
+                            term.leading_anchors = 1;
                             term.span = anchor_span.merge(term.span);
                         }
                         Ok(expr)
@@ -416,19 +437,25 @@ impl<'a> Parser<'a> {
                         colon.span,
                         "missing OCR pattern",
                     )
-                    .with_help("use `text:\"Error 500\"` for substring match or `text:/INV-\\d+/` for regex"),
+                    .with_help("use `text:\"Error 500\"` for substring match or `text:/INV-\\d+/` for regex; if your shell removed the quotes, write `text:/Error 500/`"),
                 ));
             }
         };
 
         let mut end_span = pat_span;
-        let confidence = self.parse_optional_confidence()?;
+        let mut confidence = self.parse_optional_confidence()?;
         if confidence.is_some() {
             end_span = self.tokens[self.pos.saturating_sub(1)].span;
         }
         let quantifier = self.parse_optional_quantifier()?;
         if quantifier.is_some() {
             end_span = self.tokens[self.pos.saturating_sub(1)].span;
+        }
+        if confidence.is_none() {
+            confidence = self.parse_optional_confidence()?;
+            if confidence.is_some() {
+                end_span = self.tokens[self.pos.saturating_sub(1)].span;
+            }
         }
         let anchors = self.parse_trailing_anchors()?;
         if !anchors.is_empty() {
@@ -467,6 +494,7 @@ impl<'a> Parser<'a> {
             ));
         }
 
+        let mut quoted = false;
         let (prefix, name, mut end_span) = if matches!(self.peek().kind, TokenKind::Colon)
             && !self.peek().preceded_by_ws
         {
@@ -479,10 +507,10 @@ impl<'a> Parser<'a> {
                     };
                     (Some(first_name), second_name, second.span)
                 }
-                TokenKind::StringLit(_)
-                    if !self.peek().preceded_by_ws
-                        && (first_name == "clip" || first_name == "semantic") =>
-                {
+                // A prompt for an open-vocabulary pack (`clip:"..."`, `vllm:"..."`). The scope checker knows which
+                // namespaces accept one.
+                TokenKind::StringLit(_) if !self.peek().preceded_by_ws => {
+                    quoted = true;
                     let second = self.advance();
                     let TokenKind::StringLit(phrase) = second.kind else {
                         unreachable!()
@@ -528,10 +556,12 @@ impl<'a> Parser<'a> {
         Ok(Expr::Term(TermExpr {
             prefix,
             name,
+            quoted,
             attrs: Vec::new(),
             confidence,
             quantifier,
             anchors,
+            leading_anchors: 0,
             span: first.span.merge(end_span),
         }))
     }
@@ -706,16 +736,9 @@ impl<'a> Parser<'a> {
 
     fn parse_trailing_anchors(&mut self) -> Result<Vec<FrameAnchor>, DslError> {
         let mut anchors = Vec::new();
-        // Attach `@anchor` to the preceding term unless followed by another term that looks like a leading anchor
-        // e.g. `cat @top-left` -> attaches to `cat`; `cat @top-left, dog @bottom-right` -> each attaches to its own term.
+        // A trailing anchor always binds to the term before it, also in `cat @top dog` and `-blur @center person`.
+        // Write `-blur person @center` or `-blur, @center person` to put it on the person.
         while matches!(self.peek().kind, TokenKind::At) {
-            // Peek ahead: if `@anchor` is preceded by whitespace AND followed by an identifier that is NOT a spatial relation,
-            // AND we want `cat @top` vs `-blur @center person` both to work:
-            // Look: after `@anchor`, if next token is an Ident (not a spatial relation), could it be a new term (`@center person`)
-            // or is `@top` attaching to `cat` and the next token is just the next AND term (`cat @top dog`)?
-            // In `cat @top dog`, `@top` belongs to `cat` (trailing anchor wins when attached to a preceding term!).
-            // And in `-blur @center person`, `-blur` is wrapped in `Not`, so when parsing the next AND item `@center person`,
-            // `parse_primary` sees leading `@center` followed by `person`!
             let (anchor, _) = self.parse_single_anchor()?;
             anchors.push(anchor);
         }

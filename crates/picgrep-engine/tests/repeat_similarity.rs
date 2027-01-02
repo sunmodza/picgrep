@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use picgrep_cache::CacheStore;
+use picgrep_cache::{CacheKey, CacheStore};
 use picgrep_core::PicgrepPaths;
 use picgrep_engine::{SearchEngine, SearchInput, SearchOptions};
 use picgrep_runners::{compute_visual_embedding, decode_image_file};
@@ -16,10 +16,20 @@ fn write_image(path: &Path, seed: u32) {
 }
 
 fn rank(paths: &PicgrepPaths, photos: &Path, no_cache: bool) -> Vec<(PathBuf, u32)> {
+    rank_under(paths, photos, no_cache, 100.0)
+}
+
+fn rank_under(
+    paths: &PicgrepPaths,
+    photos: &Path,
+    no_cache: bool,
+    max_megapixels: f64,
+) -> Vec<(PathBuf, u32)> {
     let reference = decode_image_file(&photos.join("1.png")).unwrap();
     let engine = SearchEngine::for_similarity(paths, no_cache).unwrap();
     let opts = SearchOptions {
         no_cache,
+        max_megapixels: Some(max_megapixels),
         ..Default::default()
     };
     let input = SearchInput::Paths(vec![photos.to_path_buf()]);
@@ -78,6 +88,19 @@ fn saved_fingerprints_give_the_same_scores_and_follow_edits() {
         store.stats().unwrap().total_entries
     };
     assert_eq!(saved(), 5);
+    assert_eq!(rank(&paths, &photos, false), uncached);
+    assert_eq!(saved(), 5);
+    // The same photos under another megapixel limit are not five more.
+    assert_eq!(rank_under(&paths, &photos, false, 50.0), uncached);
+    assert_eq!(saved(), 5);
+
+    // No search can use the fingerprints of v0.3.6, so the next one removes them.
+    for version in ["1", "1-max100mp"] {
+        let store = CacheStore::open(&paths.cache_db()).unwrap();
+        let old = CacheKey::new("hash", "builtin/similarity", version, 0.0);
+        store.put(&old, &Default::default()).unwrap();
+    }
+    assert_eq!(saved(), 7);
     assert_eq!(rank(&paths, &photos, false), uncached);
     assert_eq!(saved(), 5);
 

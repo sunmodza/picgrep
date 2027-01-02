@@ -14,6 +14,14 @@ pub(crate) fn encode_payload(output: &InferenceOutput) -> Result<Vec<u8>, CacheE
 }
 
 pub(crate) fn decode_payload(compressed: &[u8]) -> Result<InferenceOutput, CacheError> {
+    // The size comes first. LZ4 shrinks data at most 255 times, so a larger one is damage and must
+    // not decide how much memory is allocated.
+    let size = compressed
+        .first_chunk()
+        .map_or(0, |size| u32::from_le_bytes(*size) as usize);
+    if size > compressed.len().saturating_mul(255) {
+        return Err(CacheError::Decompress(format!("impossible size {size}")));
+    }
     let raw = lz4_flex::decompress_size_prepended(compressed)
         .map_err(|e| CacheError::Decompress(e.to_string()))?;
     Ok(postcard::from_bytes(&raw)?)
@@ -38,7 +46,11 @@ pub(crate) fn find_payload(
         key.package_version,
         key.conf_floor_bp
     ];
-    Ok(stmt.query_row(params, |row| row.get(0)).optional()?)
+    match stmt.query_row(params, |row| row.get(0)).optional() {
+        // Not a blob, so nothing this program saved.
+        Err(rusqlite::Error::InvalidColumnType(..)) => Ok(None),
+        payload => Ok(payload?),
+    }
 }
 
 pub(crate) fn write_payload(
@@ -63,6 +75,23 @@ pub(crate) fn write_payload(
         key.package_version,
         key.conf_floor_bp
     ])?;
+    // Results of an earlier revision of the package can never be used again.
+    if let Some((version, _)) = key.package_version.rsplit_once('+') {
+        conn.prepare_cached(
+            "DELETE FROM inference_cache
+             WHERE blake3_hash = ?1
+               AND package_id = ?2
+               AND package_version <> ?3
+               AND (package_version = ?4
+                    OR substr(package_version, 1, length(?4) + 1) = ?4 || '+')",
+        )?
+        .execute(params![
+            key.blake3_hash,
+            key.package_id,
+            key.package_version,
+            version
+        ])?;
+    }
     conn.prepare_cached(
         "INSERT OR REPLACE INTO inference_cache
          (blake3_hash, package_id, package_version, conf_floor_bp, payload, created_at)

@@ -1,6 +1,6 @@
 # VisionGrep-Bench v1.0 — Head-to-Head Evaluation & Tool Comparison
 
-**VisionGrep-Bench v1.0** is an open, reproducible evaluation suite comparing **`picgrep v0.2.1`** head-to-head against real compiled competitor binaries (**`rclip v5.1.6`**, **`czkawka 12.0.2`**) on the **exact same hardware and ground-truth datasets** — plus a full capability & trade-off matrix covering all **12 tools** in the Vision Grep ecosystem.
+**VisionGrep-Bench v1.0** is an open evaluation suite comparing **`picgrep v0.2.1`** head-to-head against real compiled competitor binaries (**`rclip v5.1.6`**, **`czkawka 12.0.2`**) on the **exact same hardware and ground-truth datasets** — plus a full capability & trade-off matrix covering all **12 tools** in the Vision Grep ecosystem. All `picgrep` numbers are from `v0.2.1`; later versions changed some matching rules and read long screenshots differently, so a new run can give other numbers. [Section 4](#4-reproduce-visiongrep-bench-v10) says what you need to repeat it.
 
 <p align="center">
   <img src="assets/head_to_head.svg" alt="VisionGrep-Bench v1.0 Head-to-Head Accuracy, Latency, and RAM Comparison" width="100%" />
@@ -13,7 +13,7 @@
 | **Hardware** | Intel Core Ultra 7 270K Plus (24C/24T, 31.3 GB RAM, Windows 11 x64, CPU-only) |
 | **Binaries & Model Checkpoints Tested Live** | • `picgrep v0.2.1 --release` (Rust): Megvii `YOLOX-S` (640px) / `YOLOX-Nano` (416px), `RapidOCR PP-OCRv4`, and OpenAI CLIP `ViT-B/32` (`Xenova/clip-vit-base-patch32`, UINT8/Q8 ONNX, 224px, WIT-400M)<br>• `rclip v5.1.6` (Rust): OpenCLIP `ViT-B-32-256-datacomp_s34b_b86k` (FP32 visual ONNX 352 MB + precompiled memory-mapped `.ort` textual encoder, 256px, DataComp-1B)<br>• `czkawka_cli v12.0.2` (Rust): Gradient pHash (`-c 16` default hash size, `-s 16` max-difference within the recommended `<=20` range; precision-first design to avoid accidental deletion) |
 | **Datasets** | Official **COCO128** (human-annotated YOLO ground-truth boxes), 120 Playwright 720p UI PNGs, 120 Decoy-Banner OCR Invoices, 120 Decoy-Banner E-Commerce Products, 65 Controlled Near-Duplicate Photos, 1,000 Unique-BLAKE3 JPEGs |
-| **Oracle-K Fairness** | For ranked retrieval (`rclip` across T1–T7, and `picgrep --top` on T6–T7), each tool was given **Oracle-K (`-t |GT|` / `--top |GT|`)** — the exact ground-truth count. **Oracle-K represents an optimistic upper bound for ranked retrieval** because real users do not know `|GT|` in advance. All model downloads were warmed up beforehand so network time never skews indexing latency. |
+| **Oracle-K Fairness** | For ranked retrieval (`rclip` across T1–T7, and `picgrep --top` on T6–T7), each tool was given **Oracle-K (`-t \|GT\|` / `--top \|GT\|`)** — the exact ground-truth count. **Oracle-K represents an optimistic upper bound for ranked retrieval** because real users do not know `\|GT\|` in advance. All model downloads were warmed up beforehand so network time never skews indexing latency. |
 | **Honest Trade-Offs** | Every strength and trade-off is reported transparently: `rclip` edges out `picgrep (clip/open)` slightly on cold CLIP indexing (`2.97 s` vs `3.09 s` on 128 imgs; `14.41 s` vs `15.54 s` on 1,000 imgs via batched visual inference `-b 8`) and runs ~2× faster warm CLIP text queries (`240 ms` vs `499 ms` via memory-mapped `.ort` weights), while `picgrep` uses **1.4×–12.6× less RAM**, runs 2.8×–7.2× faster on structured warm queries, wins T1–T6 decisively, and uniquely combines CLIP with strict YOLO/OCR gates. |
 
 ---
@@ -124,7 +124,11 @@ To avoid apples-to-oranges comparisons between zero-ML heuristics and full neura
 
 ## 4. Reproduce `VisionGrep-Bench v1.0`
 
+The script runs on Windows. It downloads no datasets and no competitor tools: COCO128, the 120-image test folders, `rclip` and `czkawka_cli` must be supplied. The top of the script lists the expected folders, and it names everything that is missing before it starts.
+
 ```powershell
-# Run the full head-to-head harness on Windows (downloads COCO128 + rclip + czkawka automatically)
-powershell -ExecutionPolicy Bypass -File benchmarks/run_visiongrep_bench.ps1
+powershell -ExecutionPolicy Bypass -File benchmarks/run_visiongrep_bench.ps1 -DataRoot D:\vgbench -Picgrep target\release\picgrep.exe -Rclip D:\tools\rclip.exe -Czkawka D:\tools\czkawka_cli.exe
 ```
+
+- It uses its own picgrep folder under `-DataRoot` and installs the packs there. It deletes the index of `rclip`, which then indexes your own photos again.
+- It covers T1 to T7+ and the `rclip`, `core/quality` and `czkawka` rows of the 1,000-image table. The 1,000-image rows for `picgrep` with `clip/open` and `yolo/coco-nano` are not in the script; use the commands above for them.

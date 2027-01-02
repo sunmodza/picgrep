@@ -9,11 +9,11 @@ Install the `picgrep` CLI on your computer by following the official installatio
 - Website & Documentation: https://sunmodza.github.io/picgrep/
 - Source Repository: https://github.com/sunmodza/picgrep
 
-Once installed, run `picgrep setup` (or `picgrep setup --with-clip`) to preload SHA-256 verified ONNX model packs for 100% offline use.
+Once installed, run `picgrep setup` (or `picgrep setup --with-clip`) to preload SHA-256 verified ONNX model packs for offline use. Without it, the first query that needs a starter pack downloads it.
 
 ## Privacy & Security
 
-- **100% Local & Offline:** All image decoding, ONNX inference, and SQLite caching run locally on your machine.
+- **100% Local & Offline:** All image decoding, ONNX inference, and SQLite caching run locally on your machine. Only model downloads use the network; `PICGREP_OFFLINE=1` stops them.
 - **Strictly Read-Only:** Never modifies target image directories.
 - **Zero Telemetry:** Sends no analytics, crash reports, or image data to external servers.
 

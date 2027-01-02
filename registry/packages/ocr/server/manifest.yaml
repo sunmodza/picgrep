@@ -30,4 +30,4 @@ assets:
   - name: ppocr_keys_v1.txt
     url: https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/ppocr_keys_v1.txt
     sha256: a1c84d9bdb9ab29043c58896224d32941783eb821629618416dcb08f12886492
-    size_bytes: 26249
+    size_bytes: 26250

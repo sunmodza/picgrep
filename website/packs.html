@@ -4,12 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pack Hub (35 Packs &amp; 11 Bundles) — picgrep Model Registry</title>
-  <meta name="description" content="Explore 35 SHA-256 verified ONNX model packs and 11 curated bundles for picgrep: YOLOX COCO, RT-DETR, RF-DETR, RapidOCR, SigLIP 2, MoveNet, SegFormer, Depth Anything V2, Face Detection, ANPR, DocLayout, NSFW, AI-Detect, and vLLM plugins." />
+  <meta name="description" content="Explore 35 picgrep packs (29 SHA-256-pinned ONNX, 2 built-in, 4 Tier-2 templates) and 11 curated bundles: YOLOX COCO, RT-DETR, RF-DETR, RapidOCR, SigLIP 2, MoveNet, SegFormer, Depth Anything V2, Face Detection, ANPR, DocLayout, NSFW, AI-Detect, and vLLM plugin templates." />
   <link rel="canonical" href="https://sunmodza.github.io/picgrep/packs.html" />
   <link rel="icon" type="image/png" href="assets/logo-icon.png" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="apple-touch-icon" href="assets/logo-icon.png" />
-  <meta property="og:title" content="picgrep Pack Hub — 35 Verified ONNX Packs & 11 Bundles" />
+  <meta property="og:title" content="picgrep Pack Hub — 35 Packs & 11 Bundles" />
   <meta property="og:image" content="https://sunmodza.github.io/picgrep/assets/social-preview.png" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -19,7 +19,7 @@
       <a href="index.html" class="brand">
         <img src="assets/logo-icon.png" alt="picgrep logo" class="brand-logo" />
         <span>picgrep</span>
-        <span class="brand-ver">v0.3.6 · MIT</span>
+        <span class="brand-ver">v0.3.7 · MIT</span>
       </a>
       <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
@@ -40,7 +40,7 @@
       <div class="container page-head-inner">
         <div>
           <h1>Pack Hub &amp; Model Registry</h1>
-          <p>SHA-256 verified zero-code ONNX models and Tier-2 plugins. Click any class chip to test it in the Query Planner.</p>
+          <p>35 packs (29 SHA-256-pinned ONNX, 2 built-in, 4 Tier-2 templates that need your own adapter). Click any class chip to test it in the Query Planner.</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <a href="submit.html" class="btn btn-primary btn-sm">+ Submit a Pack (30s)</a>
@@ -64,7 +64,7 @@
 
         <div data-hub-pane="packs">
           <div class="controls-row">
-            <input id="pack-search" class="input" type="search" placeholder="Search packs, classes, tags, aliases, licenses (e.g. face, plate, nsfw, doc_table, dog, mug, ocr, vllm)..." />
+            <input id="pack-search" class="input" type="search" aria-label="Search packs" placeholder="Search packs, classes, tags, aliases, licenses (e.g. face, plate, nsfw, doc_table, dog, mug, ocr, vllm)..." />
             <div class="tabs">
               <button class="tab active" data-pack-role="all">All</button>
               <button class="tab" data-pack-role="detector">detector</button>
@@ -72,7 +72,7 @@
               <button class="tab" data-pack-role="classifier">classifier</button>
               <button class="tab" data-pack-role="enricher">enricher</button>
               <button class="tab" data-pack-role="open_vocab">open_vocab</button>
-              <button class="tab" data-pack-role="vlm">vLLM</button>
+              <button class="tab" data-pack-role="vlm">Tier-2 / vLLM</button>
             </div>
           </div>
 
@@ -112,7 +112,7 @@
     </div>
   </footer>
 
-  <div id="pack-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div id="pack-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pack-modal-title">
     <div class="modal" id="pack-modal-body"></div>
   </div>
 

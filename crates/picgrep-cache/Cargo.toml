@@ -2,7 +2,10 @@
 name = "picgrep-cache"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "Version-pinned local SQLite WAL cache for picgrep inference outputs"
 
 [dependencies]

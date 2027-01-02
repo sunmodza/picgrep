@@ -24,19 +24,21 @@ pub use error::RunnerError;
 pub use onnx::{
     cosine_similarity, ctc_greedy_decode, decode_yolo_output, decode_yolo_output_with_options,
     detect_runtime_info, execution_provider_order, extract_dbnet_boxes, extract_dbnet_boxes_valid,
-    fill_nchw_configured, fill_nchw_preprocess, get_or_init_ort_env, greedy_nms, l2_normalize,
-    onnxruntime_lib_name, probe_runtime_diagnostics, sigmoid, softmax, CtcDictionary,
-    ExecutionProvider, OnnxClassifierRunner, OnnxClipRunner, OnnxOcrRunner, OnnxYoloRunner,
-    RuntimeDiagnostics, RuntimeInfo,
+    fill_nchw_configured, get_or_init_ort_env, greedy_nms, l2_normalize, onnxruntime_lib_name,
+    probe_runtime_diagnostics, sigmoid, softmax, CtcDictionary, ExecutionProvider,
+    OnnxClassifierRunner, OnnxClipRunner, OnnxOcrRunner, OnnxYoloRunner, RuntimeDiagnostics,
+    RuntimeInfo,
 };
 pub use onnx_extra::{
-    decode_depth_map_tags, decode_detr_outputs, decode_movenet_keypoints, decode_score_tags,
+    decode_depth_map_tags, decode_detr_outputs, decode_movenet_keypoints,
+    decode_movenet_keypoints_with_aspect, decode_score_tags, decode_score_tags_with_activation,
     decode_semantic_seg_map, decode_yolo_pose_outputs, decode_yolo_seg_outputs,
-    derive_pose_attributes, HfJsonTokenizer, OnnxDetrRunner, OnnxEmbedRunner, OnnxEnricherRunner,
-    OnnxPoseRunner, OnnxScoreRunner, OnnxSegRunner, OnnxSiglipRunner,
+    derive_pose_attributes, derive_pose_attributes_with_aspect, HfJsonTokenizer, OnnxDetrRunner,
+    OnnxEmbedRunner, OnnxEnricherRunner, OnnxPoseRunner, OnnxScoreRunner, OnnxSegRunner,
+    OnnxSiglipRunner,
 };
 use picgrep_core::{Detection, InferenceOutput, Manifest, PicgrepConfig, PicgrepPaths};
-pub use plugin::PluginRunner;
+pub use plugin::{show_plugin_stderr, PluginRunner};
 pub use validate::{
     validate_pack_live, PackValidationReport, TensorSignature, SUPPORTED_ONNX_RUNNERS,
 };
@@ -88,12 +90,40 @@ pub trait Runner: Send + Sync {
     }
 }
 
+/// Why [`build_runner`] would refuse `manifest`, without touching any file.
+pub fn check_manifest(manifest: &Manifest) -> Result<(), RunnerError> {
+    let runner = manifest.runner.as_str();
+    if manifest.is_tier2() {
+        return match manifest.plugin {
+            Some(_) => Ok(()),
+            None => Err(RunnerError::PluginRpc(format!(
+                "package `{}` is missing `plugin` specification",
+                manifest.id
+            ))),
+        };
+    }
+    if matches!(runner, "builtin/quality" | "builtin/color") {
+        return Ok(());
+    }
+    if !SUPPORTED_ONNX_RUNNERS.contains(&runner) {
+        return Err(RunnerError::UnsupportedRunner(runner.to_string()));
+    }
+    if manifest.weights.is_empty() {
+        return Err(RunnerError::Onnx(format!(
+            "package `{}` declares no ONNX weight",
+            manifest.id
+        )));
+    }
+    Ok(())
+}
+
 /// Builds the appropriate `Runner` implementation from an installed package `Manifest`.
 pub fn build_runner(
     manifest: &Manifest,
     paths: &PicgrepPaths,
     config: &PicgrepConfig,
 ) -> Result<Arc<dyn Runner>, RunnerError> {
+    check_manifest(manifest)?;
     if manifest.is_tier2() {
         return Ok(Arc::new(PluginRunner::new(manifest.clone(), config)?));
     }
@@ -163,6 +193,7 @@ pub fn build_runner(
             })?;
             Ok(Arc::new(
                 OnnxEnricherRunner::new(manifest.clone(), weight, config.execution_provider)
+                    .with_batch_size(config.batch_size)
                     .with_paths(paths.clone()),
             ))
         }
@@ -635,7 +666,7 @@ mod tests {
         assert!(matches!(err, RunnerError::UntrustedPlugin { .. }));
 
         // After explicit trust confirmation -> executes JSON-RPC over stdio cleanly!
-        cfg.trust_plugin("custom/mock-plugin", "0.1.0");
+        cfg.trust(&manifest).unwrap();
         let trusted = PluginRunner::new(manifest, &cfg).unwrap();
         let outputs = trusted.infer_batch(&[&img], 0.4, &[]).unwrap();
         assert_eq!(outputs.len(), 1);

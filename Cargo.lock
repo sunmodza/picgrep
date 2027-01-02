@@ -262,6 +262,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -632,6 +638,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
 name = "globset"
 version = "0.4.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -859,6 +875,8 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -1209,7 +1227,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "picgrep-cache"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "lz4_flex",
  "picgrep-core",
@@ -1222,10 +1240,9 @@ dependencies = [
 
 [[package]]
 name = "picgrep-cli"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "clap",
- "hex",
  "image",
  "picgrep-cache",
  "picgrep-core",
@@ -1235,21 +1252,22 @@ dependencies = [
  "picgrep-registry",
  "picgrep-runners",
  "picgrep-tui",
+ "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "ureq",
 ]
 
 [[package]]
 name = "picgrep-core"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "dirs",
  "postcard",
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "tempfile",
  "thiserror 2.0.27",
  "toml",
@@ -1257,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "picgrep-dsl"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "picgrep-core",
  "regex",
@@ -1267,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "picgrep-engine"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "blake3",
  "crossbeam-channel",
@@ -1279,6 +1297,7 @@ dependencies = [
  "picgrep-registry",
  "picgrep-runners",
  "rayon",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -1287,7 +1306,7 @@ dependencies = [
 
 [[package]]
 name = "picgrep-mcp"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "picgrep-cache",
  "picgrep-core",
@@ -1303,10 +1322,11 @@ dependencies = [
 
 [[package]]
 name = "picgrep-registry"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "hex",
  "picgrep-core",
+ "picgrep-dsl",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -1318,13 +1338,14 @@ dependencies = [
 
 [[package]]
 name = "picgrep-runners"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "fast_image_resize",
  "image",
  "ndarray",
  "ort",
  "picgrep-core",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
@@ -1335,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "picgrep-tui"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "crossterm",
  "picgrep-cache",
@@ -1343,6 +1364,7 @@ dependencies = [
  "picgrep-dsl",
  "picgrep-engine",
  "picgrep-registry",
+ "picgrep-runners",
  "ratatui",
  "tempfile",
  "thiserror 2.0.27",

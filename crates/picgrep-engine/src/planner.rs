@@ -10,6 +10,9 @@ pub struct PlanStage {
     pub order: usize,
     pub package_id: String,
     pub package_version: String,
+    /// Key of cached results and timings (version and model revision). Plans show only the version.
+    #[serde(default, skip_serializing)]
+    pub cache_version: String,
     pub role: Role,
     pub cost: CostTier,
     /// Estimated or adaptively measured latency in milliseconds per image.
@@ -30,12 +33,7 @@ pub struct ExecutionPlan {
 }
 
 impl ExecutionPlan {
-    /// Builds a cost-ordered execution plan using manifest default `est_ms` estimates.
-    pub fn from_resolved(resolved: &ResolvedQuery) -> Self {
-        Self::from_resolved_with_timings(resolved, &BTreeMap::new())
-    }
-
-    /// Builds a cost-ordered execution plan using adaptive hardware timings `(package_id, version) -> ema_ms`
+    /// Builds a cost-ordered execution plan using adaptive hardware timings `(package_id, cache_version) -> ema_ms`
     /// to break ties within the same `CostTier` (e.g. running `yolo/coco` 12ms before `ocr/rapid` 35ms).
     pub fn from_resolved_with_timings(
         resolved: &ResolvedQuery,
@@ -58,7 +56,7 @@ impl ExecutionPlan {
             .iter()
             .map(|r| {
                 let ms = adaptive_timings
-                    .get(&(r.package_id.clone(), r.package_version.clone()))
+                    .get(&(r.package_id.clone(), r.cache_version.clone()))
                     .copied()
                     .unwrap_or(r.est_ms);
                 (r.package_id.as_str(), ms)
@@ -67,7 +65,7 @@ impl ExecutionPlan {
 
         let ms_for = |r: &PackageRequirement| -> (f32, bool) {
             if let Some(&measured) =
-                adaptive_timings.get(&(r.package_id.clone(), r.package_version.clone()))
+                adaptive_timings.get(&(r.package_id.clone(), r.cache_version.clone()))
             {
                 (measured, true)
             } else {
@@ -104,6 +102,7 @@ impl ExecutionPlan {
                     order: idx + 1,
                     package_id: r.package_id.clone(),
                     package_version: r.package_version.clone(),
+                    cache_version: r.cache_version.clone(),
                     role: r.role,
                     cost: r.cost,
                     est_ms,
@@ -223,7 +222,11 @@ mod tests {
             .sort_by_key(|req| manifests.iter().position(|m| m.id == req.package_id));
         let timings = measured
             .iter()
-            .map(|&(id, ms)| ((format!("test/{id}"), "1.0.0".to_string()), ms))
+            .map(|&(id, ms)| {
+                let id = format!("test/{id}");
+                let pack = manifests.iter().find(|m| m.id == id).unwrap();
+                ((id, pack.cache_version()), ms)
+            })
             .collect();
         ExecutionPlan::from_resolved_with_timings(&resolved, &timings)
     }

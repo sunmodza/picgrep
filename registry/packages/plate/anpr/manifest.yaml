@@ -1,8 +1,8 @@
 id: plate/anpr
-version: 1.0.0
-license: MIT
-commercial_use: true
-description: Vehicle license plate detector (YOLOv11 ONNX) for traffic, parking, and CCTV ANPR workflows.
+version: 1.0.1
+license: AGPL-3.0
+commercial_use: false
+description: Vehicle license plate detector (YOLOv11 ONNX) for traffic, parking, and CCTV ANPR workflows. The weight file carries an AGPL-3.0 notice, although its model card says MIT.
 role: detector
 cost: medium
 runner: onnx-yolo
