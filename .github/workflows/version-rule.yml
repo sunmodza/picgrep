@@ -1,0 +1,31 @@
+name: Version Rule
+
+# [minor] in a title raises the version by 0.1. docs/ROADMAP.md says when that is right.
+# A workflow of its own, because it has to run again when somebody edits the title.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: version-rule-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  minor:
+    name: A +0.1 needs a new maturity level
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the titles
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/check_minor.sh

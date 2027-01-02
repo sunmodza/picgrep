@@ -250,15 +250,16 @@ picgrep pack add factory/defect --from ./defect.onnx --role detector --classes s
 picgrep pack validate --all
 ```
 - Supports private Hugging Face repos via `HF_TOKEN`, custom Python/PyTorch/VLM plugins over JSON-RPC (approved with `picgrep trust <pkg>`, asked again when the version or command changes), and community submissions via the **[Web Pack Builder](https://sunmodza.github.io/picgrep/submit.html)** ([`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md)).
-- Missing a model? **[Request a pack](https://github.com/sunmodza/picgrep/issues/new?template=pack-request.yml)**. Want to help? Start with a **[good first issue](https://github.com/sunmodza/picgrep/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**.
+- Missing a model? **[Request a pack](https://github.com/sunmodza/picgrep/issues/new?template=pack-request.yml)**. Want to help? Read **[CONTRIBUTING.md](CONTRIBUTING.md)** and start with a **[good first issue](https://github.com/sunmodza/picgrep/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**.
 
 ---
 
 ## Roadmap
 
-- **Accuracy / Performance / Balanced Pack Solver (`--profile fast | balanced | accurate`):** Replace static/ID-length pack tie-breaking with a solver that ranks competing packs by latency, accuracy, or a balanced score.
-- **Per-Class Accuracy Metadata in Pack Manifests:** Let every pack declare optional `overall_accuracy` and per-class `class_accuracy` scores in `manifest.yaml` (e.g., `person: 0.94`, `cat: 0.91`) so the solver automatically picks the strongest or fastest pack for the exact classes in each query.
-- See full milestones in **[docs/ROADMAP.md](docs/ROADMAP.md)**.
+The version number shows how mature `picgrep` is, not how many features it has. It rises by 0.1 when correct results, reliability, benchmarks, stability, safety or ease of use reach the next level, with evidence that anyone can check.
+
+- **0.9:** every area is measured. **1.0:** every area is proven in real use.
+- See the levels, where we are today, and where we are heading in **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 
 ---
 
