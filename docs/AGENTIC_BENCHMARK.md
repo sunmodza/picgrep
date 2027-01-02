@@ -6,6 +6,8 @@
   <img src="assets/agentic_benchmark.svg" alt="AgenticBench-V1: Unmodified Pi Coding Agent — Baseline vs rclip Skill vs picgrep Skill across Qwen4, Claude Haiku 5.5, and GPT-6 Luna" width="100%" />
 </p>
 
+> **Early alpha:** `picgrep` is still in early alpha, so these scores may fluctuate between versions and between runs.
+
 ---
 
 ## 1. Anti-Strawman Protocol & Fairness Guarantees
@@ -15,11 +17,14 @@ To ensure results reflect real-world developer workflows (not a synthetic custom
 | Dimension | Guarantee |
 |-----------|-----------|
 | **Real Unmodified Agent** | Executed on unmodified **`@mariozechner/pi-coding-agent` (`v0.73.1`)** via `pi --mode json` using Pi's own native `read`, `bash`, `edit`, and `write` tools — **zero custom agent loop**. |
-| **Zero Model Nerfing** | Ran with Pi's **native default thinking/reasoning enabled** (`--thinking` omitted). All 3 arms received an identical working **Python 3 + `pip` + `Pillow`** environment on `PATH` so `pi_baseline` could freely write PIL contact-sheet scripts (and it did — scoring `1.000` on A1 and A4!). |
+| **Zero Model Nerfing** | Ran with Pi's **native default thinking/reasoning enabled** (`--thinking` omitted). All 3 arms received the same Python 3 environment on `PATH` (`pip`, `Pillow`, `pytesseract`, `torch` and `torchvision`; no model weights and no Tesseract program) so `pi_baseline` could freely write PIL contact-sheet scripts (and it did, scoring `1.000` on A4 and `0.980` on A1). Packages that an agent installs are removed after its trial. |
 | **Upstream Official `rclip` Skill** | `pi_rclip` loaded the **exact verbatim `SKILL.md`** from [`yurijmikhalevich/rclip`](https://github.com/yurijmikhalevich/rclip/blob/main/skills/rclip/SKILL.md) paired with the real compiled **`rclip v5.1.6`** binary (models pre-warmed, index DB reset per trial). |
 | **Zero Filename Leakage** | Labeled datasets (`playwright_120`, `qa_invoice_120`) were deterministically shuffled and renamed to blind names (`screen_0001.png`..`0120.png`, `photo_0001.jpg`..`0120.jpg`) staged inside `./images`. Every arm received identical plain-English prompts with zero CLI hints. |
-| **Cross-Lab Generality & Scope** | Evaluated across **3 distinct model labs** on OpenRouter with **`N = 1` live trial per `(model × arm × task)`** (`3 models × 3 arms × 5 tasks = 45 trials`, `$0.3684` total spend; use `--trials 3` for multi-seed variance): `anthropic/claude-haiku-5.5` (`$0.10/$0.50`), `openai/gpt-6-luna` (`$0.10/$0.50`), and `qwen/qwen4-35b-a3b` (`$0.06/$0.36`). |
+| **Cross-Lab Generality & Scope** | Evaluated across **3 distinct model labs** on OpenRouter with **`N = 1` live trial per `(model × arm × task)`** (`3 models × 3 arms × 5 tasks = 45 trials`, `$0.4426` total spend with `picgrep v0.3.7`; use `--trials 3` for multi-seed variance): `anthropic/claude-haiku-5.5` (`$0.10/$0.50`), `openai/gpt-6-luna` (`$0.10/$0.50`), and `qwen/qwen4-35b-a3b` (`$0.02/$0.15`). |
 | **Task Selection (`A1, A2, A4, A5, A7`)** | Task IDs follow [`benchmarks/agentic/tasks.py`](../benchmarks/agentic/tasks.py) (`A1–A7`). This 3-arm cross-tool suite runs all **5 single-turn tasks** that apply symmetrically to `pi_baseline`, `pi_rclip`, and `pi_picgrep`. `A3` (2-turn follow-up session cache) and `A6` (`picgrep`-specific `E104` multi-model namespace collision fixture) were excluded from this cross-tool table because `A6` tests a `picgrep`-only feature and would unfairly penalize `rclip` / baseline. |
+| **Time Limit** | 200 s per trial. An answer file that was written before the limit is scored. When a trial ends, every process that it started is stopped, so it cannot slow down the next one. |
+
+> **Read these results with care.** One trial per cell varies a lot. An earlier `v0.3.7` run was discarded because of harness faults that mostly hurt the baseline and `rclip`: a package installed by one agent stayed available to later trials, answers written before a timeout were not scored, and searches started by timed-out agents kept running. In that run, `picgrep` had the best average F1 (`0.928`), but not on every model. The faults were fixed, and the numbers below are from the one complete run after that.
 
 ---
 
@@ -27,27 +32,31 @@ To ensure results reflect real-world developer workflows (not a synthetic custom
 
 | Pi Coding Agent Arm | Avg F1 | Pass Rate | Total Tokens | Images Read (`read`) | Total Cost ($) | Avg Wall Time | Avg Turns |
 |---------------------|--------|-----------|--------------|----------------------|----------------|---------------|-----------|
-| **`pi_picgrep`** (Official `picgrep` Skill) | **`0.953`** | **`100.0%`** (15/15) | **`1,608,936`** (**3.2× fewer** vs baseline · **2.4× fewer** vs `rclip`) | **`50`** (**7.8× fewer** vs baseline · **5.4× fewer** vs `rclip`) | **`$0.0867`** (**1.8× cheaper** vs baseline · **1.5× cheaper** vs `rclip`) | **`45.2 s`** (**1.85× faster** vs baseline · **1.47× faster** vs `rclip`) | **`10.6`** |
-| **`pi_rclip`** (Official `rclip` Skill) | `0.918` | `100.0%` (15/15) | `3,925,520` | `270` | `$0.1279` | `66.5 s` | `16.3` |
-| **`pi_baseline`** (Vanilla Pi + `python3/PIL`) | `0.787` | `86.7%` (13/15) | `5,094,220` | `390` | `$0.1538` | `83.6 s` | `16.7` |
+| **`pi_picgrep`** (Official `picgrep` Skill) | **`0.880`** | **`93.3%`** (14/15) | **`2,271,512`** (**1.4× fewer** vs baseline · **1.8× fewer** vs `rclip`) | **`27`** (**13× fewer** vs baseline · **17× fewer** vs `rclip`) | **`$0.0836`** (**1.8× cheaper** vs baseline · **2.4× cheaper** vs `rclip`) | **`38.1 s`** (**2.1× faster** than both) | **`9.1`** |
+| **`pi_rclip`** (Official `rclip` Skill) | `0.829` | **`93.3%`** (14/15) | `4,103,788` | `446` | `$0.2048` | `79.2 s` | `14.4` |
+| **`pi_baseline`** (Vanilla Pi + `python3/PIL`) | `0.715` | `73.3%` (11/15) | `3,215,230` | `357` | `$0.1541` | `80.7 s` | `13.9` |
+
+Four trials reached the 200 s limit, all on A2: the baseline on every model, and `rclip` on Haiku. Their tokens are counted only up to that point, so the real gap is larger than the table shows. Two of them (Haiku baseline and Haiku `rclip`) spent the time searching the whole disk for model weights, after they had seen that `torch` was installed.
 
 ---
 
-## 3. Results by Model (Unanimous #1 Across Anthropic, OpenAI & Qwen)
+## 3. Results by Model
 
 | Model (OpenRouter Live Pricing) | Arm | Avg F1 | Pass | Total Tokens | Imgs (`read`) | Total Cost ($) | Avg Wall (s) | Avg Turns |
 |---------------------------------|-----|--------|------|--------------|---------------|----------------|--------------|-----------|
-| **`anthropic/claude-haiku-5.5`** (`$0.10/$0.50`) | `pi_baseline` | `0.753` | 80% (A2 timeout) | `861,677` | `61` | `$0.0960` | `79.0s` | `8.8` |
-| **`anthropic/claude-haiku-5.5`** | `pi_rclip` | `0.942` | 100% | `628,981` | `79` | `$0.0766` | **`52.8s`** | **`9.6`** |
-| **`anthropic/claude-haiku-5.5`** | **`pi_picgrep`** | **`0.979`** | **100%** | **`579,765`** | **`20`** | **`$0.0672`** | `53.1s` | `11.0` |
-| **`openai/gpt-6-luna`** (`$0.10/$0.50`) | `pi_baseline` | `0.707` | 80% (A2 timeout) | `1,543,659` | `84` | `$0.0227` | `89.8s` | `19.0` |
-| **`openai/gpt-6-luna`** | `pi_rclip` | `0.915` | 100% | `1,080,784` | `28` | `$0.0230` | `72.7s` | `16.6` |
-| **`openai/gpt-6-luna`** | **`pi_picgrep`** | **`0.954`** | **100%** | **`411,929`** (**3.7× less**) | **`10`** | **`$0.0084`** (**2.7× cheaper**) | **`42.5s`** | **`9.4`** |
-| **`qwen/qwen4-35b-a3b`** (`$0.06/$0.36`) | `pi_baseline` | `0.902` | 100% | `2,688,884` | `245` | `$0.0351` | `81.9s` | `22.4` |
-| **`qwen/qwen4-35b-a3b`** | `pi_rclip` | `0.897` | 100% | `2,215,755` | `163` | `$0.0283` | `74.1s` | `22.8` |
-| **`qwen/qwen4-35b-a3b`** | **`pi_picgrep`** | **`0.928`** | **100%** | **`617,242`** (**4.4× less**) | **`20`** | **`$0.0110`** (**3.2× cheaper**) | **`40.1s`** | **`11.4`** |
+| **`anthropic/claude-haiku-5.5`** (`$0.10/$0.50`) | `pi_baseline` | `0.685` | 60% (A2 timeout, A5) | `1,151,838` | `177` | `$0.1318` | `103.4s` | `10.8` |
+| **`anthropic/claude-haiku-5.5`** | `pi_rclip` | `0.753` | 80% (A2 timeout) | `1,520,205` | `200` | `$0.1758` | `115.2s` | `9.8` |
+| **`anthropic/claude-haiku-5.5`** | **`pi_picgrep`** | **`0.771`** | 80% (A5) | **`644,671`** | **`5`** | **`$0.0708`** | **`38.7s`** | **`8.6`** |
+| **`openai/gpt-6-luna`** (`$0.10/$0.50`) | `pi_baseline` | `0.747` | 80% (A2 timeout) | `619,920` | `47` | `$0.0150` | `67.9s` | `13.0` |
+| **`openai/gpt-6-luna`** | `pi_rclip` | `0.836` | 100% | `717,897` | `51` | `$0.0186` | `61.5s` | `13.2` |
+| **`openai/gpt-6-luna`** | **`pi_picgrep`** | **`0.928`** | **100%** | **`410,429`** | **`10`** | **`$0.0082`** (**1.8× cheaper**) | **`45.5s`** | **`8.4`** |
+| **`qwen/qwen4-35b-a3b`** (`$0.02/$0.15`) | `pi_baseline` | `0.714` | 80% (A2 timeout) | `1,443,472` | `133` | `$0.0073` | `70.9s` | `17.8` |
+| **`qwen/qwen4-35b-a3b`** | `pi_rclip` | `0.897` | 100% | `1,865,686` | `195` | `$0.0104` | `61.0s` | `20.2` |
+| **`qwen/qwen4-35b-a3b`** | **`pi_picgrep`** | **`0.941`** | **100%** | **`1,216,412`** | **`12`** | **`$0.0046`** (**1.6× cheaper**) | **`30.0s`** | **`10.2`** |
 
-> **Note on Cost Accounting (`Total Cost ($)`):** Dollar figures are computed by Pi from OpenRouter's per-turn `usage` (`input`, `output`, `cacheRead`) and live `/api/v1/models` sticker rates (with `cacheRead` priced at `$0` in `models.json`, vs actual OpenRouter prompt-cache discounts of ~75–90%). That is why `gpt-6-luna` (`83%` prompt-cached: `112K` uncached input + `1.28M` `cacheRead` in baseline) and `qwen4-35b-a3b` (`88%` prompt-cached: `267K` uncached + `2.37M` `cacheRead`) report lower dollar totals than `claude-haiku-5.5` (`0%` `cacheRead` returned on OpenRouter: `837K` uncached input + `24.6K` output) despite identical `$0.10/$0.50` sticker pricing. For provider-independent efficiency, compare **Total Tokens** and **Images Read** directly.
+`picgrep` has the highest average F1 on all three models in this run. On Haiku the lead over `rclip` is only `0.018`, which is less than the difference between two runs.
+
+> **Note on Cost Accounting (`Total Cost ($)`):** Dollar figures are computed by Pi from OpenRouter's per-turn `usage` (`input`, `output`, `cacheRead`) and live `/api/v1/models` sticker rates (with `cacheRead` priced at `$0` in `models.json`, vs actual OpenRouter prompt-cache discounts of ~75–90%). That is why `gpt-6-luna` (`91%` prompt-cached: `49K` uncached input + `473K` `cacheRead` in baseline) and `qwen4-35b-a3b` (`88%` prompt-cached: `174K` uncached + `1.24M` `cacheRead`) report lower dollar totals than `claude-haiku-5.5` (`0%` `cacheRead` returned on OpenRouter: `1.11M` uncached input + `41.6K` output). `claude-haiku-5.5` and `gpt-6-luna` have the same sticker price. `qwen4-35b-a3b` cost `$0.06/$0.36` at the time of the earlier published run, so its dollar totals cannot be compared with that run. For provider-independent efficiency, compare **Total Tokens** and **Images Read** directly.
 
 ---
 
@@ -55,13 +64,13 @@ To ensure results reflect real-world developer workflows (not a synthetic custom
 
 | Task & Ground Truth | `pi_baseline` (Vanilla Pi + PIL) | `pi_rclip` (Official `rclip` Skill) | **`pi_picgrep` (Official `picgrep` Skill)** | Key Takeaway |
 |---------------------|----------------------------------|-------------------------------------|---------------------------------------------|--------------|
-| **A1 · Strict Visual UI QA** (`120` blind 720p PNGs, `GT=24` light `@top` `Error 500`) | `1.000 F1` · `97.7K` tok · `5.3` imgs · `34.3s` | `0.986 F1` · `145.6K` tok · `7.0` imgs · `41.3s` | **`1.000 F1`** · **`34.0K` tok** · **`0.3` imgs** · **`32.2s`** | **2.9× fewer tokens** than baseline, **4.3× fewer** than `rclip` (`gpt-6-luna` finished in 1 call, `11.5K` tok, `0` imgs, `$0.0004`!) |
-| **A2 · Presence + Strict Negation** (`128` COCO128, `GT=54` `person`, 0 `car/bus/truck`) | `0.297 F1` (2/3 timed out @ 200s) · `717.3K` tok · `18.0` imgs · `194.1s` | `0.892 F1` · `489.3K` tok · `16.0` imgs · `97.7s` | **`0.946 F1`** · **`27.1K` tok** · **`0.0` imgs** · **`20.6s`** | **26.5× fewer tokens & 9.4× faster** than baseline; **18.1× fewer tokens & 4.7× faster** than `rclip`, zero image reads! |
-| **A4 · Hybrid Filter + VLM Reasoning** (`120` blind Invoice photos, `GT=12` `person` + `INV-` + scene description) | `1.000 F1` (`100%` codes/desc) · `394.7K` tok · `24.7` imgs · `74.2s` | `1.000 F1` (`100%` codes/desc) · `177.9K` tok · `13.3` imgs · `65.9s` | **`1.000 F1`** (`100%` codes/desc) · **`109.7K` tok** · **`5.0` imgs** · **`45.6s`** | Both `qwen4` & `gpt-6-luna` solved A4 with **1 single Contact Sheet image** (`3.6×` fewer tokens than baseline)! |
-| **A5 · Open Concept + Strict Negation** (`128` COCO128, wildlife with **0 people**, Top-10) | `0.821 F1` · `154.6K` tok · `32.3` imgs · **`40.6s`** | `0.832 F1` · **`123.9K`** tok · `15.7` imgs · `46.4s` | **`0.882 F1`** · `143.2K` tok · **`5.3` imgs** · `65.8s` | **Highest F1 (`0.882`)** with **6× fewer image reads** and **0 person leaks**. *(Honest note: `haiku-5.5` ran 12 exploratory `picgrep` commands here, pushing average wall time to `65.8s`.)* |
-| **A7 · Pure Open Concept** (`128` COCO128, `"wild animals in nature"`, Top-11) | `0.818 F1` · `333.8K` tok · `49.7` imgs · `74.6s` | `0.879 F1` · `371.8K` tok · `38.0` imgs · `81.3s` | **`0.939 F1`** (`1.000` on Haiku & GPT-6!) · **`222.3K` tok** · **`6.0` imgs** · **`61.9s`** | Even on `rclip`'s home turf, `picgrep` (`clip/open`) led on F1, tokens, images read, and wall time! |
+| **A1 · Strict Visual UI QA** (`120` blind 720p PNGs, `GT=24` light `@top` `Error 500`) | `0.980 F1` · `85.1K` tok · `12.3` imgs · `31.6s` | `0.971 F1` · `364.5K` tok · `42.7` imgs · `66.2s` | **`1.000 F1`** · **`57.4K` tok** · **`1.0` imgs** · **`30.0s`** | **1.5× fewer tokens** than baseline, **6.3× fewer** than `rclip`. `gpt-6-luna` needed only `11.1K` tokens and no images. |
+| **A2 · Presence + Strict Negation** (`128` COCO128, `GT=54` `person`, 0 `car/bus/truck`) | `0.000 F1` (3/3 timed out @ 200s) · `336.9K` tok · `19.3` imgs · `200.1s` | `0.594 F1` (1/3 timed out) · `376.8K` tok · `23.0` imgs · `147.8s` | **`0.946 F1`** · **`27.0K` tok** · **`0.0` imgs** · **`17.2s`** | **12× fewer tokens** than baseline and **14× fewer** than `rclip`, with no images read. On each model, `picgrep` left 3 photos with vehicles in its answer. |
+| **A4 · Hybrid Filter + VLM Reasoning** (`120` blind Invoice photos, `GT=12` `person` + `INV-` + scene description) | **`1.000 F1`** (`100%` codes/desc) · `247.5K` tok · `26.3` imgs · `74.2s` | `0.972 F1` (`97%` codes/desc) · `285.1K` tok · `40.3` imgs · `73.1s` | **`1.000 F1`** (`100%` codes/desc) · **`90.3K` tok** · **`1.0` imgs** · **`30.2s`** | All three models solved A4 with **1 single image** (`2.7×` fewer tokens than baseline). |
+| **A5 · Open Concept + Strict Negation** (`128` COCO128, wildlife with **0 people**, Top-10) | `0.747 F1` · `260.4K` tok · `50.7` imgs · `57.2s` | **`0.757 F1`** · `132.5K` tok · `13.7` imgs · `41.3s` | `0.605 F1` · **`51.4K` tok** · **`1.7` imgs** · **`28.6s`** | **`picgrep` is last here.** Haiku found its photos but saved the answer outside its folder, which scores `0`. The other two models reached `0.941` and `0.875`, the best scores of their model. |
+| **A7 · Pure Open Concept** (`128` COCO128, `"wild animals in nature"`, Top-11) | `0.848 F1` · **`141.8K` tok** · `10.3` imgs · **`40.5s`** | `0.848 F1` · `209.1K` tok · `29.0` imgs · `67.8s` | `0.848 F1` · `531.0K` tok · **`5.3` imgs** · `84.4s` | **No winner on accuracy.** `picgrep` needed `3.7×` more tokens than the baseline and was the slowest, although it opened the fewest images. |
 
-> **Bonus High-Cost Model Sanity Check (`anthropic/claude-haiku-4.5`, `$1/$5` per 1M, A1 Blind UI QA, `thinking=default`):**
+> **Bonus High-Cost Model Sanity Check (older run with `picgrep v0.2.1`, not repeated; `anthropic/claude-haiku-4.5`, `$1/$5` per 1M, A1 Blind UI QA, `thinking=default`):**
 > On a `$1/M` model, the cost gap explodes further: `pi_picgrep` achieved **`1.000 F1` in `35.8s` for `$0.0334`** (`50.5K` tok, `0` imgs) vs `pi_rclip` **`1.000 F1` in `94.6s` for `$0.3946`** (`566K` tok, `50` imgs — **11.8× more expensive**) vs `pi_baseline` **`0.000 F1` in `133.5s` for `$0.7608`** (`1.13M` tok, `112` imgs — **22.8× more expensive**; terminated with Anthropic's hard API limit `too many images and documents: 112 + 0 > 100` before writing `answer_step1.json`).
 
 <details>
@@ -109,10 +118,14 @@ mkdir -p benchmarks/agentic/pi-runtime && cd benchmarks/agentic/pi-runtime && np
 mkdir -p benchmarks/agentic/third_party_skills/rclip
 curl -fsSL https://raw.githubusercontent.com/yurijmikhalevich/rclip/main/skills/rclip/SKILL.md -o benchmarks/agentic/third_party_skills/rclip/SKILL.md
 
+# Python environment of the agents (Windows paths; use bin/python elsewhere)
+python -m venv benchmarks/agentic/agent-venv
+benchmarks/agentic/agent-venv/Scripts/python -m pip install pillow pytesseract torch torchvision
+
 # Zero-cost dry run (verifies blind datasets, Pi binary, rclip/picgrep skills & OpenRouter pricing)
 uv run benchmarks/agentic/run_pi_bench.py --preset ultra-cheap --dry-run
 
-# Run the exact 45-trial 3-model × 3-arm × 5-task suite (~$0.37 total on OpenRouter!)
+# Run the exact 45-trial 3-model × 3-arm × 5-task suite (~$0.44 total on OpenRouter!)
 export OPENROUTER_API_KEY="sk-or-v1-..."
 uv run benchmarks/agentic/run_pi_bench.py --preset ultra-cheap --tasks A1,A2,A4,A5,A7 --arms pi_baseline,pi_rclip,pi_picgrep --timeout-sec 200 --budget-usd 1.50
 ```

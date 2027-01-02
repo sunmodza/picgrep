@@ -1,6 +1,6 @@
 ---
 name: picgrep
-description: Search, count, and filter local images, screenshots, and photo folders with object counting, spatial relations, OCR regex, negation, segmentation, pose, depth, emotion, CLIP and multilingual SigLIP 2, duplicate/similar search, and labeled contact sheets. Saves 3x-26x vision tokens in agent benchmarks and avoids opening more than 100 images in a VLM.
+description: Search, count, and filter local images, screenshots, and photo folders with object counting, spatial relations, OCR regex, negation, segmentation, pose, depth, emotion, CLIP and multilingual SigLIP 2, duplicate/similar search, and labeled contact sheets. Opened 13x fewer images than an agent without it in our benchmark and avoids opening more than 100 images in a VLM.
 ---
 
 # `picgrep`: Vision Grep CLI for Coding Agents

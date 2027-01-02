@@ -109,19 +109,21 @@ Vision models hit image limits and burn millions of tokens when asked to inspect
 
 ### Real Coding Agent Results (`AgenticBench-V1`)
 
-Measured on unmodified **`@mariozechner/pi-coding-agent`** across **3 labs** (Claude Haiku 5.5, GPT-6 Luna, Qwen4 35B — **45 live trials, 1 run per model × arm × task** on blind shuffled folders with identical Python/PIL tools in every arm, using `picgrep v0.2.1` vs `rclip v5.1.6`). Read the full report in **[docs/AGENTIC_BENCHMARK.md](docs/AGENTIC_BENCHMARK.md)**.
+Measured on unmodified **`@mariozechner/pi-coding-agent`** across **3 labs** (Claude Haiku 5.5, GPT-6 Luna, Qwen4 35B — **45 live trials, 1 run per model × arm × task** on blind shuffled folders with identical Python/PIL tools in every arm, using `picgrep v0.3.7` vs `rclip v5.1.6`). Read the full report in **[docs/AGENTIC_BENCHMARK.md](docs/AGENTIC_BENCHMARK.md)**.
 
 <p align="center">
   <img src="docs/assets/agentic_benchmark.svg" alt="AgenticBench-V1: Unmodified Pi Coding Agent — Baseline vs rclip Skill vs picgrep Skill across 3 Labs" width="900" />
 </p>
 
+> **Early alpha:** `picgrep` is still in early alpha, so these scores may fluctuate between versions and between runs.
+
 | Agent Setup (15 Trials / Arm) | Avg Accuracy (F1) | Pass Rate | Total Tokens | Images Opened | Total API Cost | Avg Speed |
 |-------------------------------|-------------------|-----------|--------------|---------------|----------------|-----------|
-| **Agent + `picgrep` Skill** | **`0.953`** (**#1 on every model**) | **`100%`** | **`1.61M`** (**3.2× fewer**) | **`50`** (**7.8× fewer**) | **`$0.087`** (**1.8× cheaper**) | **`45.2 s`** (**1.85× faster**) |
-| **Agent + `rclip` Skill** | `0.918` | `100%` | `3.93M` | `270` | `$0.128` | `66.5 s` |
-| **Vanilla Agent (Python/PIL)** | `0.787` | `86.7%` | `5.09M` | `390` | `$0.154` | `83.6 s` |
+| **Agent + `picgrep` Skill** | **`0.880`** | **`93.3%`** | **`2.27M`** (**1.4× fewer**) | **`27`** (**13× fewer**) | **`$0.084`** (**1.8× cheaper**) | **`38.1 s`** (**2.1× faster**) |
+| **Agent + `rclip` Skill** | `0.829` | **`93.3%`** | `4.10M` | `446` | `$0.205` | `79.2 s` |
+| **Vanilla Agent (Python/PIL)** | `0.715` | `73.3%` | `3.22M` | `357` | `$0.154` | `80.7 s` |
 
-> On exclusion queries (*"people with no cars, buses, or trucks"*), `picgrep` used **26.5× fewer tokens** and opened **0 raw images** while beating both baseline and `rclip` in accuracy.
+> `picgrep` is strongest on exclusion queries (*"people with no cars, buses, or trucks"*): F1 `0.946` with **12× fewer tokens** and **no images opened**, while the vanilla agent ran out of time on all three models. It is not better at everything: on open-ended wildlife searches it tied on accuracy and used more tokens, and it came last when people had to be excluded too, because one agent saved its answer in the wrong folder. With 1 run per cell, small differences mean little.
 
 ### Connect to Your Agent in One Command
 
@@ -176,23 +178,25 @@ Published on the **[Official MCP Registry](https://registry.modelcontextprotocol
 
 ## Benchmarks
 
-Tested on CPU-only **Intel Core Ultra 7 270K Plus**: head-to-head comparison vs `rclip v5.1.6` & `czkawka 12.0.2` measured with **`picgrep v0.2.1`** ([docs/COMPARISON.md](docs/COMPARISON.md)); 5,000-image cache scaling and short-circuit speed tables measured with **`picgrep v0.1.0`** ([docs/BENCHMARKS.md](docs/BENCHMARKS.md) — same-model YOLOX-S short-circuit yields `1.54×`–`2.81×`, while `4.51×` / `11.36×` swap to smaller YOLOX-Nano, and 72 of 120 street frames are blurry/dark). Explore interactively at **[sunmodza.github.io/picgrep/benchmarks.html](https://sunmodza.github.io/picgrep/benchmarks.html)**.
+Tested on CPU-only **Intel Core Ultra 7 270K Plus**: head-to-head comparison vs `rclip v5.1.6` & `czkawka 12.0.2` ([docs/COMPARISON.md](docs/COMPARISON.md)), plus 5,000-image cache scaling and short-circuit speed ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)), all measured with **`picgrep v0.3.7`** (same-model YOLOX-S short-circuit yields `1.54×`–`2.48×`, while `3.58×` / `7.87×` swap to smaller YOLOX-Nano, which finds slightly less, and 72 of 120 street frames are blurry/dark). Explore interactively at **[sunmodza.github.io/picgrep/benchmarks.html](https://sunmodza.github.io/picgrep/benchmarks.html)**.
 
 <p align="center">
   <img src="docs/assets/head_to_head.svg" alt="Head-to-head accuracy, speed, and memory comparison: picgrep vs rclip vs czkawka" width="900" />
 </p>
 
+> **Early alpha:** `picgrep` is still in early alpha, so these scores may fluctuate between versions and between runs.
+
 | Benchmark | `picgrep` | `rclip` *(top-K)* | `czkawka` | Highlights |
 |-----------|-----------|-------------------|-----------|------------|
-| **Object Counting** (`person{2}`) | **F1 `0.667`** · `34 ms` cached | F1 `0.300` · `245 ms` | — | **2.2× higher F1**, **7.2× faster** cached |
-| **Exclusion Filtering** (`person -car -bus -truck`) | **F1 `0.946`** · `57 ms` cached | F1 `0.630` · `267 ms` | — | **+50% F1**, **4.7× faster** cached |
-| **UI Screenshot OCR + Position** (`-dark text:/Error 500/ @top`) | **F1 `1.000`** · `54 ms` cached | F1 `0.500` · `244 ms` | — | **F1 `1.000`** (ignores `@bottom` decoys) |
-| **Invoice Regex + Object QA** (`-blur person text:/INV-\d+/`) | **F1 `1.000`** · `54 ms` cached | F1 `0.417` · `243 ms` | — | **2.4× higher F1** (skips 50% YOLO & 75% OCR) |
-| **Similar / Near-Duplicate Photos** (`--similar`) | **F1 `1.000`** · `55 ms` (`29 MB`) | F1 `0.833` · `1.16 s` (`414 MB`) | F1 `0.800` · `137 ms` | **21× faster & 14× less RAM** than `rclip` |
-| **Open-Concept CLIP** (`clip:"wild animals..."`) | **F1 `1.000`** · `3.09 s` (`259 MB`) | F1 `0.909` · `2.97 s` (`492 MB`) | — | **1.9× less RAM**; `rclip` is faster on warm CLIP (`240 ms` vs `499 ms`) |
-| **1,000 Images (CLIP vs CLIP)** | `15.54 s` cold (**`263 MB`**) | **`14.41 s`** cold (`490 MB`) | — | `rclip` ~7% faster cold; `picgrep` uses **1.9× less RAM** |
-| **1,000 Images (Fast Pre-Filter / YOLO-Nano)** | **`336 ms`** blur/dark · **`14.36 s`** YOLO-Nano (**`76 MB`**) | `14.41 s` (`490 MB`) | `340 ms` (`50 MB`) | **6.5× less RAM** than `rclip` at same 1K speed |
-| **5,000 Images (Cached Re-Query)** | **`174 ms`** (`28,700 img/s`, **`18 MB`** RAM) | — | — | Constant low memory + corrupt files skipped safely |
+| **Object Counting** (`person{2}`) | **F1 `0.667`** · `28 ms` cached | F1 `0.300` · `226 ms` | — | **2.2× higher F1**, **8.0× faster** cached |
+| **Exclusion Filtering** (`person -car -bus -truck`) | **F1 `0.946`** · `29 ms` cached | F1 `0.630` · `261 ms` | — | **+50% F1**, **8.9× faster** cached |
+| **UI Screenshot OCR + Position** (`-dark text:/Error 500/ @top`) | **F1 `1.000`** · `28 ms` cached | F1 `0.500` · `245 ms` | — | **F1 `1.000`** (ignores `@bottom` decoys) |
+| **Invoice Regex + Object QA** (`-blur person text:/INV-\d+/`) | **F1 `1.000`** · `35 ms` cached | F1 `0.500` · `252 ms` | — | **2.0× higher F1**, **7.2× faster** cached |
+| **Similar / Near-Duplicate Photos** (`--similar`) | **F1 `1.000`** · `43 ms` (`40 MB`) | F1 `0.833` · `1.95 s` (`480 MB`) | F1 `0.800` · `132 ms` (`44 MB`) | **45× faster & 12× less RAM** than `rclip` |
+| **Open-Concept CLIP** (`clip:"wild animals..."`) | **F1 `1.000`** · `1.96 s` (`264 MB`) | F1 `0.909` · `2.48 s` (`480 MB`) | — | **1.8× less RAM**; `rclip` is faster on warm CLIP (`236 ms` vs `438 ms`) |
+| **1,000 Images (CLIP vs CLIP)** | **`9.54 s`** cold (**`267 MB`**) | `14.14 s` cold (`490 MB`) | — | **1.5× faster** cold (quantized model), **1.8× less RAM**; `rclip` 2× faster warm |
+| **1,000 Images (Fast Pre-Filter / YOLO-Nano)** | **`142 ms`** blur/dark · **`9.55 s`** YOLO-Nano (**`88 MB`**) | `14.14 s` (`490 MB`) | `340 ms` (`52 MB`) | **5.6× less RAM** than `rclip` |
+| **5,000 Images (Cached Re-Query)** | **`110 ms`** (`45,455 img/s`, **`23 MB`** RAM) | — | — | Low memory + corrupt files skipped safely |
 
 ---
 

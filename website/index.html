@@ -18,7 +18,7 @@
   <meta property="og:url" content="https://sunmodza.github.io/picgrep/" />
   <meta property="og:site_name" content="picgrep" />
   <meta property="og:title" content="picgrep — ripgrep for images (Rust Vision Grep CLI)" />
-  <meta property="og:description" content="Object counting (cat{2} on sofa -dog), spatial relations, OCR regex, 35 model packs, ~34 ms cached re-query on 128 images &amp; hybrid vLLM/MCP pre-filtering." />
+  <meta property="og:description" content="Object counting (cat{2} on sofa -dog), spatial relations, OCR regex, 35 model packs, ~28 ms cached re-query on 128 images &amp; hybrid vLLM/MCP pre-filtering." />
   <meta property="og:image" content="https://sunmodza.github.io/picgrep/assets/social-preview.png" />
   <meta property="og:image:width" content="1280" />
   <meta property="og:image:height" content="640" />
@@ -135,7 +135,7 @@
           </div>
           <div class="card">
             <span class="pill pill-vlm" style="margin-bottom:10px">MCP &amp; vLLM Ready</span>
-            <h3>3.2x Fewer Tokens in Our Agent Benchmark</h3>
+            <h3>13x Fewer Images Opened in Our Agent Benchmark</h3>
             <p>Run <code>picgrep plan</code> to see which terms run locally vs need <strong>vLLM</strong>, then pipe surviving frames as one labeled Contact Sheet.</p>
           </div>
         </div>
@@ -148,7 +148,7 @@
         <div class="section-head">
           <div>
             <h2>Short-Circuit Funnel &amp; Real Benchmarks</h2>
-            <p>Speed table measured with <code>picgrep v0.1.0</code> on 120 real photos (Intel Core Ultra 7 270K Plus, CPU). Same-model YOLOX-S short-circuiting yields 1.54&times;&ndash;2.81&times;; 4.51&times; &amp; 11.36&times; swap to smaller YOLOX-Nano (72 of 120 street frames are blurry/dark).</p>
+            <p>Speed table measured with <code>picgrep v0.3.7</code> on 120 real photos (Intel Core Ultra 7 270K Plus, CPU). Same-model YOLOX-S short-circuiting yields 1.54&times;&ndash;2.48&times;; 3.58&times; &amp; 7.87&times; swap to smaller YOLOX-Nano (72 of 120 street frames are blurry/dark).</p>
           </div>
           <div class="tabs">
             <button class="tab active" type="button" data-diagram-tab="funnel">Short-Circuit Funnel</button>
@@ -184,27 +184,27 @@
                 <tbody>
                   <tr>
                     <td>Receipt QA Naive (YOLOX-S + OCR)</td>
-                    <td><code>23.35 s</code></td>
+                    <td><code>15.01 s</code></td>
                     <td>0% skipped</td>
                     <td>1.0&times;</td>
                   </tr>
                   <tr>
                     <td><strong>Receipt QA Funnel + YOLOX-Nano</strong> <span style="font-size:0.78rem;color:var(--text-dim)">(vs naive YOLOX-S)</span></td>
-                    <td><strong><code>5.18 s</code></strong></td>
+                    <td><strong><code>4.19 s</code></strong></td>
                     <td><span class="pill pill-ready">-50% YOLO / -75% OCR</span></td>
-                    <td><strong>4.51&times;</strong> <span style="font-size:0.76rem;color:var(--text-dim)">(1.73&times; same-model)</span></td>
+                    <td><strong>3.58&times;</strong> <span style="font-size:0.76rem;color:var(--text-dim)">(1.59&times; same-model)</span></td>
                   </tr>
                   <tr>
                     <td><strong>CCTV Traffic Funnel + YOLOX-Nano</strong> <span style="font-size:0.78rem;color:var(--text-dim)">(72/120 blurry or dark)</span></td>
-                    <td><strong><code>0.80 s</code></strong></td>
-                    <td><span class="pill pill-ready">-63% YOLO (120 frames)</span></td>
-                    <td><strong>11.36&times;</strong> <span style="font-size:0.76rem;color:var(--text-dim)">(2.81&times; same-model)</span></td>
+                    <td><strong><code>0.52 s</code></strong></td>
+                    <td><span class="pill pill-ready">-60% YOLO (120 frames)</span></td>
+                    <td><strong>7.87&times;</strong> <span style="font-size:0.76rem;color:var(--text-dim)">(2.48&times; same-model)</span></td>
                   </tr>
                   <tr>
                     <td><strong>5,000 Unique JPEGs (Warm Cache)</strong></td>
-                    <td><strong><code>174 ms</code></strong></td>
-                    <td><span class="pill pill-info">28,736 img/s · 18.1 MB</span></td>
-                    <td>Flat RAM</td>
+                    <td><strong><code>110 ms</code></strong></td>
+                    <td><span class="pill pill-info">45,455 img/s · 22.9 MB</span></td>
+                    <td>Nearly flat RAM</td>
                   </tr>
                 </tbody>
               </table>

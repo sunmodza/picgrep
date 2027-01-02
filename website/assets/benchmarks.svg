@@ -43,11 +43,11 @@
   <rect x="0" y="0" width="1120" height="568" rx="16" fill="url(#bgGrad)" stroke="#1e293b" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="28" y="38" class="title">picgrep v0.1.0 — Real Pretrained ONNX &amp; Cache Benchmarks</text>
-  <text x="28" y="58" class="sub">Intel Core Ultra 7 270K Plus (CPU-only ONNX Runtime v1.17) · Official COCO128 &amp; 720p UI PNGs · Real Megvii YOLOX + RapidOCR PP-OCRv4</text>
+  <text x="28" y="38" class="title">picgrep v0.3.7 — Real Pretrained ONNX &amp; Cache Benchmarks</text>
+  <text x="28" y="58" class="sub">Intel Core Ultra 7 270K Plus (CPU-only ONNX Runtime 1.20.1) · Official COCO128 &amp; 720p UI PNGs · Real Megvii YOLOX + RapidOCR PP-OCRv4</text>
 
   <!-- Legend top-right -->
-  <g transform="translate(650, 26)">
+  <g transform="translate(622, 26)">
     <rect x="0" y="0" width="10" height="10" rx="2" fill="url(#barNaive)"/>
     <text x="16" y="9" class="sub">Naive (no short-circuit)</text>
     <rect x="162" y="0" width="10" height="10" rx="2" fill="url(#barFunnel)"/>
@@ -67,24 +67,24 @@
   <g transform="translate(42, 140)">
     <text x="0" y="12" class="label">Receipt / Invoice QA</text>
     <text x="134" y="12" class="mono">-blur person text:/INV-\d+/</text>
-    <rect x="404" y="0" width="114" height="18" rx="9" fill="#064e3b" stroke="#059669" stroke-width="1"/>
-    <text x="415" y="13" class="chip-text">-50% YOLO · -75% OCR</text>
+    <rect x="386" y="0" width="140" height="18" rx="9" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+    <text x="396" y="13" class="chip-text">-50% YOLO · -75% OCR</text>
 
     <text x="0" y="34" class="mono">Naive (S+OCR)</text>
-    <rect x="112" y="23" width="286" height="14" rx="4" fill="url(#barNaive)"/>
-    <text x="406" y="34" class="val">23.35 s</text>
+    <rect x="112" y="23" width="255" height="14" rx="4" fill="url(#barNaive)"/>
+    <text x="375" y="34" class="val">15.01 s</text>
 
     <text x="0" y="53" class="mono">Funnel (S+OCR)</text>
-    <rect x="112" y="42" width="166" height="14" rx="4" fill="url(#barFunnel)"/>
-    <text x="286" y="53" class="val-cyan">13.51 s (1.73x)</text>
+    <rect x="112" y="42" width="160" height="14" rx="4" fill="url(#barFunnel)"/>
+    <text x="280" y="53" class="val-cyan">9.43 s (1.59x)</text>
 
     <text x="0" y="72" class="mono">Funnel (Nano)</text>
-    <rect x="112" y="61" width="64" height="14" rx="4" fill="url(#barNano)"/>
-    <text x="184" y="72" class="val">5.18 s (4.51x)</text>
+    <rect x="112" y="61" width="71" height="14" rx="4" fill="url(#barNano)"/>
+    <text x="191" y="72" class="val">4.19 s (3.58x) · 11 of 12 found</text>
 
     <text x="0" y="91" class="mono">Warm Cache</text>
     <rect x="112" y="80" width="6" height="14" rx="3" fill="url(#barWarm)"/>
-    <text x="126" y="91" class="val-green">13 ms engine / 57.3 ms wall (407x)</text>
+    <text x="126" y="91" class="val-green">10 ms engine / 34.2 ms wall (439x)</text>
   </g>
 
   <line x1="42" y1="248" x2="562" y2="248" stroke="#1e293b" stroke-width="1"/>
@@ -93,20 +93,20 @@
   <g transform="translate(42, 260)">
     <text x="0" y="12" class="label">E-Commerce</text>
     <text x="86" y="12" class="mono">blur | (-dark (bottle|cup) text:/SALE/)</text>
-    <rect x="404" y="0" width="114" height="18" rx="9" fill="#064e3b" stroke="#059669" stroke-width="1"/>
-    <text x="415" y="13" class="chip-text">-80% YOLO · -62% OCR</text>
+    <rect x="386" y="0" width="140" height="18" rx="9" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+    <text x="396" y="13" class="chip-text">-62% YOLO · -83% OCR</text>
 
     <text x="0" y="34" class="mono">Naive (S+OCR)</text>
-    <rect x="112" y="23" width="284" height="14" rx="4" fill="url(#barNaive)"/>
-    <text x="404" y="34" class="val">23.17 s</text>
+    <rect x="112" y="23" width="249" height="14" rx="4" fill="url(#barNaive)"/>
+    <text x="369" y="34" class="val">14.70 s</text>
 
     <text x="0" y="53" class="mono">Funnel (OR+AND)</text>
-    <rect x="112" y="42" width="135" height="14" rx="4" fill="url(#barFunnel)"/>
-    <text x="255" y="53" class="val-cyan">11.05 s (2.10x)</text>
+    <rect x="112" y="42" width="139" height="14" rx="4" fill="url(#barFunnel)"/>
+    <text x="259" y="53" class="val-cyan">8.17 s (1.80x)</text>
 
     <text x="0" y="72" class="mono">Warm Cache</text>
     <rect x="112" y="61" width="6" height="14" rx="3" fill="url(#barWarm)"/>
-    <text x="126" y="72" class="val-green">11 ms engine / 58.4 ms wall (397x)</text>
+    <text x="126" y="72" class="val-green">5 ms engine / 28.8 ms wall (511x)</text>
   </g>
 
   <line x1="42" y1="348" x2="562" y2="348" stroke="#1e293b" stroke-width="1"/>
@@ -116,19 +116,19 @@
     <text x="0" y="12" class="label">CCTV Traffic</text>
     <text x="90" y="12" class="mono">-blur -dark (person near car | bus | truck)</text>
     <rect x="424" y="0" width="94" height="18" rx="9" fill="#064e3b" stroke="#059669" stroke-width="1"/>
-    <text x="436" y="13" class="chip-text">-63% YOLO</text>
+    <text x="436" y="13" class="chip-text">-60% YOLO</text>
 
     <text x="0" y="34" class="mono">Naive (YOLOX-S)</text>
-    <rect x="112" y="23" width="112" height="14" rx="4" fill="url(#barNaive)"/>
-    <text x="232" y="34" class="val">9.10 s</text>
+    <rect x="112" y="23" width="70" height="14" rx="4" fill="url(#barNaive)"/>
+    <text x="190" y="34" class="val">4.13 s</text>
 
     <text x="0" y="53" class="mono">Funnel (YOLOX-S)</text>
-    <rect x="112" y="42" width="40" height="14" rx="4" fill="url(#barFunnel)"/>
-    <text x="160" y="53" class="val-cyan">3.24 s (2.81x)</text>
+    <rect x="112" y="42" width="28" height="14" rx="4" fill="url(#barFunnel)"/>
+    <text x="148" y="53" class="val-cyan">1.66 s (2.48x)</text>
 
     <text x="0" y="72" class="mono">Funnel (Nano)</text>
-    <rect x="112" y="61" width="11" height="14" rx="4" fill="url(#barNano)"/>
-    <text x="131" y="72" class="val">0.80 s (11.36x)  ·  Warm: 10 ms engine</text>
+    <rect x="112" y="61" width="9" height="14" rx="4" fill="url(#barNano)"/>
+    <text x="129" y="72" class="val">0.52 s (7.87x) · 5 vs 7 matches · Warm: 5 ms engine</text>
   </g>
 
   <line x1="42" y1="448" x2="562" y2="448" stroke="#1e293b" stroke-width="1"/>
@@ -142,52 +142,52 @@
 
     <text x="0" y="34" class="mono">Naive (120 OCR)</text>
     <rect x="112" y="23" width="340" height="14" rx="4" fill="url(#barNaive)"/>
-    <text x="460" y="34" class="val">27.66 s</text>
+    <text x="460" y="34" class="val">20.04 s</text>
 
     <text x="0" y="53" class="mono">Funnel (72 OCR)</text>
-    <rect x="112" y="42" width="220" height="14" rx="4" fill="url(#barFunnel)"/>
-    <text x="340" y="53" class="val-cyan">17.90 s (1.54x)</text>
+    <rect x="112" y="42" width="221" height="14" rx="4" fill="url(#barFunnel)"/>
+    <text x="341" y="53" class="val-cyan">13.03 s (1.54x)</text>
 
     <text x="0" y="72" class="mono">Warm Cache</text>
     <rect x="112" y="61" width="6" height="14" rx="3" fill="url(#barWarm)"/>
-    <text x="126" y="72" class="val-green">10 ms engine / 57.6 ms wall (480x)</text>
+    <text x="126" y="72" class="val-green">5 ms engine / 29.6 ms wall (678x)</text>
   </g>
 
   <!-- RIGHT TOP PANEL: 6 Pack Speed Tiers on Official COCO128 -->
   <rect x="596" y="76" width="500" height="236" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
   <text x="614" y="104" class="panel-title">2. Per-Pack Latency (60 Official COCO128 Photos, Cold CPU)</text>
-  <text x="614" y="122" class="sub">177× speed gap from built-in heuristics to OCR powers short-circuiting</text>
+  <text x="614" y="122" class="sub">169× speed gap from built-in heuristics to OCR powers short-circuiting</text>
 
   <g transform="translate(614, 138)">
     <text x="0" y="12" class="mono">core/quality (0 MB)</text>
     <rect x="155" y="1" width="5" height="13" rx="3" fill="url(#barWarm)"/>
-    <text x="168" y="12" class="val-green">0.67 ms/img (1,496 img/s)</text>
+    <text x="168" y="12" class="val-green">0.51 ms/img (1,967 img/s)</text>
 
     <text x="0" y="37" class="mono">core/color   (0 MB)</text>
-    <rect x="155" y="26" width="7" height="13" rx="3" fill="url(#barWarm)"/>
-    <text x="170" y="37" class="val-green">1.03 ms/img (966 img/s)</text>
+    <rect x="155" y="26" width="5" height="13" rx="3" fill="url(#barWarm)"/>
+    <text x="168" y="37" class="val-green">0.49 ms/img (2,031 img/s)</text>
 
     <text x="0" y="62" class="mono">YOLOX-Nano  (3.5 MB)</text>
-    <rect x="155" y="51" width="38" height="13" rx="3" fill="url(#barNano)"/>
-    <text x="201" y="62" class="val">17.46 ms/img (57.3 img/s)</text>
+    <rect x="155" y="51" width="33" height="13" rx="3" fill="url(#barNano)"/>
+    <text x="196" y="62" class="val">10.93 ms/img (91.5 img/s)</text>
 
     <text x="0" y="87" class="mono">YOLOX-Tiny (19.3 MB)</text>
-    <rect x="155" y="76" width="56" height="13" rx="3" fill="url(#barNano)"/>
-    <text x="219" y="87" class="val">25.60 ms/img (39.1 img/s)</text>
+    <rect x="155" y="76" width="43" height="13" rx="3" fill="url(#barNano)"/>
+    <text x="206" y="87" class="val">14.36 ms/img (69.6 img/s)</text>
 
     <text x="0" y="112" class="mono">YOLOX-S    (35.4 MB)</text>
-    <rect x="155" y="101" width="174" height="13" rx="3" fill="url(#barFunnel)"/>
-    <text x="337" y="112" class="val-cyan">80.14 ms (12.5/s)</text>
+    <rect x="155" y="101" width="110" height="13" rx="3" fill="url(#barFunnel)"/>
+    <text x="273" y="112" class="val-cyan">36.89 ms/img (27.1 img/s)</text>
 
     <text x="0" y="137" class="mono">RapidOCR   (15.1 MB)</text>
     <rect x="155" y="126" width="258" height="13" rx="3" fill="url(#barWarn)"/>
-    <text x="421" y="137" class="val">118.4 ms</text>
+    <text x="421" y="137" class="val">86.1 ms</text>
   </g>
 
   <!-- RIGHT BOTTOM PANEL: Cache Scaling & Bounded RAM -->
   <rect x="596" y="328" width="500" height="216" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
   <text x="614" y="356" class="panel-title">3. SQLite WAL Cache Scaling &amp; Peak Memory (Unique BLAKE3)</text>
-  <text x="614" y="374" class="sub">Bounded channels keep RAM flat (&lt;19 MB warm) · 9–11 ms retuning (0 ONNX)</text>
+  <text x="614" y="374" class="sub">Bounded channels keep RAM low (&lt;23 MB warm) · 5–6 ms retuning (0 ONNX)</text>
 
   <g transform="translate(614, 392)">
     <text x="0" y="12" class="mono">Dataset</text>
@@ -198,28 +198,28 @@
     <line x1="0" y1="20" x2="464" y2="20" stroke="#1e293b" stroke-width="1"/>
 
     <text x="0" y="40" class="val">100 imgs</text>
-    <text x="92" y="40" class="mono">84.0 ms</text>
-    <text x="190" y="40" class="val-green">10 ms</text>
-    <text x="294" y="40" class="val-cyan">10,000 img/s</text>
-    <text x="418" y="40" class="val">14.2 MB</text>
+    <text x="92" y="40" class="mono">58.9 ms</text>
+    <text x="190" y="40" class="val-green">4 ms</text>
+    <text x="294" y="40" class="val-cyan">25,000 img/s</text>
+    <text x="418" y="40" class="val">13.8 MB</text>
 
     <text x="0" y="66" class="val">500 imgs</text>
-    <text x="92" y="66" class="mono">282.8 ms</text>
-    <text x="190" y="66" class="val-green">29 ms</text>
-    <text x="294" y="66" class="val-cyan">17,241 img/s</text>
-    <text x="418" y="66" class="val">14.9 MB</text>
+    <text x="92" y="66" class="mono">92.9 ms</text>
+    <text x="190" y="66" class="val-green">17 ms</text>
+    <text x="294" y="66" class="val-cyan">29,412 img/s</text>
+    <text x="418" y="66" class="val">15.2 MB</text>
 
     <text x="0" y="92" class="val">1,000 imgs</text>
-    <text x="92" y="92" class="mono">376.3 ms</text>
-    <text x="190" y="92" class="val-green">51 ms</text>
-    <text x="294" y="92" class="val-cyan">19,608 img/s</text>
-    <text x="418" y="92" class="val">15.4 MB</text>
+    <text x="92" y="92" class="mono">135.8 ms</text>
+    <text x="190" y="92" class="val-green">26 ms</text>
+    <text x="294" y="92" class="val-cyan">38,462 img/s</text>
+    <text x="418" y="92" class="val">17.0 MB</text>
 
     <rect x="-6" y="102" width="476" height="26" rx="6" fill="#064e3b" opacity="0.45"/>
     <text x="0" y="120" class="val">5,000 imgs</text>
-    <text x="92" y="120" class="val">1.28 s</text>
-    <text x="190" y="120" class="val-green">174 ms</text>
-    <text x="294" y="120" class="val-green">28,736 img/s</text>
-    <text x="418" y="120" class="val-green">18.1 MB</text>
+    <text x="92" y="120" class="val">0.43 s</text>
+    <text x="190" y="120" class="val-green">110 ms</text>
+    <text x="294" y="120" class="val-green">45,455 img/s</text>
+    <text x="418" y="120" class="val-green">22.9 MB</text>
   </g>
 </svg>
