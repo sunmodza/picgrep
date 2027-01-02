@@ -42,6 +42,11 @@ struct Cli {
     #[arg(short = '0', long = "null")]
     null_terminated: bool,
 
+    /// Read paths from stdin separated by NUL bytes instead of newlines (for `find -print0`).
+    /// Names may contain a line break
+    #[arg(long = "stdin0")]
+    stdin0: bool,
+
     /// Invert match (select images that do NOT match the query)
     #[arg(short = 'v', long = "invert-match")]
     invert_match: bool,
@@ -118,7 +123,7 @@ struct Cli {
     #[arg(
         short = 'i',
         long = "interactive",
-        conflicts_with_all = ["json", "jsonl", "null_terminated", "count", "contact_sheet", "similar", "explain", "top"]
+        conflicts_with_all = ["json", "jsonl", "null_terminated", "stdin0", "count", "contact_sheet", "similar", "explain", "top"]
     )]
     interactive: bool,
 

@@ -192,6 +192,30 @@ fn excludes_apply_to_files_named_one_by_one_and_on_stdin() {
     assert_eq!(run.expect(0).file_names(), ["b_red.png"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn stdin0_reads_names_separated_by_nul_and_a_line_break() {
+    let s = Setup::new();
+    let odd = s.photo("a\nred.png");
+    write_photo(&odd, [230, 20, 20]);
+    let mut input = Vec::new();
+    input.extend_from_slice(b"a_red.png\0");
+    input.extend_from_slice(odd.to_str().unwrap().as_bytes());
+    input.push(0);
+    input.extend_from_slice(b"b_red.png\0");
+    let run = s
+        .run_with_stdin(&["red", "--stdin0", "-0"], &input)
+        .expect(0);
+    let mut names: Vec<&str> = run
+        .stdout
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(|path| path.rsplit('/').next().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a\nred.png", "a_red.png", "b_red.png"]);
+}
+
 #[test]
 fn stdin_may_start_with_a_byte_order_mark_and_may_name_a_folder() {
     let s = Setup::new();
@@ -419,6 +443,7 @@ fn interactive_mode_refuses_pipes_and_flags_it_cannot_honour() {
         &["--json"][..],
         &["--jsonl"],
         &["-0"],
+        &["--stdin0"],
         &["-c"],
         &["--contact-sheet", "x.png"],
         &["--similar", "a_red.png"],
