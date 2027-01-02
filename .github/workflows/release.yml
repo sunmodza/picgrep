@@ -158,6 +158,19 @@ jobs:
           done
           exit 1
 
+  publish-aur:
+    name: Publish on the AUR
+    # The PKGBUILD on main has the new version only after update-packaging.
+    needs: [prepare, publish, update-packaging]
+    if: needs.prepare.outputs.is_latest == 'true'
+    uses: ./.github/workflows/aur.yml
+    with:
+      ref: main
+    secrets:
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    permissions:
+      contents: read
+
   publish-mcp:
     name: Publish OCI & Official MCP Registry
     needs: [prepare, publish]

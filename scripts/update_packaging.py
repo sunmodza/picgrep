@@ -43,7 +43,9 @@ def main() -> None:
     SCOOP.write_text(json.dumps(scoop, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     pkgbuild = PKGBUILD.read_text(encoding="utf-8")
-    pkgbuild = re.sub(r"^(pkgver=)[^\s]+$", rf"\g<1>{version}", pkgbuild, flags=re.M)
+    if f"\npkgver={version}\n" not in pkgbuild:  # pkgrel counts the changes within one version
+        pkgbuild = re.sub(r"^pkgver=.*$", f"pkgver={version}", pkgbuild, flags=re.M)
+        pkgbuild = re.sub(r"^pkgrel=.*$", "pkgrel=1", pkgbuild, flags=re.M)
     pkgbuild, pkg_count = re.subn(
         r"^(sha256sums=\(')[0-9a-f]{64}('\))$",
         rf"\g<1>{sums[LINUX_ARCHIVE]}\g<2>",
