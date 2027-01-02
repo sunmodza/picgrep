@@ -44,6 +44,8 @@ picgrep plan --json '-blur person near car'
 
 Example 3 needs the packs `yolo/coco`, `seg/segformer` (non-commercial license), `pose/movenet`, `face/emotion`, `depth/anything-v2` and `score/image-quality`; `picgrep install` takes one pack or bundle at a time. If `tags/wd14` is installed too, write `seg:sky~0.3`, because both packs know `sky`.
 
+To search paths from stdin, pipe one path per line, or use `--stdin0` for NUL-separated names (`find ./photos -name '*.jpg' -print0 | picgrep -l --stdin0 person`), which also reads names that contain a line break.
+
 ## Discovering Model Packs & Offline Sandboxes
 
 - **35 packs · 11 bundles · 11 native ONNX runners:** Run `picgrep pack list` or `picgrep pack info <id>` (shows `[COMMERCIAL-SAFE]` / `[NON-COMMERCIAL/RESTRICTED]` badges), or `picgrep plan --json '<query>'` to find the packs a query needs.

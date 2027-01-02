@@ -166,7 +166,7 @@ fn run_similar(
     let reference = opts.similarity_ref.take().unwrap_or_default();
     let keep = ranked_count(cli, cli.top.into_iter().chain(cli.limit).min());
     opts.limit = (keep == 0).then_some(0);
-    let input = input::search_input(&search_paths).map_err(failed)?;
+    let input = input::search_input(&search_paths, cli.stdin0).map_err(failed)?;
     let (mut records, scanned, skipped) = SearchEngine::for_similarity(paths, opts.no_cache)
         .and_then(|engine| engine.execute_similarity_only(&reference, input, &opts))
         .map_err(failed)?;
@@ -244,7 +244,7 @@ fn run_query(
         outln!("{}", plan.format_dry_run().trim_end_matches('\n'));
         return Ok(ExitCode::Match);
     }
-    let input = input::search_input(&cli.paths).map_err(failed)?;
+    let input = input::search_input(&cli.paths, cli.stdin0).map_err(failed)?;
 
     let keep = opts
         .set_result_limits(&resolved, cli.top, cli.limit)

@@ -9,11 +9,12 @@ use picgrep_runners::is_supported_image_extension;
 use crate::output::errln;
 
 /// Reads the paths from stdin if it is piped or the only path is `-`.
-pub fn search_input(paths: &[PathBuf]) -> Result<SearchInput, String> {
+/// With `stdin0`, names on stdin are separated by NUL bytes instead of newlines.
+pub fn search_input(paths: &[PathBuf], stdin0: bool) -> Result<SearchInput, String> {
     if !reads_stdin(paths) {
         return Ok(SearchInput::Paths(paths.to_vec()));
     }
-    read_paths(io::stdin().lock())
+    read_paths(io::stdin().lock(), stdin0)
         .map(SearchInput::StdinPaths)
         .map_err(|e| format!("cannot read paths from stdin: {e}"))
 }
@@ -26,26 +27,36 @@ pub fn reads_stdin(paths: &[PathBuf]) -> bool {
     }
 }
 
-/// One path per line. A line that is no valid path on this system is skipped with a warning.
-fn read_paths(mut input: impl BufRead) -> io::Result<Vec<PathBuf>> {
+/// One path per line, or per NUL byte with `stdin0`, where a name may contain a line break.
+/// A name that is no valid path on this system is skipped with a warning.
+fn read_paths(mut input: impl BufRead, stdin0: bool) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
-    let mut line = Vec::new();
+    let mut entry = Vec::new();
     let mut is_first = true;
+    let separator = if stdin0 { b'\0' } else { b'\n' };
     loop {
-        line.clear();
-        if input.read_until(b'\n', &mut line)? == 0 {
+        entry.clear();
+        if input.read_until(separator, &mut entry)? == 0 {
             return Ok(paths);
         }
-        let mut name = line.strip_suffix(b"\n").unwrap_or(&line);
-        name = name.strip_suffix(b"\r").unwrap_or(name);
-        if std::mem::take(&mut is_first) {
-            // PowerShell can send one.
-            name = name.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(name);
-        }
-        if name.trim_ascii().is_empty() {
+        let name = entry.strip_suffix(&[separator]).unwrap_or(&entry);
+        let (name, blank) = if stdin0 {
+            (name, name.is_empty())
+        } else {
+            let name = name.strip_suffix(b"\r").unwrap_or(name);
+            let name = if std::mem::take(&mut is_first) {
+                // PowerShell can send one.
+                name.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(name)
+            } else {
+                name
+            };
+            (name, name.trim_ascii().is_empty())
+        };
+        if blank {
             continue;
         }
         match path_from_bytes(name) {
+            Some(path) if stdin0 => paths.push(path),
             Some(path) => paths.push(existing_spelling(path)),
             None => errln!(
                 "warning: skipping a path from stdin that is not valid UTF-8: `{}`",
@@ -127,7 +138,7 @@ mod tests {
     #[test]
     fn stdin_paths_keep_going_after_a_bad_line() {
         let input = b"\xEF\xBB\xBFfirst.jpg\r\n\r\n  \nbad\xff.jpg\n in the middle \nlast.jpg";
-        let paths = read_paths(Cursor::new(input)).unwrap();
+        let paths = read_paths(Cursor::new(input), false).unwrap();
         let mut expected = vec!["first.jpg", " in the middle ", "last.jpg"];
         if cfg!(unix) {
             expected.insert(1, "bad\u{fffd}.jpg");
@@ -142,12 +153,35 @@ mod tests {
         let plain = tmp.path().join("plain.jpg");
         fs::write(&plain, b"").unwrap();
         let spaced = format!("  {}  \n", plain.display());
-        assert_eq!(read_paths(Cursor::new(spaced)).unwrap(), [plain]);
+        assert_eq!(read_paths(Cursor::new(spaced), false).unwrap(), [plain]);
         // Windows has no names with a trailing space.
         let leading = tmp.path().join(" lead.jpg");
         fs::write(&leading, b"").unwrap();
         let line = format!("{}\n", leading.display());
-        assert_eq!(read_paths(Cursor::new(line)).unwrap(), [leading]);
+        assert_eq!(read_paths(Cursor::new(line), false).unwrap(), [leading]);
+    }
+
+    #[test]
+    fn stdin0_paths_are_nul_separated_and_keep_line_breaks() {
+        let input = b"first.jpg\0 a\nline break.jpg \0\0last.jpg\0tail.jpg";
+        let paths = read_paths(Cursor::new(input), true).unwrap();
+        let shown: Vec<_> = paths.iter().map(|p| p.to_string_lossy()).collect();
+        assert_eq!(
+            shown,
+            ["first.jpg", " a\nline break.jpg ", "last.jpg", "tail.jpg"]
+        );
+    }
+
+    #[test]
+    fn stdin0_keeps_a_leading_byte_order_mark_and_skips_bad_utf8_with_a_warning() {
+        let input = b"\xEF\xBB\xBFname.jpg\0bad\xff.jpg\0";
+        let paths = read_paths(Cursor::new(input), true).unwrap();
+        let mut expected = vec!["\u{feff}name.jpg"];
+        if cfg!(unix) {
+            expected.push("bad\u{fffd}.jpg");
+        }
+        let shown: Vec<_> = paths.iter().map(|p| p.to_string_lossy()).collect();
+        assert_eq!(shown, expected);
     }
 
     #[test]
@@ -158,7 +192,8 @@ mod tests {
                 Err(io::Error::other("gone"))
             }
         }
-        assert!(read_paths(io::BufReader::new(Broken)).is_err());
+        assert!(read_paths(io::BufReader::new(Broken), false).is_err());
+        assert!(read_paths(io::BufReader::new(Broken), true).is_err());
     }
 
     #[test]
