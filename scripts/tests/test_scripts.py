@@ -88,21 +88,24 @@ class UpdatePackaging(TempDirTest):
     def run_script(self, sums):
         formula = self.write("picgrep.rb", (ROOT / "Formula/picgrep.rb").read_bytes())
         scoop = self.write("picgrep.json", (ROOT / "packaging/scoop/picgrep.json").read_bytes())
+        pkgbuild = self.write("PKGBUILD", (ROOT / "packaging/aur/PKGBUILD").read_bytes())
         argv = ["update_packaging.py", "v7.8.9", str(self.write("SHA256SUMS.txt", sums))]
-        with mock.patch.multiple(update_packaging, FORMULA=formula, SCOOP=scoop), mock.patch.object(sys, "argv", argv):
+        with mock.patch.multiple(update_packaging, FORMULA=formula, SCOOP=scoop, PKGBUILD=pkgbuild), mock.patch.object(sys, "argv", argv):
             update_packaging.main()
-        return formula.read_text(encoding="utf-8"), json.loads(scoop.read_text(encoding="utf-8"))
+        return formula.read_text(encoding="utf-8"), json.loads(scoop.read_text(encoding="utf-8")), pkgbuild.read_text(encoding="utf-8")
 
     def test_points_at_the_release(self):
         names = [package_release.archive_name(target) for target in package_release.TARGETS]
         digests = {name: hashlib.sha256(name.encode()).hexdigest() for name in names}
-        formula, scoop = self.run_script("".join(f"{digest}  {name}\n" for name, digest in digests.items()))
+        formula, scoop, pkgbuild = self.run_script("".join(f"{digest}  {name}\n" for name, digest in digests.items()))
         found = dict(re.findall(r'url "[^"]+/v7\.8\.9/([^"/]+)"\s+sha256 "([0-9a-f]{64})"', formula))
         windows = scoop["architecture"]["64bit"]
         self.assertTrue(windows["url"].endswith("/v7.8.9/picgrep-x86_64-pc-windows-msvc.zip"))
         found["picgrep-x86_64-pc-windows-msvc.zip"] = windows["hash"]
         self.assertEqual(found, digests)
         self.assertEqual(scoop["version"], "7.8.9")
+        self.assertIn("\npkgver=7.8.9\n", pkgbuild)
+        self.assertIn(f"\nsha256sums=('{digests['picgrep-x86_64-unknown-linux-gnu.tar.gz']}')\n", pkgbuild)
 
     def test_a_missing_archive_is_an_error(self):
         with self.assertRaisesRegex(SystemExit, "no checksum for .*darwin"):
