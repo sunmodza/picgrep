@@ -41,9 +41,9 @@ These rules apply until 1.0. After that we may choose different ones.
 
 Directions, not promises. None of them is needed for a version, and the list will change. What is being built right now is in the issues labeled [`building`](https://github.com/sunmodza/picgrep/issues?q=is%3Aopen+label%3Abuilding) and [`experimental`](https://github.com/sunmodza/picgrep/issues?q=is%3Aopen+label%3Aexperimental). [CONTRIBUTING.md](../CONTRIBUTING.md) explains how to suggest or announce a feature.
 
-- **Explore and discover:** find unusual photos, compare with a normal group, find more like one, group a folder. Useful for research too.
-- **Automation:** answer while paths arrive, watch a folder, search images by web address, check several queries in one run.
-- **The right model for each query:** choose between fast and accurate, with the reason shown.
+- **Explore and discover** ([#29](https://github.com/sunmodza/picgrep/issues/29)): find unusual photos, compare with a normal group, find more like one, group a folder. Useful for research too.
+- **Automation** ([#30](https://github.com/sunmodza/picgrep/issues/30)): answer while paths arrive, watch a folder, search images by web address, check several queries in one run.
+- **The right model for each query** ([#28](https://github.com/sunmodza/picgrep/issues/28)): packs store their measured accuracy, and you choose fast, balanced or accurate.
 - **Agents:** fewer tokens for open-ended searches.
 - **More places to run:** Linux arm64, GPU, and more package managers ([AUR: #13](https://github.com/sunmodza/picgrep/issues/13)).
 - **Research images:** 16-bit, FITS and DICOM, and packs for nature research.
