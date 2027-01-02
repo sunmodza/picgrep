@@ -1,0 +1,19 @@
+name: Build or Suggest a Feature
+description: Something new that you are building, or would like to have
+labels: ["idea"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like to be able to do?
+      description: A few sentences are enough. An example command helps, if you have one in mind.
+    validations:
+      required: true
+  - type: dropdown
+    id: builder
+    attributes:
+      label: Would you like to build it?
+      options:
+        - I am only suggesting it
+        - Yes, I would like to
+        - I am already working on it

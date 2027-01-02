@@ -250,7 +250,7 @@ picgrep pack add factory/defect --from ./defect.onnx --role detector --classes s
 picgrep pack validate --all
 ```
 - Supports private Hugging Face repos via `HF_TOKEN`, custom Python/PyTorch/VLM plugins over JSON-RPC (approved with `picgrep trust <pkg>`, asked again when the version or command changes), and community submissions via the **[Web Pack Builder](https://sunmodza.github.io/picgrep/submit.html)** ([`registry/CONTRIBUTING.md`](registry/CONTRIBUTING.md)).
-- Missing a model? **[Request a pack](https://github.com/sunmodza/picgrep/issues/new?template=pack-request.yml)**. Want to help? Start with a **[good first issue](https://github.com/sunmodza/picgrep/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**.
+- Missing a model? **[Request a pack](https://github.com/sunmodza/picgrep/issues/new?template=pack-request.yml)**. Want to help? Read **[CONTRIBUTING.md](CONTRIBUTING.md)** and start with a **[good first issue](https://github.com/sunmodza/picgrep/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**.
 
 ---
 

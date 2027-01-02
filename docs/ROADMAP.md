@@ -31,15 +31,15 @@ Each area is at one of three levels. A level counts only when everything in its 
 - **Features never raise the version by 0.1,** however many there are or how big they are. The release notes are the place for them.
 - **0.9 is not just the number after 0.8.** Until every area is at level 2, we continue with 0.8.1, 0.8.2 and so on.
 - **New features start as experimental** and are marked that way. They lose the mark when they meet the levels that picgrep has reached. Experimental features may change at any time and do not hold back a version.
-- **Changes that break scripts wait for the next +0.1**, but are never a reason for one. Fixes for wrong results or security do not wait. The release notes name each of them.
+- **Changes that break scripts wait for the next +0.1**, but are never a reason for one. A better way can be added at once: the old way keeps working with a warning and is removed in the next +0.1. Fixes for wrong results or security do not wait. The release notes name each of them.
 - **A level can be lost.** If it is no longer true, this page says so, and the next +0.1 waits until it is true again.
-- Each +0.1 names the area that moved up, with a link to the evidence. Only then does a maintainer put `[minor]` into the commit title, which makes the release script raise the version by 0.1.
+- Each +0.1 names the area that moved up, with a link to the evidence. Only then does a maintainer put `[minor]` into the title of the commit on `main`, which makes the release script raise the version by 0.1.
 
 These rules apply until 1.0. After that we may choose different ones.
 
 ## Where we are heading
 
-Directions, not promises. None of them is needed for a version, and the list will change. [Tell us](https://github.com/sunmodza/picgrep/issues) what you are trying to do.
+Directions, not promises. None of them is needed for a version, and the list will change. What is being built right now is in the issues labeled [`building`](https://github.com/sunmodza/picgrep/issues?q=is%3Aopen+label%3Abuilding) and [`experimental`](https://github.com/sunmodza/picgrep/issues?q=is%3Aopen+label%3Aexperimental). [CONTRIBUTING.md](../CONTRIBUTING.md) explains how to suggest or announce a feature.
 
 - **Explore and discover:** find unusual photos, compare with a normal group, find more like one, group a folder. Useful for research too.
 - **Automation:** answer while paths arrive, watch a folder, search images by web address, check several queries in one run.
