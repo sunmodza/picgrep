@@ -88,7 +88,7 @@ class UpdatePackaging(TempDirTest):
     def run_script(self, sums):
         formula = self.write("picgrep.rb", (ROOT / "Formula/picgrep.rb").read_bytes())
         scoop = self.write("picgrep.json", (ROOT / "packaging/scoop/picgrep.json").read_bytes())
-        pkgbuild = self.write("PKGBUILD", (ROOT / "packaging/aur/PKGBUILD").read_bytes())
+        pkgbuild = self.write("PKGBUILD", re.sub(rb"\npkgrel=\d+", b"\npkgrel=3", (ROOT / "packaging/aur/PKGBUILD").read_bytes()))
         argv = ["update_packaging.py", "v7.8.9", str(self.write("SHA256SUMS.txt", sums))]
         with mock.patch.multiple(update_packaging, FORMULA=formula, SCOOP=scoop, PKGBUILD=pkgbuild), mock.patch.object(sys, "argv", argv):
             update_packaging.main()
@@ -104,7 +104,7 @@ class UpdatePackaging(TempDirTest):
         found["picgrep-x86_64-pc-windows-msvc.zip"] = windows["hash"]
         self.assertEqual(found, digests)
         self.assertEqual(scoop["version"], "7.8.9")
-        self.assertIn("\npkgver=7.8.9\n", pkgbuild)
+        self.assertIn("\npkgver=7.8.9\npkgrel=1\n", pkgbuild)
         self.assertIn(f"\nsha256sums=('{digests['picgrep-x86_64-unknown-linux-gnu.tar.gz']}')\n", pkgbuild)
 
     def test_a_missing_archive_is_an_error(self):

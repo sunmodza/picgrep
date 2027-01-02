@@ -51,6 +51,9 @@ jobs:
       - name: Test the release decision
         if: ${{ !cancelled() }}
         run: bash scripts/tests/resolve_release_test.sh
+      - name: Test publishing on the AUR
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/publish_aur_test.sh
       - name: Test the website
         if: ${{ !cancelled() }}
         run: |

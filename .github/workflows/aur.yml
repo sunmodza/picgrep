@@ -1,0 +1,89 @@
+name: AUR package
+
+# Installs packaging/aur/PKGBUILD on Arch Linux and publishes it as picgrep-bin.
+# Publishing needs the secret AUR_SSH_PRIVATE_KEY, see packaging/aur/README.md.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Branch or commit that holds the PKGBUILD"
+        required: true
+        type: string
+    secrets:
+      AUR_SSH_PRIVATE_KEY:
+        required: false
+  pull_request:
+    paths:
+      - 'packaging/aur/**'
+      - 'scripts/publish_aur.sh'
+      - '.github/workflows/aur.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install on Arch Linux
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Build the package
+        run: |
+          set -euo pipefail
+          # makepkg refuses to run as root.
+          useradd --create-home builder
+          install -d -o builder /tmp/package
+          install -m644 -o builder packaging/aur/PKGBUILD /tmp/package/PKGBUILD
+          cd /tmp/package
+          runuser -u builder -- makepkg --noconfirm
+          runuser -u builder -- makepkg --printsrcinfo > .SRCINFO
+          cat .SRCINFO
+      - name: Install it and check that picgrep finds ONNX Runtime
+        run: |
+          set -euo pipefail
+          cd /tmp/package
+          pacman -U --noconfirm picgrep-bin-*.pkg.tar.zst
+          version="$(sed -n 's/^\tpkgver = //p' .SRCINFO)"
+          picgrep --version | grep -F "$version"
+          runuser -u builder -- picgrep doctor | tee doctor.txt
+          grep -F "ONNX Runtime library: FOUND (/usr/bin/" doctor.txt
+          grep -F "ONNX Runtime init: OK" doctor.txt
+          if ldd /usr/bin/picgrep /usr/bin/libonnxruntime* | grep "not found"; then exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aur-package
+          path: |
+            /tmp/package/PKGBUILD
+            /tmp/package/.SRCINFO
+          include-hidden-files: true
+          if-no-files-found: error
+
+  publish:
+    name: Publish on the AUR
+    needs: install
+    # A manual run publishes only what is on main.
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: aur-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: aur-package
+          path: aur-package
+      - name: Push the package
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: bash scripts/publish_aur.sh aur-package

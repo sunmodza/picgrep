@@ -1,4 +1,5 @@
-# Maintainer: (the AUR adopter of picgrep-bin)
+# Maintainer: sunmodza <https://github.com/sunmodza>
+# Contributor: viwe-monai <https://github.com/viwe-monai>
 #
 # Binary package for Arch Linux. The source of record for this file lives
 # upstream in packaging/aur/, alongside packaging/scoop/ and Formula/; the
@@ -12,8 +13,11 @@ pkgdesc="ripgrep for images — fast, pluggable Vision Grep CLI in Rust"
 arch=('x86_64')
 url="https://sunmodza.github.io/picgrep/"
 license=('MIT')
+depends=('glibc' 'gcc-libs')
 provides=('picgrep')
 conflicts=('picgrep')
+# Install the released files as they are.
+options=('!strip' '!debug')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/sunmodza/picgrep/releases/download/v$pkgver/picgrep-x86_64-unknown-linux-gnu.tar.gz")
 sha256sums=('d400cfe4a8769b7ceec0ba3227ecba00f2f5cd9cd4561072710031a5e1ff0dfd')
 
