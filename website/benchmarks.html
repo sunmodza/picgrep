@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Benchmarks — picgrep Real ONNX, Short-Circuit Funnel &amp; Cache Scaling</title>
-  <meta name="description" content="Real pretrained ONNX benchmarks for picgrep on official COCO128 & 720p UI screenshots: 11.36x CCTV speedup, 4.51x invoice QA speedup, 28,736 img/s warm SQLite cache, 18.1 MB RAM at 5,000 images." />
+  <meta name="description" content="Real pretrained ONNX benchmarks for picgrep on official COCO128 & 720p UI screenshots: 7.87x CCTV speedup, 3.58x invoice QA speedup, 45,455 img/s warm SQLite cache, 22.9 MB RAM at 5,000 images." />
   <link rel="canonical" href="https://sunmodza.github.io/picgrep/benchmarks.html" />
   <link rel="icon" type="image/png" href="assets/logo-icon.png" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="apple-touch-icon" href="assets/logo-icon.png" />
   <meta property="og:title" content="picgrep Benchmarks — Real Pretrained ONNX & 5,000-Image Cache Scaling" />
-  <meta property="og:description" content="11.36x cold CCTV speedup, 4.51x invoice QA speedup, 28,736 img/s warm SQLite cache, 18.1 MB peak RAM at 5,000 images, and 9-11 ms zero-inference COCO128 retuning." />
+  <meta property="og:description" content="7.87x cold CCTV speedup, 3.58x invoice QA speedup, 45,455 img/s warm SQLite cache, 22.9 MB peak RAM at 5,000 images, and 5-6 ms zero-inference COCO128 retuning." />
   <meta property="og:image" content="https://sunmodza.github.io/picgrep/assets/social-preview.png" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -41,7 +41,7 @@
       <div class="container page-head-inner">
         <div>
           <h1>Real Pretrained Benchmarks</h1>
-          <p>Head-to-head vs <code>rclip v5.1.6</code> &amp; <code>czkawka 12.0.2</code> and AgenticBench (45 trials, 1 run per model &times; arm &times; task) measured with <code>picgrep v0.2.1 --release</code>; short-circuit speed &amp; 5K scaling tables measured with <code>picgrep v0.1.0 --release</code> — <strong>Intel Core Ultra 7 270K Plus</strong> (CPU-only).</p>
+          <p>Head-to-head vs <code>rclip v5.1.6</code> &amp; <code>czkawka 12.0.2</code> and AgenticBench (45 trials, 1 run per model &times; arm &times; task) plus short-circuit speed &amp; 5K scaling, all measured with <code>picgrep v0.3.7</code> — <strong>Intel Core Ultra 7 270K Plus</strong> (CPU-only). <code>picgrep</code> is still in early alpha, so scores may fluctuate between versions and runs.</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <a href="https://github.com/sunmodza/picgrep/blob/main/docs/AGENTIC_BENCHMARK.md" target="_blank" rel="noopener" class="btn btn-primary btn-sm">Agentic Report &rarr;</a>
@@ -60,16 +60,16 @@
             <div class="stat-label">Spatial @top · OCR · Near-Dup · CLIP</div>
           </div>
           <div class="stat-card">
-            <div class="stat-val" style="color:var(--accent)">7.2&times;</div>
+            <div class="stat-val" style="color:var(--accent)">7.2&ndash;8.9&times;</div>
             <div class="stat-label">Faster Warm Query vs rclip -n</div>
           </div>
           <div class="stat-card">
-            <div class="stat-val">15.4 MB</div>
+            <div class="stat-val">16.0 MB</div>
             <div class="stat-label">Warm RAM (12&times; less than rclip)</div>
           </div>
           <div class="stat-card">
-            <div class="stat-val" style="color:var(--purple)">11.36&times;</div>
-            <div class="stat-label">CCTV Speedup (Nano vs S; 2.81&times; same-model)</div>
+            <div class="stat-val" style="color:var(--purple)">7.87&times;</div>
+            <div class="stat-label">CCTV Speedup (Nano vs S; 2.48&times; same-model)</div>
           </div>
         </div>
 
@@ -88,7 +88,7 @@
         <div data-bench-pane="h2h">
           <div class="showcase-card" style="margin-bottom:20px">
             <div class="sheet-preview">
-              <img src="assets/head_to_head.svg" alt="VisionGrep-Bench v1.0 Head-to-Head: picgrep v0.2.1 vs rclip v5.1.6 vs czkawka 12.0.2" />
+              <img src="assets/head_to_head.svg" alt="VisionGrep-Bench v1.0 Head-to-Head: picgrep v0.3.7 vs rclip v5.1.6 vs czkawka 12.0.2" />
             </div>
           </div>
 
@@ -97,7 +97,7 @@
               <thead>
                 <tr>
                   <th>Task (VisionGrep-Bench v1.0)</th>
-                  <th><code>picgrep v0.2.1</code></th>
+                  <th><code>picgrep v0.3.7</code></th>
                   <th><code>rclip v5.1.6</code> (Oracle-K)</th>
                   <th><code>czkawka 12.0.2</code></th>
                   <th>Winner &amp; Takeaway</th>
@@ -106,80 +106,80 @@
               <tbody>
                 <tr>
                   <td><strong>T1 &middot; Object Counting</strong><br><code>person{2}</code> (10/128 COCO128)</td>
-                  <td><strong style="color:var(--green)">0.667 F1</strong> (P 0.75, R 0.60)<br><code>34.1 ms</code> warm</td>
-                  <td>0.300 F1 (3/10)<br><code>244.6 ms</code> (<code>-n</code>)</td>
+                  <td><strong style="color:var(--green)">0.667 F1</strong> (P 0.75, R 0.60)<br><code>28.1 ms</code> warm</td>
+                  <td>0.300 F1 (3/10)<br><code>225.9 ms</code> (<code>-n</code>)</td>
                   <td>N/A</td>
-                  <td><strong>picgrep (2.2&times; F1, 7.2&times; warm)</strong> — CLIP cannot count objects</td>
+                  <td><strong>picgrep (2.2&times; F1, 8.0&times; warm)</strong> — CLIP cannot count objects</td>
                 </tr>
                 <tr>
                   <td><strong>T2 &middot; Exclusion Filtering</strong><br><code>person -car -bus -truck</code> (54/128)</td>
-                  <td><strong style="color:var(--green)">0.946 F1</strong> (P 0.93, R 0.96)<br><code>57.0 ms</code> warm</td>
-                  <td>0.630 F1 (34/54)<br><code>267.0 ms</code> (<code>-n</code>)</td>
+                  <td><strong style="color:var(--green)">0.946 F1</strong> (P 0.93, R 0.96)<br><code>29.2 ms</code> warm</td>
+                  <td>0.630 F1 (34/54)<br><code>260.5 ms</code> (<code>-n</code>)</td>
                   <td>N/A</td>
-                  <td><strong>picgrep (+50% F1, 4.7&times; warm)</strong> — CLIP subtraction drops recall</td>
+                  <td><strong>picgrep (+50% F1, 8.9&times; warm)</strong> — CLIP subtraction drops recall</td>
                 </tr>
                 <tr>
                   <td><strong>T3 &middot; Spatial Anchor + OCR</strong><br><code>-dark text:/Error 500/ @top</code></td>
-                  <td><strong style="color:var(--green)">1.000 F1</strong> (24/24)<br><code>53.6 ms</code> warm</td>
-                  <td>0.500 F1 (12/24)<br><code>244.1 ms</code> (<code>-n</code>)</td>
+                  <td><strong style="color:var(--green)">1.000 F1</strong> (24/24)<br><code>28.4 ms</code> warm</td>
+                  <td>0.500 F1 (12/24)<br><code>245.4 ms</code> (<code>-n</code>)</td>
                   <td>N/A</td>
-                  <td><strong>picgrep (F1 1.000)</strong> — CLIP mixes <code>@top</code> and <code>@bottom</code> banners</td>
+                  <td><strong>picgrep (2.0&times; F1, 8.6&times; warm)</strong> — CLIP mixes <code>@top</code> and <code>@bottom</code> banners</td>
                 </tr>
                 <tr>
                   <td><strong>T4 &middot; OCR Regex + Object QA</strong><br><code>-blur person text:/INV-\d+/</code> vs <code>QUOTE-2026</code></td>
-                  <td><strong style="color:var(--green)">1.000 F1</strong> (12/12)<br><code>54.4 ms</code> warm &middot; Cold <code>4.93 s</code> (<code>yolo/coco-nano</code> + <code>ocr/rapid</code>)</td>
-                  <td>0.417 F1 (5/12)<br><code>242.6 ms</code> (<code>-n</code>)</td>
+                  <td><strong style="color:var(--green)">1.000 F1</strong> (12/12)<br><code>35.0 ms</code> warm &middot; Cold <code>10.98 s</code><br><code>yolo/coco-nano</code>: 0.957 F1 (11/12) &middot; Cold <code>4.96 s</code></td>
+                  <td>0.500 F1 (6/12)<br><code>252.3 ms</code> (<code>-n</code>)</td>
                   <td>N/A</td>
-                  <td><strong>picgrep (2.4&times; F1)</strong> — CLIP sees text boxes but can't distinguish regex</td>
+                  <td><strong>picgrep (2.0&times; F1, 7.2&times; warm)</strong> — CLIP sees text boxes but can't distinguish regex</td>
                 </tr>
                 <tr>
                   <td><strong>T5 &middot; Composite QA Funnel</strong><br><code>-blur -dark (bottle|cup) SALE-2026</code></td>
-                  <td><strong style="color:var(--green)">0.909 F1</strong> (P 1.00, 20/24)<br><code>42.3 ms</code> warm</td>
-                  <td>0.708 F1 (17/24)<br><code>260.2 ms</code> (<code>-n</code>)</td>
+                  <td><strong style="color:var(--green)">0.909 F1</strong> (P 1.00, 20/24)<br><code>28.2 ms</code> warm</td>
+                  <td>0.708 F1 (17/24)<br><code>252.3 ms</code> (<code>-n</code>)</td>
                   <td>N/A</td>
-                  <td><strong>picgrep (+28% F1, 0 false positives)</strong></td>
+                  <td><strong>picgrep (+28% F1, 8.9&times; warm, 0 false positives)</strong></td>
                 </tr>
                 <tr>
                   <td><strong>T6 &middot; Image Similarity &amp; Near-Dupes</strong><br>re-JPEG, resize, crop, bright, watermark</td>
-                  <td><strong style="color:var(--green)">1.000 F1</strong> (6/6)<br><code>55.0 ms</code> cold &middot; <code>29.1 MB</code></td>
-                  <td>0.833 F1 (5/6)<br><code>1,161 ms</code> &middot; <code>414 MB</code></td>
-                  <td>0.800 F1 (P 1.00, 4/6)<br><code>136.5 ms</code> &middot; <code>45 MB</code></td>
-                  <td><strong>picgrep --similar</strong> (21&times; faster &amp; 14&times; less RAM than rclip)</td>
+                  <td><strong style="color:var(--green)">1.000 F1</strong> (6/6)<br><code>42.8 ms</code> cold &middot; <code>39.5 MB</code></td>
+                  <td>0.833 F1 (5/6)<br><code>1,945 ms</code> &middot; <code>480 MB</code></td>
+                  <td>0.800 F1 (P 1.00, 4/6)<br><code>132.2 ms</code> &middot; <code>44 MB</code></td>
+                  <td><strong>picgrep --similar</strong> (45&times; faster &amp; 12&times; less RAM than rclip)</td>
                 </tr>
                 <tr style="background:rgba(52,211,153,0.06)">
                   <td><strong>T7a &middot; Open Concept (Wildlife)</strong><br><code>clip:"wild animals in nature"</code> (11/128)</td>
-                  <td><strong style="color:var(--green)">1.000 F1</strong> (11/11)<br><code>3.09 s</code> cold (<strong style="color:var(--green)">259 MB</strong>) &middot; <code>499 ms</code> warm</td>
-                  <td>0.909 F1 (10/11)<br><strong>2.97 s</strong> cold (<code>492 MB</code>) &middot; <strong>240 ms</strong> (<code>-n</code>)</td>
+                  <td><strong style="color:var(--green)">1.000 F1</strong> (11/11)<br><strong>1.96 s</strong> cold (<strong style="color:var(--green)">264 MB</strong>) &middot; <code>438 ms</code> warm</td>
+                  <td>0.909 F1 (10/11)<br><code>2.48 s</code> cold (<code>480 MB</code>) &middot; <strong>236 ms</strong> (<code>-n</code>)</td>
                   <td>N/A</td>
-                  <td>OpenAI ViT-B/32 Q8 vs DataComp FP32 (&plusmn;9.1%/img at GT=11); <code>picgrep</code> 1.9&times; less RAM, <code>rclip</code> 2&times; faster warm</td>
+                  <td>OpenAI ViT-B/32 Q8 vs DataComp FP32 (&plusmn;9.1%/img at GT=11); <code>picgrep</code> 1.3&times; faster cold &amp; 1.8&times; less RAM, <code>rclip</code> 1.9&times; faster warm</td>
                 </tr>
                 <tr style="background:rgba(52,211,153,0.06)">
                   <td><strong>T7b &middot; Unseen Prompt (Warm Cache)</strong><br><code>clip:"outdoor sports and recreation"</code> (19/128)</td>
-                  <td><strong style="color:var(--green)">0.526 F1</strong> (10/19)<br><code>508 ms</code> (<code>136 MB</code>, <strong>0 vision calls</strong>)</td>
-                  <td>0.474 F1 (9/19)<br><code>244 ms</code> (<code>-n</code>)</td>
+                  <td><strong style="color:var(--green)">0.526 F1</strong> (10/19)<br><code>410 ms</code> (<code>137 MB</code>, <strong>0 vision calls</strong>)</td>
+                  <td>0.474 F1 (9/19)<br><strong>235 ms</strong> (<code>-n</code>)</td>
                   <td>N/A</td>
                   <td><strong>picgrep (clip/open)</strong> — 100% vision cache hit + unique hybrid <code>-blur -person</code></td>
                 </tr>
                 <tr>
-                  <td><strong>1K Scale &middot; CLIP vs CLIP (Apples-to-Apples)</strong><br>Same 1,000 JPEGs (Q8 <code>b=1</code> vs FP32 <code>b=8</code>)</td>
-                  <td><code>15.54 s</code> cold (<strong style="color:var(--green)">263 MB</strong>)<br><code>529 ms</code> warm (<code>137 MB</code>)</td>
-                  <td><strong style="color:var(--purple)">14.41 s</strong> cold (<code>490 MB</code>)<br><strong>244 ms</strong> warm (<code>195 MB</code>)</td>
+                  <td><strong>1K Scale &middot; CLIP vs CLIP</strong><br>Same 1,000 JPEGs (Q8 <code>b=1</code> vs FP32 <code>b=8</code>)</td>
+                  <td><strong style="color:var(--green)">9.54 s</strong> cold (<strong style="color:var(--green)">267 MB</strong>)<br><code>463 ms</code> warm (<code>138 MB</code>)</td>
+                  <td><code>14.14 s</code> cold (<code>490 MB</code>)<br><strong>228 ms</strong> warm (<code>195 MB</code>)</td>
                   <td>N/A</td>
-                  <td><strong>rclip</strong> ~7% faster cold &amp; 2&times; faster warm CLIP; <strong>picgrep</strong> 1.86&times; less RAM</td>
+                  <td><strong>picgrep</strong> 1.48&times; faster cold &amp; 1.84&times; less RAM; <strong>rclip</strong> 2&times; faster warm CLIP</td>
                 </tr>
                 <tr>
                   <td><strong>1K Scale &middot; Full Neural <code>yolo/coco-nano</code></strong><br>Full <code>person</code> pass on all 1,000 JPEGs</td>
-                  <td><strong style="color:var(--green)">14.36 s</strong> cold (<strong>75.7 MB</strong>)<br><strong style="color:var(--green)">88.5 ms</strong> warm (<strong>15.5 MB</strong>)</td>
-                  <td>14.41 s cold (<code>490 MB</code>)<br><code>244 ms</code> warm (<code>195 MB</code>)</td>
+                  <td><strong style="color:var(--green)">9.55 s</strong> cold (<strong>87.9 MB</strong>)<br><strong style="color:var(--green)">53.5 ms</strong> warm (<strong>16.0 MB</strong>)</td>
+                  <td>14.14 s cold (<code>490 MB</code>)<br><code>228 ms</code> warm (<code>195 MB</code>)</td>
                   <td>N/A</td>
-                  <td>Same cold speed as <code>rclip</code>, <strong>6.5&times; less cold RAM</strong>, <strong>2.8&times; faster warm</strong></td>
+                  <td><strong>1.48&times; faster cold</strong> than <code>rclip</code>, <strong>5.6&times; less cold RAM</strong>, <strong>4.3&times; faster warm</strong></td>
                 </tr>
                 <tr>
                   <td><strong>1K Scale &middot; Zero-ML Pre-Filter / pHash</strong><br><code>-blur -dark</code> vs Gradient pHash (<code>-m 1 -s 16 -H</code>)</td>
-                  <td><strong style="color:var(--green)">336 ms</strong> (<code>49.4 MB</code>)<br><strong style="color:var(--green)">73 ms</strong> warm (<code>15.4 MB</code>)</td>
+                  <td><strong style="color:var(--green)">142 ms</strong> (<code>57.8 MB</code>)<br><strong style="color:var(--green)">49 ms</strong> warm (<code>17.2 MB</code>)</td>
                   <td>N/A</td>
-                  <td><strong>340 ms</strong> cold<br><code>49.6 MB</code> peak</td>
-                  <td>Sub-second pre-filter (2,979 img/s) before neural inference</td>
+                  <td><strong>340 ms</strong> cold<br><code>51.9 MB</code> peak</td>
+                  <td>Sub-second pre-filter (7,037 img/s) before neural inference</td>
                 </tr>
               </tbody>
             </table>
@@ -222,30 +222,30 @@
               <tbody>
                 <tr style="background:rgba(52,211,153,0.08)">
                   <td><strong><code>pi_picgrep</code></strong> (Official <code>picgrep</code> Skill)</td>
-                  <td><strong style="color:var(--green)">0.953</strong> (#1 all 3 labs)</td>
-                  <td><strong>100%</strong> (15/15)</td>
-                  <td><strong style="color:var(--green)">1,608,936</strong> (3.2&times; less)</td>
-                  <td><strong style="color:var(--green)">50</strong> (7.8&times; less)</td>
-                  <td><strong style="color:var(--green)">$0.0867</strong></td>
-                  <td><strong>45.2 s</strong> (1.85&times; faster)</td>
+                  <td><strong style="color:var(--green)">0.880</strong></td>
+                  <td><strong>93.3%</strong> (14/15)</td>
+                  <td><strong style="color:var(--green)">2,271,512</strong> (1.4&times; less)</td>
+                  <td><strong style="color:var(--green)">27</strong> (13&times; less)</td>
+                  <td><strong style="color:var(--green)">$0.0836</strong></td>
+                  <td><strong>38.1 s</strong> (2.1&times; faster)</td>
                 </tr>
                 <tr>
                   <td><strong><code>pi_rclip</code></strong> (Official <code>yurijmikhalevich/rclip</code> Skill)</td>
-                  <td>0.918</td>
-                  <td>100% (15/15)</td>
-                  <td>3,925,520</td>
-                  <td>270</td>
-                  <td>$0.1279</td>
-                  <td>66.5 s</td>
+                  <td>0.829</td>
+                  <td>93.3% (14/15)</td>
+                  <td>4,103,788</td>
+                  <td>446</td>
+                  <td>$0.2048</td>
+                  <td>79.2 s</td>
                 </tr>
                 <tr>
                   <td><strong><code>pi_baseline</code></strong> (Vanilla Pi + <code>python3/PIL</code>)</td>
-                  <td>0.787</td>
-                  <td>86.7% (2&times; A2 TO)</td>
-                  <td>5,094,220</td>
-                  <td>390</td>
-                  <td>$0.1538</td>
-                  <td>83.6 s</td>
+                  <td>0.715</td>
+                  <td>73.3% (11/15; 3&times; A2 timeout)</td>
+                  <td>3,215,230</td>
+                  <td>357</td>
+                  <td>$0.1541</td>
+                  <td>80.7 s</td>
                 </tr>
               </tbody>
             </table>
@@ -264,26 +264,26 @@
               <tbody>
                 <tr>
                   <td><strong><code>anthropic/claude-haiku-5.5</code></strong><br><code>$0.10/$0.50</code> &middot; 1M ctx</td>
-                  <td>0.753 F1 (80%) &middot; 862K tok &middot; $0.096</td>
-                  <td>0.942 F1 &middot; 629K tok &middot; 79 imgs &middot; $0.077</td>
-                  <td><strong style="color:var(--green)">0.979 F1</strong> &middot; <strong>580K tok</strong> &middot; <strong>20 imgs</strong> &middot; <strong>$0.067</strong></td>
+                  <td>0.685 F1 (60%) &middot; 1.15M tok &middot; 177 imgs &middot; $0.132</td>
+                  <td>0.753 F1 (80%) &middot; 1.52M tok &middot; 200 imgs &middot; $0.176</td>
+                  <td><strong style="color:var(--green)">0.771 F1</strong> (80%) &middot; <strong>645K tok</strong> &middot; <strong>5 imgs</strong> &middot; <strong>$0.071</strong></td>
                 </tr>
                 <tr>
                   <td><strong><code>openai/gpt-6-luna</code></strong><br><code>$0.10/$0.50</code> &middot; 1M ctx</td>
-                  <td>0.707 F1 (80%) &middot; 1.54M tok &middot; $0.023</td>
-                  <td>0.915 F1 &middot; 1.08M tok &middot; 28 imgs &middot; $0.023</td>
-                  <td><strong style="color:var(--green)">0.954 F1</strong> &middot; <strong>412K tok</strong> &middot; <strong>10 imgs</strong> &middot; <strong>$0.008</strong> (2.7&times; cheaper)</td>
+                  <td>0.747 F1 (80%) &middot; 620K tok &middot; 47 imgs &middot; $0.015</td>
+                  <td>0.836 F1 &middot; 718K tok &middot; 51 imgs &middot; $0.019</td>
+                  <td><strong style="color:var(--green)">0.928 F1</strong> &middot; <strong>410K tok</strong> &middot; <strong>10 imgs</strong> &middot; <strong>$0.008</strong></td>
                 </tr>
                 <tr>
-                  <td><strong><code>qwen/qwen4-35b-a3b</code></strong><br><code>$0.06/$0.36</code> &middot; 1M ctx</td>
-                  <td>0.902 F1 &middot; 2.69M tok &middot; 245 imgs &middot; $0.035</td>
-                  <td>0.897 F1 &middot; 2.22M tok &middot; 163 imgs &middot; $0.028</td>
-                  <td><strong style="color:var(--green)">0.928 F1</strong> &middot; <strong>617K tok</strong> (4.4&times; less) &middot; <strong>20 imgs</strong> &middot; <strong>$0.011</strong></td>
+                  <td><strong><code>qwen/qwen4-35b-a3b</code></strong><br><code>$0.02/$0.15</code> &middot; 1M ctx</td>
+                  <td>0.714 F1 (80%) &middot; 1.44M tok &middot; 133 imgs &middot; $0.007</td>
+                  <td>0.897 F1 &middot; 1.87M tok &middot; 195 imgs &middot; $0.010</td>
+                  <td><strong style="color:var(--green)">0.941 F1</strong> &middot; <strong>1.22M tok</strong> &middot; <strong>12 imgs</strong> &middot; <strong>$0.005</strong></td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p style="font-size:0.82rem;color:var(--text-dim)">Executed on unmodified <code>@mariozechner/pi-coding-agent v0.73.1</code> with native default thinking enabled, identical <code>python3/PIL</code> in all 3 arms, blind anonymized datasets, and <strong>N = 1 live trial per (model &times; arm &times; task)</strong> across all 5 single-turn tasks applicable to every arm (<code>A1, A2, A4, A5, A7</code>; <code>A3</code> multi-turn and <code>A6</code> <code>picgrep</code>-only <code>E104</code> collision omitted for symmetry). Dollar totals reflect OpenRouter prompt-cache reads (<code>gpt-6-luna</code> 83% cached, <code>qwen4</code> 88% cached, <code>haiku-5.5</code> 0% cached); compare Total Tokens &amp; Images Read for provider-independent efficiency. <a href="https://github.com/sunmodza/picgrep/blob/main/docs/AGENTIC_BENCHMARK.md" target="_blank" rel="noopener">Full 45-trial breakdown &amp; verbatim prompts &rarr;</a></p>
+          <p style="font-size:0.82rem;color:var(--text-dim)">Executed on unmodified <code>@mariozechner/pi-coding-agent v0.73.1</code> with native default thinking enabled, the same Python environment in all 3 arms (<code>Pillow</code>, <code>torch</code>, no model weights), a 200 s limit per trial, blind anonymized datasets, and <strong>N = 1 live trial per (model &times; arm &times; task)</strong> across all 5 single-turn tasks applicable to every arm (<code>A1, A2, A4, A5, A7</code>; <code>A3</code> multi-turn and <code>A6</code> <code>picgrep</code>-only <code>E104</code> collision omitted for symmetry). Dollar totals reflect OpenRouter prompt-cache reads (baseline: <code>gpt-6-luna</code> 91% cached, <code>qwen4</code> 88% cached, <code>haiku-5.5</code> 0% cached); compare Total Tokens &amp; Images Read for provider-independent efficiency. <code>picgrep</code> did not win every task: it tied on open-ended wildlife search (A7) with more tokens, and came last on A5, where one agent saved its answer in the wrong folder. <a href="https://github.com/sunmodza/picgrep/blob/main/docs/AGENTIC_BENCHMARK.md" target="_blank" rel="noopener">Full 45-trial breakdown &amp; verbatim prompts &rarr;</a></p>
         </div>
 
         <!-- PANE E: All 12 Tools Pros & Cons -->
@@ -303,15 +303,15 @@
                 <tr style="background:rgba(56,189,248,0.06)">
                   <td><strong><code>picgrep</code></strong></td>
                   <td>Structured + Open-Vocab Vision Grep (Rust)</td>
-                  <td>Object counts, spatial boxes, negation (<code>-dog</code>), OCR regex, real CLIP ViT-B/32 (<code>clip:"..."</code>) + hybrid CLIP+YOLO, 35 packs (29 pinned ONNX), 3-valued funnel, <code>--similar</code>, <code>-p</code> preview, RAW/HEIC, MCP + VLM pre-filter (e.g., <code>vLLM</code> / Qwen2.5-VL), 15 MB structured warm RAM</td>
-                  <td>Warm CLIP text encoder load (~500 ms) slower than <code>rclip -n</code> (~244 ms); <code>clip/open</code> visual <code>b=1</code> ~7% slower cold at 1K than <code>rclip</code> (<code>b=8</code>); 640px YOLOX-S cold pass slower than 224px CLIP</td>
+                  <td>Object counts, spatial boxes, negation (<code>-dog</code>), OCR regex, real CLIP ViT-B/32 (<code>clip:"..."</code>) + hybrid CLIP+YOLO, 35 packs (29 pinned ONNX), 3-valued funnel, <code>--similar</code>, <code>-p</code> preview, RAW/HEIC, MCP + VLM pre-filter (e.g., <code>vLLM</code> / Qwen2.5-VL), 16 MB structured warm RAM</td>
+                  <td>Warm CLIP text encoder load (~440 ms) slower than <code>rclip -n</code> (~230 ms); 640px YOLOX-S cold pass slower than 224px CLIP</td>
                   <td>ML datasets, QA/Playwright CI, e-commerce/CCTV audits, hybrid semantic+structured search, AI Agent MCP</td>
                 </tr>
                 <tr>
                   <td><strong><code>rclip</code></strong></td>
                   <td>Semantic CLIP CLI (Rust)</td>
                   <td>Best free-form natural language search, image+text vector math, Kitty Grid TUI, RAW/HEIC, brew/scoop/apt/MSI</td>
-                  <td>Cannot count objects (0.30 F1), weak negation, no spatial boxes, no OCR regex, ~244 ms / 195 MB warm floor, no custom <code>.onnx</code></td>
+                  <td>Cannot count objects (0.30 F1), weak negation, no spatial boxes, no OCR regex, ~230 ms / 195 MB warm floor, no custom <code>.onnx</code></td>
                   <td>Personal photo libraries &amp; conceptual semantic search</td>
                 </tr>
                 <tr>
@@ -391,7 +391,7 @@
 
         <!-- PANE 1: End-to-End Scenarios -->
         <div data-bench-pane="scenarios" style="display:none">
-          <p style="font-size:0.84rem;color:var(--text-dim);margin-bottom:14px"><strong>Conditions (<code>picgrep v0.1.0</code>):</strong> The <strong>4.51&times;</strong> (Receipt QA) and <strong>11.36&times;</strong> (CCTV) bars compare a smaller detector (<code>YOLOX-Nano</code>, 416px) against naive <code>YOLOX-S</code> (640px). Holding the model constant (<code>YOLOX-S</code> vs <code>YOLOX-S</code>), short-circuiting alone yields <strong>1.54&times; to 2.81&times;</strong>. In the CCTV street set, <strong>72 of 120 frames are blurry or dark</strong> and are skipped before YOLO runs.</p>
+          <p style="font-size:0.84rem;color:var(--text-dim);margin-bottom:14px"><strong>Conditions (<code>picgrep v0.3.7</code>, first search with an empty cache):</strong> The <strong>3.58&times;</strong> (Receipt QA) and <strong>7.87&times;</strong> (CCTV) bars compare a smaller detector (<code>YOLOX-Nano</code>, 416px) against naive <code>YOLOX-S</code> (640px). Holding the model constant (<code>YOLOX-S</code> vs <code>YOLOX-S</code>), short-circuiting alone yields <strong>1.54&times; to 2.48&times;</strong>. The smaller model also finds less: 11 of the 12 receipts, and 5 instead of 7 street frames. In the CCTV street set, <strong>72 of 120 frames are blurry or dark</strong> and are skipped before YOLO runs.</p>
           <div class="grid-2" style="margin-bottom:18px">
             <!-- Scenario 1 -->
             <div class="card bench-card">
@@ -406,22 +406,22 @@
                 <div class="bar-row">
                   <span class="bar-lbl">Naive (YOLOX-S + OCR)</span>
                   <div class="bar-track"><div class="bar-fill fill-naive" style="width:100%"></div></div>
-                  <span class="bar-val">23.35 s</span>
+                  <span class="bar-val">15.01 s</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Funnel (YOLOX-S)</span>
-                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:57.9%"></div></div>
-                  <span class="bar-val cyan">13.51 s (1.73&times;)</span>
+                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:62.8%"></div></div>
+                  <span class="bar-val cyan">9.43 s (1.59&times;)</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Funnel (YOLOX-Nano)</span>
-                  <div class="bar-track"><div class="bar-fill fill-nano" style="width:22.2%"></div></div>
-                  <span class="bar-val purple">5.18 s (4.51&times;)</span>
+                  <div class="bar-track"><div class="bar-fill fill-nano" style="width:27.9%"></div></div>
+                  <span class="bar-val purple">4.19 s (3.58&times;)</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Warm SQLite Cache</span>
                   <div class="bar-track"><div class="bar-fill fill-warm" style="width:2%"></div></div>
-                  <span class="bar-val green">13 ms eng / 57.3 ms wall</span>
+                  <span class="bar-val green">10 ms eng / 34.2 ms wall</span>
                 </div>
               </div>
               <div class="bench-foot">90/120 images short-circuited &middot; 12/120 receipt matches</div>
@@ -434,23 +434,23 @@
                   <h3>E-Commerce Catalog Audit (Dual OR + AND)</h3>
                   <div class="bench-sub">120 COCO128 product photos &middot; <code>blur | (-dark (bottle | cup) text:/SALE-2026/)</code></div>
                 </div>
-                <span class="pill pill-ready">-80% YOLO &middot; -62% OCR</span>
+                <span class="pill pill-ready">-62% YOLO &middot; -83% OCR</span>
               </div>
               <div class="bar-group">
                 <div class="bar-row">
                   <span class="bar-lbl">Naive (YOLOX-S + OCR)</span>
                   <div class="bar-track"><div class="bar-fill fill-naive" style="width:100%"></div></div>
-                  <span class="bar-val">23.17 s</span>
+                  <span class="bar-val">14.70 s</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Funnel (OR + AND)</span>
-                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:47.7%"></div></div>
-                  <span class="bar-val cyan">11.05 s (2.10&times;)</span>
+                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:55.6%"></div></div>
+                  <span class="bar-val cyan">8.17 s (1.80&times;)</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Warm SQLite Cache</span>
                   <div class="bar-track"><div class="bar-fill fill-warm" style="width:2%"></div></div>
-                  <span class="bar-val green">11 ms eng / 58.4 ms wall</span>
+                  <span class="bar-val green">5 ms eng / 28.8 ms wall</span>
                 </div>
               </div>
               <div class="bench-foot">Blurry shots short-circuit <code>TRUE</code> (0 ONNX); dark shots short-circuit <code>FALSE</code> (0 ONNX)</div>
@@ -463,28 +463,28 @@
                   <h3>CCTV / Street Traffic Audit (Spatial)</h3>
                   <div class="bench-sub">120 street frames (72 of 120 blurry or dark) &middot; <code>-blur -dark (person near car | person near bus | person near truck)</code></div>
                 </div>
-                <span class="pill pill-ready">-63% YOLO Calls</span>
+                <span class="pill pill-ready">-60% YOLO Calls</span>
               </div>
               <div class="bar-group">
                 <div class="bar-row">
                   <span class="bar-lbl">Naive (YOLOX-S)</span>
                   <div class="bar-track"><div class="bar-fill fill-naive" style="width:100%"></div></div>
-                  <span class="bar-val">9.10 s</span>
+                  <span class="bar-val">4.13 s</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Funnel (YOLOX-S)</span>
-                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:35.6%"></div></div>
-                  <span class="bar-val cyan">3.24 s (2.81&times;)</span>
+                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:40.2%"></div></div>
+                  <span class="bar-val cyan">1.66 s (2.48&times;)</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Funnel (YOLOX-Nano)</span>
-                  <div class="bar-track"><div class="bar-fill fill-nano" style="width:8.8%"></div></div>
-                  <span class="bar-val purple">0.80 s (11.36&times;)</span>
+                  <div class="bar-track"><div class="bar-fill fill-nano" style="width:12.6%"></div></div>
+                  <span class="bar-val purple">0.52 s (7.87&times;)</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">Warm SQLite Cache</span>
                   <div class="bar-track"><div class="bar-fill fill-warm" style="width:2%"></div></div>
-                  <span class="bar-val green">10 ms eng / 32.1 ms wall</span>
+                  <span class="bar-val green">5 ms eng / 28.6 ms wall</span>
                 </div>
               </div>
               <div class="bench-foot">72 blurry &amp; dark night frames skipped before YOLO</div>
@@ -497,28 +497,28 @@
                   <h3>Playwright 720p UI &amp; Zero-ONNX Heuristics</h3>
                   <div class="bench-sub">120 1280&times;720 PNGs &amp; 1,000 unique-BLAKE3 JPEGs</div>
                 </div>
-                <span class="pill pill-info">-40% OCR · 2,298 img/s</span>
+                <span class="pill pill-info">-40% OCR · 7,945 img/s</span>
               </div>
               <div class="bar-group">
                 <div class="bar-row">
                   <span class="bar-lbl">UI Naive (120 OCR)</span>
                   <div class="bar-track"><div class="bar-fill fill-naive" style="width:100%"></div></div>
-                  <span class="bar-val">27.66 s</span>
+                  <span class="bar-val">20.04 s</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">UI Funnel (<code>@top</code>)</span>
-                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:64.7%"></div></div>
-                  <span class="bar-val cyan">17.90 s (1.54&times;)</span>
+                  <div class="bar-track"><div class="bar-fill fill-funnel" style="width:65.0%"></div></div>
+                  <span class="bar-val cyan">13.03 s (1.54&times;)</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">UI Warm Cache</span>
                   <div class="bar-track"><div class="bar-fill fill-warm" style="width:2%"></div></div>
-                  <span class="bar-val green">10 ms eng (480&times;)</span>
+                  <span class="bar-val green">5 ms eng / 29.6 ms wall</span>
                 </div>
                 <div class="bar-row">
                   <span class="bar-lbl">1K JPEGs (<code>-blur -dark red</code>)</span>
-                  <div class="bar-track"><div class="bar-fill fill-nano" style="width:14%"></div></div>
-                  <span class="bar-val purple">435 ms cold (2,298/s)</span>
+                  <div class="bar-track"><div class="bar-fill fill-nano" style="width:2%"></div></div>
+                  <span class="bar-val purple">126 ms cold (7,945/s)</span>
                 </div>
               </div>
               <div class="bench-foot">48 dark-mode dashboards skipped before OCR; 12 footer alerts excluded by <code>@top</code></div>
@@ -530,37 +530,37 @@
         <div data-bench-pane="tiers" style="display:none">
           <div class="card" style="margin-bottom:18px">
             <h3 style="margin-bottom:4px">Per-Pack Latency &amp; Throughput (60 Official COCO128 Photos, Cold CPU)</h3>
-            <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:18px">Measured with <code>--no-cache</code> on identical 640&times;480 COCO128 images. The 177&times; speed gap from built-in heuristics to OCR powers short-circuiting.</p>
+            <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:18px">Measured with <code>--no-cache</code> on identical 640&times;480 COCO128 images. The 169&times; speed gap from built-in heuristics to OCR powers short-circuiting.</p>
             <div class="bar-group" style="gap:14px">
               <div class="bar-row">
                 <span class="bar-lbl"><code>core/quality</code> (0 MB)</span>
                 <div class="bar-track"><div class="bar-fill fill-warm" style="width:2%"></div></div>
-                <span class="bar-val green">0.67 ms/img &middot; 1,496 img/s</span>
+                <span class="bar-val green">0.51 ms/img &middot; 1,967 img/s</span>
               </div>
               <div class="bar-row">
                 <span class="bar-lbl"><code>core/color</code> (0 MB)</span>
-                <div class="bar-track"><div class="bar-fill fill-warm" style="width:2.5%"></div></div>
-                <span class="bar-val green">1.03 ms/img &middot; 966 img/s</span>
+                <div class="bar-track"><div class="bar-fill fill-warm" style="width:2%"></div></div>
+                <span class="bar-val green">0.49 ms/img &middot; 2,031 img/s</span>
               </div>
               <div class="bar-row">
                 <span class="bar-lbl"><code>yolo/coco-nano</code> (3.5 MB)</span>
-                <div class="bar-track"><div class="bar-fill fill-nano" style="width:14.7%"></div></div>
-                <span class="bar-val purple">17.46 ms/img &middot; 57.3 img/s</span>
+                <div class="bar-track"><div class="bar-fill fill-nano" style="width:12.7%"></div></div>
+                <span class="bar-val purple">10.93 ms/img &middot; 91.5 img/s</span>
               </div>
               <div class="bar-row">
                 <span class="bar-lbl"><code>yolo/coco-tiny</code> (19.3 MB)</span>
-                <div class="bar-track"><div class="bar-fill fill-nano" style="width:21.6%"></div></div>
-                <span class="bar-val">25.60 ms/img &middot; 39.1 img/s</span>
+                <div class="bar-track"><div class="bar-fill fill-nano" style="width:16.7%"></div></div>
+                <span class="bar-val">14.36 ms/img &middot; 69.6 img/s</span>
               </div>
               <div class="bar-row">
                 <span class="bar-lbl"><code>yolo/coco</code> YOLOX-S (35.4 MB)</span>
-                <div class="bar-track"><div class="bar-fill fill-funnel" style="width:67.7%"></div></div>
-                <span class="bar-val cyan">80.14 ms/img &middot; 12.5 img/s</span>
+                <div class="bar-track"><div class="bar-fill fill-funnel" style="width:42.8%"></div></div>
+                <span class="bar-val cyan">36.89 ms/img &middot; 27.1 img/s</span>
               </div>
               <div class="bar-row">
                 <span class="bar-lbl"><code>ocr/rapid</code> PP-OCRv4 (15.1 MB)</span>
                 <div class="bar-track"><div class="bar-fill fill-warn" style="width:100%"></div></div>
-                <span class="bar-val">118.40 ms/img &middot; 8.4 img/s</span>
+                <span class="bar-val">86.14 ms/img &middot; 11.6 img/s</span>
               </div>
             </div>
           </div>
@@ -580,12 +580,12 @@
                 </tr>
               </thead>
               <tbody>
-                <tr><td><code>core/quality</code></td><td>classifier</td><td><span class="pill pill-ready">very_low</span></td><td>0 MB</td><td>40.1 ms</td><td><strong>0.67 ms</strong></td><td>1,496.3 img/s</td><td>2.5 MB</td></tr>
-                <tr><td><code>core/color</code></td><td>enricher</td><td><span class="pill pill-ready">very_low</span></td><td>0 MB</td><td>62.1 ms</td><td><strong>1.03 ms</strong></td><td>966.2 img/s</td><td>2.5 MB</td></tr>
-                <tr><td><code>yolo/coco-nano</code></td><td>detector</td><td><span class="pill pill-info">low</span></td><td>3.5 MB</td><td>1.05 s</td><td><strong>17.46 ms</strong></td><td>57.3 img/s</td><td>72.1 MB</td></tr>
-                <tr><td><code>yolo/coco-tiny</code></td><td>detector</td><td><span class="pill pill-info">low</span></td><td>19.3 MB</td><td>1.54 s</td><td><strong>25.60 ms</strong></td><td>39.1 img/s</td><td>93.2 MB</td></tr>
-                <tr><td><code>yolo/coco</code></td><td>detector</td><td><span class="pill pill-warn">medium</span></td><td>35.4 MB</td><td>4.81 s</td><td><strong>80.14 ms</strong></td><td>12.5 img/s</td><td>133.5 MB</td></tr>
-                <tr><td><code>ocr/rapid</code></td><td>ocr</td><td><span class="pill pill-warn">medium</span></td><td>15.1 MB</td><td>7.10 s</td><td><strong>118.40 ms</strong></td><td>8.4 img/s</td><td>135.7 MB</td></tr>
+                <tr><td><code>core/quality</code></td><td>classifier</td><td><span class="pill pill-ready">very_low</span></td><td>0 MB</td><td>30.5 ms</td><td><strong>0.51 ms</strong></td><td>1,967.2 img/s</td><td>49.4 MB</td></tr>
+                <tr><td><code>core/color</code></td><td>enricher</td><td><span class="pill pill-ready">very_low</span></td><td>0 MB</td><td>29.6 ms</td><td><strong>0.49 ms</strong></td><td>2,030.5 img/s</td><td>38.9 MB</td></tr>
+                <tr><td><code>yolo/coco-nano</code></td><td>detector</td><td><span class="pill pill-info">low</span></td><td>3.5 MB</td><td>0.66 s</td><td><strong>10.93 ms</strong></td><td>91.5 img/s</td><td>84.5 MB</td></tr>
+                <tr><td><code>yolo/coco-tiny</code></td><td>detector</td><td><span class="pill pill-info">low</span></td><td>19.3 MB</td><td>0.86 s</td><td><strong>14.36 ms</strong></td><td>69.6 img/s</td><td>103.0 MB</td></tr>
+                <tr><td><code>yolo/coco</code></td><td>detector</td><td><span class="pill pill-warn">medium</span></td><td>35.4 MB</td><td>2.21 s</td><td><strong>36.89 ms</strong></td><td>27.1 img/s</td><td>131.9 MB</td></tr>
+                <tr><td><code>ocr/rapid</code></td><td>ocr</td><td><span class="pill pill-warn">medium</span></td><td>15.1 MB</td><td>5.17 s</td><td><strong>86.14 ms</strong></td><td>11.6 img/s</td><td>134.8 MB</td></tr>
               </tbody>
             </table>
           </div>
@@ -608,10 +608,10 @@
                 </tr>
               </thead>
               <tbody>
-                <tr><td><strong>100 JPEGs</strong></td><td>84.0 ms</td><td>1,190 img/s</td><td>33.7 MB</td><td><strong style="color:var(--green)">10 ms</strong></td><td>57.2 ms</td><td>10,000 img/s</td><td>14.2 MB</td></tr>
-                <tr><td><strong>500 JPEGs</strong></td><td>282.8 ms</td><td>1,768 img/s</td><td>38.9 MB</td><td><strong style="color:var(--green)">29 ms</strong></td><td>58.5 ms</td><td>17,241 img/s</td><td>14.9 MB</td></tr>
-                <tr><td><strong>1,000 JPEGs</strong></td><td>376.3 ms</td><td>2,657 img/s</td><td>48.8 MB</td><td><strong style="color:var(--green)">51 ms</strong></td><td>89.3 ms</td><td>19,608 img/s</td><td>15.4 MB</td></tr>
-                <tr style="background:rgba(16,185,129,0.06)"><td><strong>5,000 JPEGs</strong></td><td><strong>1.28 s</strong></td><td><strong>3,912 img/s</strong></td><td><strong>53.3 MB</strong></td><td><strong style="color:var(--green)">174 ms</strong></td><td><strong>213.5 ms</strong></td><td><strong style="color:var(--green)">28,736 img/s</strong></td><td><strong style="color:var(--green)">18.1 MB</strong></td></tr>
+                <tr><td><strong>100 JPEGs</strong></td><td>58.9 ms</td><td>1,698 img/s</td><td>50.5 MB</td><td><strong style="color:var(--green)">4 ms</strong></td><td>25.2 ms</td><td>25,000 img/s</td><td>13.8 MB</td></tr>
+                <tr><td><strong>500 JPEGs</strong></td><td>92.9 ms</td><td>5,383 img/s</td><td>54.9 MB</td><td><strong style="color:var(--green)">17 ms</strong></td><td>36.5 ms</td><td>29,412 img/s</td><td>15.2 MB</td></tr>
+                <tr><td><strong>1,000 JPEGs</strong></td><td>135.8 ms</td><td>7,363 img/s</td><td>57.9 MB</td><td><strong style="color:var(--green)">26 ms</strong></td><td>48.8 ms</td><td>38,462 img/s</td><td>17.0 MB</td></tr>
+                <tr style="background:rgba(16,185,129,0.06)"><td><strong>5,000 JPEGs</strong></td><td><strong>0.43 s</strong></td><td><strong>11,585 img/s</strong></td><td><strong>63.8 MB</strong></td><td><strong style="color:var(--green)">110 ms</strong></td><td><strong>138.9 ms</strong></td><td><strong style="color:var(--green)">45,455 img/s</strong></td><td><strong style="color:var(--green)">22.9 MB</strong></td></tr>
               </tbody>
             </table>
           </div>
@@ -619,13 +619,13 @@
           <div class="grid-2">
             <div class="card">
               <span class="pill pill-ready" style="margin-bottom:10px">Bounded Channels</span>
-              <h3>Flat Memory from 100 to 5,000 Images</h3>
-              <p>Scaling dataset size <strong>50&times;</strong> increases warm peak working set by only <strong>+3.9 MB</strong> (<code>14.2 MB &rarr; 18.1 MB</code>), and cold peak RAM stays at <code>53.3 MB</code> even while decoding 5,000 JPEGs across all CPU cores.</p>
+              <h3>Nearly Flat Memory from 100 to 5,000 Images</h3>
+              <p>Scaling dataset size <strong>50&times;</strong> increases warm peak working set by only <strong>+9.1 MB</strong> (<code>13.8 MB &rarr; 22.9 MB</code>), and cold peak RAM stays at <code>63.8 MB</code> even while decoding 5,000 JPEGs across all CPU cores.</p>
             </div>
             <div class="card">
               <span class="pill pill-info" style="margin-bottom:10px">Fault Tolerance</span>
               <h3>Corrupt-File Resilience (1,020 Files)</h3>
-              <p>Scanning <code>1,000</code> valid JPEGs mixed with <code>20</code> deliberately truncated/corrupt <code>.jpg</code> files completed in <strong>387 ms</strong> with <code>20 corrupt skipped</code> warnings on <code>stderr</code>, <strong>0 crashes</strong>, and exit code <code>0</code>.</p>
+              <p>Scanning <code>1,000</code> valid JPEGs mixed with <code>20</code> deliberately truncated/corrupt <code>.jpg</code> files completed in <strong>102 ms</strong> with <code>20 corrupt skipped</code> warnings on <code>stderr</code>, <strong>0 crashes</strong>, and exit code <code>0</code>.</p>
             </div>
           </div>
         </div>
@@ -636,16 +636,16 @@
             <div class="card">
               <span class="pill pill-ready" style="margin-bottom:10px">cache_conf_floor = 0.15</span>
               <h3>COCO128 Retuning &amp; Exploration (0 ONNX Calls)</h3>
-              <p style="margin-bottom:14px">128 unedited official COCO128 photos cached once with YOLOX-S (10.43 s cold). Changing thresholds, counts, or boolean queries hits <strong>100.0% cache</strong>.</p>
+              <p style="margin-bottom:14px">128 unedited official COCO128 photos cached once with YOLOX-S (4.62 s cold). Changing thresholds, counts, or boolean queries hits <strong>100.0% cache</strong>.</p>
               <div class="table-wrap">
                 <table>
                   <thead><tr><th>Query</th><th>Matched</th><th>Cache Hit</th><th>Engine</th></tr></thead>
                   <tbody>
-                    <tr><td><code>person~0.8</code></td><td>46 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>9 ms</strong></td></tr>
-                    <tr><td><code>person~0.5</code></td><td>58 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>11 ms</strong></td></tr>
-                    <tr><td><code>person~0.25</code></td><td>60 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>10 ms</strong></td></tr>
-                    <tr><td><code>person{2} -car</code></td><td>8 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>9 ms</strong></td></tr>
-                    <tr><td><code>car | bus | truck</code></td><td>13 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>11 ms</strong></td></tr>
+                    <tr><td><code>person~0.8</code></td><td>46 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>5 ms</strong></td></tr>
+                    <tr><td><code>person~0.5</code></td><td>58 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>5 ms</strong></td></tr>
+                    <tr><td><code>person~0.25</code></td><td>60 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>5 ms</strong></td></tr>
+                    <tr><td><code>person{2} -car</code></td><td>8 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>6 ms</strong></td></tr>
+                    <tr><td><code>car | bus | truck</code></td><td>13 / 128</td><td><span class="pill pill-ready">100%</span></td><td><strong>6 ms</strong></td></tr>
                   </tbody>
                 </table>
               </div>
@@ -654,16 +654,16 @@
             <div class="card">
               <span class="pill pill-info" style="margin-bottom:10px">1,000 Cached Images</span>
               <h3>CLI Output Modes &amp; Early Exit</h3>
-              <p style="margin-bottom:14px">Median of 3 CLI wall-clock runs. Full <code>--jsonl</code> adds only <strong>+0.1 ms</strong> over <code>-c</code>, while <code>--limit 5</code> stops the pipeline immediately.</p>
+              <p style="margin-bottom:14px">Median of 3 CLI wall-clock runs. Full <code>--jsonl</code> adds only <strong>+2.8 ms</strong> over <code>-c</code>, while <code>--limit 5</code> stops the pipeline immediately.</p>
               <div class="table-wrap">
                 <table>
                   <thead><tr><th>Output Mode</th><th>Flag</th><th>Median Wall</th></tr></thead>
                   <tbody>
-                    <tr><td><strong>Early Exit</strong></td><td><code>-l --limit 5</code></td><td><strong style="color:var(--green)">27.3 ms</strong></td></tr>
-                    <tr><td>Count Only</td><td><code>-c</code></td><td>89.0 ms</td></tr>
-                    <tr><td>Path Streaming</td><td><code>-l</code></td><td>89.0 ms</td></tr>
-                    <tr><td>Structured JSONL</td><td><code>--jsonl</code></td><td>89.1 ms</td></tr>
-                    <tr><td>Contact Sheet (12 tiles)</td><td><code>--contact-sheet</code></td><td>89.7 ms</td></tr>
+                    <tr><td><strong>Early Exit</strong></td><td><code>-l --limit 5</code></td><td><strong style="color:var(--green)">25.0 ms</strong></td></tr>
+                    <tr><td>Count Only</td><td><code>-c</code></td><td>48.1 ms</td></tr>
+                    <tr><td>Path Streaming</td><td><code>-l</code></td><td>50.3 ms</td></tr>
+                    <tr><td>Structured JSONL</td><td><code>--jsonl</code></td><td>50.9 ms</td></tr>
+                    <tr><td>Contact Sheet (12 tiles)</td><td><code>--contact-sheet</code></td><td>55.5 ms</td></tr>
                   </tbody>
                 </table>
               </div>

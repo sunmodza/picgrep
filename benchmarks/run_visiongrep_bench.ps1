@@ -1,5 +1,5 @@
 ﻿<#
-Runs tasks T1 to T7+ and part of the 1,000-image table of docs/COMPARISON.md.
+Runs tasks T1 to T7+ and the 1,000-image table of docs/COMPARISON.md.
 
 The script downloads no datasets and no competitor tools. Supply them under -DataRoot:
   coco128_raw\coco128\images\train2017   COCO128 photos
@@ -10,7 +10,7 @@ The script downloads no datasets and no competitor tools. Supply them under -Dat
   bench_suite\scale_1000                  1,000 different JPEGs
   vgbench_t6_sim65                        65 photos with img_000.jpg and five dup_* copies
 
-Not covered: the 1,000-image rows for CLIP with picgrep and for yolo/coco-nano.
+The published numbers are the median of three runs of this script.
 #>
 param(
   [string]$DataRoot = (Join-Path $PSScriptRoot "data"),
@@ -51,6 +51,27 @@ $czkawkaExe = (Resolve-Path $czkawkaExe).Path
 $env:PICGREP_HOME = Join-Path $scratch "picgrep_home"
 Write-Warning "rclip has one index per user. This script deletes it, so rclip will index your own photos again."
 
+# The peak is read from the process handle after the exit, so that short runs are not missed.
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class PeakMemory {
+  [StructLayout(LayoutKind.Sequential)]
+  struct Counters {
+    public uint cb; public uint faults;
+    public UIntPtr peakWorkingSet, workingSet, peakPaged, paged, peakNonPaged, nonPaged, pagefile, peakPagefile;
+  }
+  [DllImport("psapi.dll", SetLastError = true)]
+  static extern bool GetProcessMemoryInfo(IntPtr process, out Counters counters, uint size);
+  public static long Of(IntPtr process) {
+    Counters c;
+    if (!GetProcessMemoryInfo(process, out c, (uint)Marshal.SizeOf(typeof(Counters))))
+      throw new System.ComponentModel.Win32Exception();
+    return (long)c.peakWorkingSet.ToUInt64();
+  }
+}
+"@
+
 function Run-Proc([string]$Exe, [string[]]$ArgsList, [string]$WorkDir = "") {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $Exe
@@ -66,15 +87,12 @@ function Run-Proc([string]$Exe, [string[]]$ArgsList, [string]$WorkDir = "") {
 
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   $p = [System.Diagnostics.Process]::Start($psi)
-  $peak = 0L
+  $handle = $p.Handle
   $so = $p.StandardOutput.ReadToEndAsync()
   $se = $p.StandardError.ReadToEndAsync()
-  while (-not $p.HasExited) {
-    try { $p.Refresh(); if ($p.PeakWorkingSet64 -gt $peak) { $peak = $p.PeakWorkingSet64 } } catch {}
-    Start-Sleep -Milliseconds 12
-  }
+  $p.WaitForExit()
   $sw.Stop()
-  try { $p.Refresh(); if ($p.PeakWorkingSet64 -gt $peak) { $peak = $p.PeakWorkingSet64 } } catch {}
+  $peak = [PeakMemory]::Of($handle)
   return [PSCustomObject]@{
     ExitCode = $p.ExitCode
     WallMs   = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
@@ -108,8 +126,9 @@ function Clear-RclipDb {
 }
 
 function Clear-PicgrepCache {
-  & $picgrepExe cache clear | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "picgrep could not clear its cache" }
+  # `cache clear` keeps the learned speed of each pack, which can change the order of the packs.
+  # Without the whole file, every cold run is the first search after an installation.
+  Get-ChildItem $env:PICGREP_HOME -Filter "cache.sqlite*" | Remove-Item -Force
 }
 
 function Ensure-OnlyYolo([string]$targetPkg) {
@@ -259,10 +278,10 @@ Write-Host "  picgrep (clip:`"wild animals in nature`")        : F1=$($pgT7WildM
 Write-Host "  picgrep (clip:`"outdoor sports and recreation`") : F1=$($pgT7SpMet.f1) (P=$($pgT7SpMet.precision) R=$($pgT7SpMet.recall)) | Warm=$($pgT7Sp.WallMs)ms"
 Write-Host "  picgrep (T7+ hybrid: CLIP, -blur, -person)       : $($pgT7HybridNames.Count) photos | Warm=$($pgT7Hybrid.WallMs)ms"
 $report.tasks.T7_open_semantic = [ordered]@{
-  rclip_wildlife = [ordered]@{ metrics = $rcT7WildMet; warm_no_idx_ms = $rcT7Wild.WallMs }
+  rclip_wildlife = [ordered]@{ metrics = $rcT7WildMet; warm_no_idx_ms = $rcT7Wild.WallMs; warm_peak_mb = $rcT7Wild.PeakMb }
   rclip_sports   = [ordered]@{ metrics = $rcT7SpMet; warm_no_idx_ms = $rcT7Sp.WallMs }
-  picgrep_clip_wildlife = [ordered]@{ metrics = $pgT7WildMet; cold_ms = $pgT7Wild.WallMs; warm_ms = $pgT7WildWarm.WallMs }
-  picgrep_clip_sports   = [ordered]@{ metrics = $pgT7SpMet; warm_ms = $pgT7Sp.WallMs }
+  picgrep_clip_wildlife = [ordered]@{ metrics = $pgT7WildMet; cold_ms = $pgT7Wild.WallMs; warm_ms = $pgT7WildWarm.WallMs; cold_peak_mb = $pgT7Wild.PeakMb; warm_peak_mb = $pgT7WildWarm.PeakMb }
+  picgrep_clip_sports   = [ordered]@{ metrics = $pgT7SpMet; warm_ms = $pgT7Sp.WallMs; warm_peak_mb = $pgT7Sp.PeakMb }
   picgrep_hybrid_top10  = [ordered]@{ files = $pgT7HybridNames; warm_ms = $pgT7Hybrid.WallMs }
 }
 
@@ -329,14 +348,15 @@ $pgT5Met = Eval-Metrics (Parse-NamesFromLines $pgT5Cold.Stdout) $gtT5
 
 Clear-RclipDb
 $rcT5Cold = Run-Rclip @("--json", "-t", "$($gtT5.Count)", "sharp bright photo of bottle or cup with SALE-2026", "-", "blurry", "-", "dark") $ecDir
+$rcT5WarmN = Run-Rclip @("--json", "-n", "-t", "$($gtT5.Count)", "sharp bright photo of bottle or cup with SALE-2026", "-", "blurry", "-", "dark") $ecDir
 $rcT5Met = Eval-Metrics (Parse-NamesFromRclipJson $rcT5Cold.Stdout) $gtT5
 
 Write-Host "  picgrep: F1=$($pgT5Met.f1) (P=$($pgT5Met.precision) R=$($pgT5Met.recall)) | Cold=$($pgT5Cold.WallMs)ms Warm=$($pgT5Warm.WallMs)ms"
-Write-Host "  rclip  : F1=$($rcT5Met.f1) (P=$($rcT5Met.precision) R=$($rcT5Met.recall)) | Cold=$($rcT5Cold.WallMs)ms"
+Write-Host "  rclip  : F1=$($rcT5Met.f1) (P=$($rcT5Met.precision) R=$($rcT5Met.recall)) | Cold=$($rcT5Cold.WallMs)ms Warm(-n)=$($rcT5WarmN.WallMs)ms"
 $report.tasks.T5_composite_funnel = [ordered]@{
   gt_count = $gtT5.Count
   picgrep = [ordered]@{ metrics = $pgT5Met; cold_ms = $pgT5Cold.WallMs; warm_ms = $pgT5Warm.WallMs }
-  rclip   = [ordered]@{ metrics = $rcT5Met; cold_ms = $rcT5Cold.WallMs }
+  rclip   = [ordered]@{ metrics = $rcT5Met; cold_ms = $rcT5Cold.WallMs; warm_no_idx_ms = $rcT5WarmN.WallMs }
 }
 
 # ==============================================================================
@@ -384,6 +404,17 @@ Clear-PicgrepCache
 $pg1kCold = Run-Picgrep @("-r", "-c", "-blur -dark", $s1000Dir)
 $pg1kWarm = Run-Picgrep @("-r", "-c", "-blur -dark", $s1000Dir)
 
+Clear-PicgrepCache
+$pc1kCold = Run-Picgrep @("-r", "-l", "--top", "10", 'clip:"wild animals in nature"', $s1000Dir)
+$pc1kWarm = Run-Picgrep @("-r", "-l", "--top", "10", 'clip:"wild animals in nature"', $s1000Dir)
+$pc1kNew  = Run-Picgrep @("-r", "-l", "--top", "10", 'clip:"outdoor sports and recreation"', $s1000Dir)
+
+Ensure-OnlyYolo "yolo/coco-nano"
+Clear-PicgrepCache
+$pn1kCold = Run-Picgrep @("-r", "-c", "person", $s1000Dir)
+$pn1kWarm = Run-Picgrep @("-r", "-c", "person", $s1000Dir)
+Ensure-OnlyYolo "yolo/coco"
+
 Clear-RclipDb
 $rc1kCold = Run-Rclip @("--json", "-t", "10", "photo") $s1000Dir
 $rc1kWarm = Run-Rclip @("--json", "-t", "10", "photo") $s1000Dir
@@ -394,11 +425,15 @@ if (Test-Path $cz1kOut) { Remove-Item $cz1kOut -Force }
 $cz1kCold = Run-Czkawka @("image", "-d", $s1000Dir, "-m", "1", "-s", "16", "-H", "-C", $cz1kOut)
 
 Write-Host "  picgrep (quality, 1K): Cold=$($pg1kCold.WallMs)ms ($($pg1kCold.PeakMb)MB) | Warm=$($pg1kWarm.WallMs)ms ($($pg1kWarm.PeakMb)MB)"
+Write-Host "  picgrep (CLIP, 1K)   : Cold=$($pc1kCold.WallMs)ms ($($pc1kCold.PeakMb)MB) | Warm=$($pc1kWarm.WallMs)ms | Warm(new prompt)=$($pc1kNew.WallMs)ms ($($pc1kNew.PeakMb)MB)"
+Write-Host "  picgrep (Nano, 1K)   : Cold=$($pn1kCold.WallMs)ms ($($pn1kCold.PeakMb)MB) | Warm=$($pn1kWarm.WallMs)ms ($($pn1kWarm.PeakMb)MB)"
 Write-Host "  rclip   (CLIP, 1K)   : Cold=$($rc1kCold.WallMs)ms ($($rc1kCold.PeakMb)MB) | Warm=$($rc1kWarm.WallMs)ms | Warm(-n)=$($rc1kWarmN.WallMs)ms ($($rc1kWarmN.PeakMb)MB)"
 Write-Host "  czkawka (pHash, 1K)  : Cold=$($cz1kCold.WallMs)ms ($($cz1kCold.PeakMb)MB)"
 
 $report.speed_scale.n1000 = [ordered]@{
   picgrep_heuristics = [ordered]@{ cold_ms = $pg1kCold.WallMs; warm_ms = $pg1kWarm.WallMs; cold_peak_mb = $pg1kCold.PeakMb; warm_peak_mb = $pg1kWarm.PeakMb }
+  picgrep_clip       = [ordered]@{ cold_ms = $pc1kCold.WallMs; warm_ms = $pc1kWarm.WallMs; warm_new_prompt_ms = $pc1kNew.WallMs; cold_peak_mb = $pc1kCold.PeakMb; warm_peak_mb = $pc1kNew.PeakMb }
+  picgrep_nano       = [ordered]@{ cold_ms = $pn1kCold.WallMs; warm_ms = $pn1kWarm.WallMs; cold_peak_mb = $pn1kCold.PeakMb; warm_peak_mb = $pn1kWarm.PeakMb }
   rclip_clip         = [ordered]@{ cold_ms = $rc1kCold.WallMs; warm_ms = $rc1kWarm.WallMs; warm_no_idx_ms = $rc1kWarmN.WallMs; cold_peak_mb = $rc1kCold.PeakMb; warm_peak_mb = $rc1kWarmN.PeakMb }
   czkawka_phash      = [ordered]@{ cold_ms = $cz1kCold.WallMs; cold_peak_mb = $cz1kCold.PeakMb }
 }

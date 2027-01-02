@@ -10,7 +10,7 @@ custom tool loop or modified system prompt across 3 strictly isolated arms:
 
   - Arm 1 (`pi_baseline`): Unmodified Pi (`--no-skills`), neither `rclip` nor `picgrep` on PATH
   - Arm 2 (`pi_rclip`):    Unmodified Pi + OFFICIAL `rclip` Skill (`yurijmikhalevich/rclip`) + `rclip v5.1.6`
-  - Arm 3 (`pi_picgrep`):  Unmodified Pi + OFFICIAL `picgrep` Skill (`skills/picgrep/SKILL.md`) + `picgrep v0.2.1`
+  - Arm 3 (`pi_picgrep`):  Unmodified Pi + OFFICIAL `picgrep` Skill (`skills/picgrep/SKILL.md`) + `picgrep v0.3.7`
 
 Usage:
   # 1. Zero-cost dry run (checks Pi binary, skills, rclip, picgrep, blind datasets)
@@ -440,6 +440,63 @@ def write_pi_models_json(pi_agent_dir: Path, pricing: ModelPricing) -> str:
     return provider_name
 
 
+def run_process_tree(cmd: list[str], timeout_sec: int, **popen_args: Any) -> subprocess.CompletedProcess[str]:
+    """Like `subprocess.run`, but also ends every process that the command started.
+
+    Commands such as `find /` otherwise keep running after the agent and slow down the next trials.
+    """
+    job = kernel32 = None
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        job = kernel32.CreateJobObjectW(None, None)
+    else:
+        popen_args["start_new_session"] = True
+
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **popen_args,
+    )
+    if job and not kernel32.AssignProcessToJobObject(job, int(proc._handle)):
+        proc.kill()
+        raise OSError("Could not put the agent into a job object")
+
+    def end_tree() -> None:
+        if job:
+            kernel32.TerminateJobObject(job, 1)
+        else:
+            import signal
+
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    try:
+        out, err = proc.communicate(timeout=timeout_sec)
+        return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        end_tree()
+        out, err = proc.communicate()
+        raise subprocess.TimeoutExpired(cmd, timeout_sec, output=out, stderr=err) from None
+    finally:
+        end_tree()
+        if job:
+            kernel32.CloseHandle(job)
+
+
 def run_pi_trial(
     pi_cmd: list[str],
     model_pricing: ModelPricing,
@@ -472,6 +529,7 @@ def run_pi_trial(
     traj_path.parent.mkdir(parents=True, exist_ok=True)
 
     env = os.environ.copy()
+    env.pop("PICGREP_HOME", None)  # Only the picgrep arm may know about picgrep.
     env["OPENROUTER_API_KEY"] = api_key
     env["PI_CODING_AGENT_DIR"] = str(pi_agent_dir)
     env["PI_OFFLINE"] = "1"
@@ -490,6 +548,9 @@ def run_pi_trial(
     agent_venv_bin = SCRIPT_DIR / "agent-venv" / ("Scripts" if os.name == "nt" else "bin")
     if agent_venv_bin.is_dir():
         clean_parts.insert(0, str(agent_venv_bin))
+    # Packages that an agent installs stay in its own trial, so that no later trial finds them.
+    trial_site = workdir.with_name(workdir.name + "_site")
+    env["PIP_TARGET"] = env["PYTHONPATH"] = str(trial_site)
     if git_bash:
         gb_bin = str(Path(git_bash).parent)
         gb_usr_bin = str(Path(git_bash).parent.parent / "usr" / "bin")
@@ -550,17 +611,7 @@ def run_pi_trial(
             cmd.extend(["-p", prompt_text])
 
             t0_step = time.perf_counter()
-            proc = subprocess.run(
-                cmd,
-                cwd=str(workdir),
-                env=env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_sec,
-            )
+            proc = run_process_tree(cmd, timeout_sec, cwd=str(workdir), env=env)
             step_wall_ms.append(round((time.perf_counter() - t0_step) * 1000.0, 1))
             combined_stdout_chunks.append(proc.stdout or "")
 
@@ -576,6 +627,8 @@ def run_pi_trial(
             final_details = det_map
     except subprocess.TimeoutExpired as te:
         error_msg = f"Pi timed out after {timeout_sec}s"
+        # An answer that was written before the timeout counts.
+        final_files, final_details = load_answer_json(answer_path, "")
         if te.stdout:
             partial = te.stdout.decode("utf-8", errors="replace") if isinstance(te.stdout, bytes) else str(te.stdout)
             combined_stdout_chunks.append(partial)
@@ -584,6 +637,7 @@ def run_pi_trial(
     finally:
         total_wall_ms = round((time.perf_counter() - t0_all) * 1000.0, 1)
         shutil.rmtree(workdir, ignore_errors=True)
+        shutil.rmtree(trial_site, ignore_errors=True)
 
     full_jsonl = "\n".join(combined_stdout_chunks)
     traj_path.write_text(full_jsonl, encoding="utf-8")
@@ -634,7 +688,7 @@ def render_pi_report(run_id: str, records: list[dict[str, Any]]) -> str:
         "",
         "- **Arm 1 · `pi_baseline`**: Vanilla Pi (`--no-skills`, no `rclip`, no `picgrep`)",
         "- **Arm 2 · `pi_rclip`**: Pi + official `yurijmikhalevich/rclip` `SKILL.md` + `rclip v5.1.6`",
-        "- **Arm 3 · `pi_picgrep`**: Pi + official `picgrep` `SKILL.md` + `picgrep v0.2.1`",
+        "- **Arm 3 · `pi_picgrep`**: Pi + official `picgrep` `SKILL.md` + `picgrep v0.3.7`",
         "",
         "## Per-Task Breakdown",
         "",
